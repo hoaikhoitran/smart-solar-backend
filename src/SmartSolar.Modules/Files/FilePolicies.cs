@@ -128,8 +128,9 @@ public static partial class FilePolicies
         [FilePurposes.ProductImage] = [RoleCodes.Admin, RoleCodes.Manager],
         [FilePurposes.PackageImage] = [RoleCodes.Admin],
         // Cash receipts (2026-11-27): the assigned technician photographs the physical receipt; attaching checks the uploader, the open CASH payment
-        // of the installment the technician is assigned to and its state. Manager/Admin keep uploading their own evidence for direct confirmations.
-        [FilePurposes.PaymentEvidence] = [RoleCodes.Manager, RoleCodes.Admin, RoleCodes.Technician],
+        // of the installment the technician is assigned to and its state. Direct cash confirmations (2026-11-29): Sales (operator) and Admin
+        // (fallback) upload their own evidence; a Manager no longer confirms cash, so it no longer uploads payment evidence (the purpose has no other use).
+        [FilePurposes.PaymentEvidence] = [RoleCodes.Sales, RoleCodes.Admin, RoleCodes.Technician],
         [FilePurposes.SignedContractPage] = [RoleCodes.Technician, RoleCodes.Manager, RoleCodes.Admin],
         [FilePurposes.AcceptanceEvidence] = [RoleCodes.Customer],
         [FilePurposes.CollectionEvidence] = [RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin],

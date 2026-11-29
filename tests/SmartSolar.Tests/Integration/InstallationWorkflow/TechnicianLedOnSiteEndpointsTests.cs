@@ -65,9 +65,9 @@ public sealed class TechnicianLedOnSiteEndpointsTests
 
         await AssertRolesAsync(factory, new Call("POST", $"/api/installation-projects/{id}/acceptance", new { expectedRevision = 0, note = "handover done" }),
             RoleCodes.Manager, RoleCodes.Admin);
-        // Cash recorded on site is confirmed by Manager/Admin only (never by the technician who took it).
+        // Cash recorded on site is confirmed by Sales (operator) / Admin (fallback) only since 2026-11-29 — a Manager is read-only (never by the technician who took it).
         await AssertRolesAsync(factory, new Call("POST", $"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
-            RoleCodes.Manager, RoleCodes.Admin);
+            RoleCodes.Sales, RoleCodes.Admin);
     }
 
     [Fact]

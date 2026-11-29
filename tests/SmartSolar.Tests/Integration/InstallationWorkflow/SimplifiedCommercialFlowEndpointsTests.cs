@@ -137,12 +137,13 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
             await AssertRolesAsync(factory, call, RoleCodes.Manager, RoleCodes.Admin);
         await AssertRolesAsync(factory, new Call("GET", "/api/admin/finance/overview"), RoleCodes.Admin);
 
-        // Legacy contract payments: the customer pays or chooses cash; only Manager/Admin read payment history and confirm cash.
+        // Legacy contract payments: the customer pays or chooses cash; Sales / Manager / Admin read the payment history; only Sales (operator) and Admin
+        // (fallback) confirm cash since 2026-11-29 — a Manager is read-only.
         await AssertRolesAsync(factory, new Call("POST", $"/api/customers/me/contracts/{id}/payments/cash"), RoleCodes.Customer);
         await AssertRolesAsync(factory, new Call("POST", $"/api/customers/me/contracts/{id}/payments"), RoleCodes.Customer);
-        await AssertRolesAsync(factory, new Call("GET", $"/api/contracts/{id}/payments"), RoleCodes.Manager, RoleCodes.Admin);
+        await AssertRolesAsync(factory, new Call("GET", $"/api/contracts/{id}/payments"), RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin);
         await AssertRolesAsync(factory, new Call("POST", $"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
-            RoleCodes.Manager, RoleCodes.Admin);
+            RoleCodes.Sales, RoleCodes.Admin);
 
         // Installation project: Manager/Admin only.
         await AssertRolesAsync(factory, new Call("POST", $"/api/contracts/{id}/installation-project"), RoleCodes.Manager, RoleCodes.Admin);
@@ -155,6 +156,7 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         var id = Guid.NewGuid();
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician);
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
+        var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales);   // cash confirmation is a Sales duty since 2026-11-29
 
         await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technician/quotations/{id}/lines", new { revision = 1, quantity = 1m }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technician/quotations/{id}/lines", new { productId = id, quantity = 1m }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
@@ -166,13 +168,13 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         await AssertFailureAsync(await technician.PostAsync($"/api/technician/survey-requests/{id}/quotation", null), HttpStatusCode.NotFound, QuotationErrorCodes.NotAssignedTechnician);
         await AssertFailureAsync(await technician.GetAsync($"/api/technician/quotations/{id}"), HttpStatusCode.NotFound, QuotationErrorCodes.NotFound);
 
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { receiptReference = "R", evidenceFileId = id }),
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { receiptReference = "R", evidenceFileId = id }),
             HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = "R" }),
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = "R" }),
             HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = " ", evidenceFileId = id }),
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = " ", evidenceFileId = id }),
             HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/contracts/{id}/payments/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
             HttpStatusCode.NotFound, PaymentErrorCodes.ContractNotFound);
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer).PostAsync($"/api/customers/me/contracts/{id}/payments/cash", null),
             HttpStatusCode.NotFound, PaymentErrorCodes.ContractNotFound);
@@ -292,6 +294,8 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         var customer = w.Customer;
         var managerId = Guid.NewGuid();
         var manager = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Manager, managerId);
+        var salesId = Guid.NewGuid();
+        var sales = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Sales, salesId);   // the payment desk operator since 2026-11-29
         var deposit = Deposit(total);
 
         // The balance cannot be paid at the deposit stage; the deposit is opened in cash by the technician.
@@ -306,17 +310,20 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technician/contracts/{contractId}/installments/1/payment", new { method = "ONLINE" }),
             HttpStatusCode.Conflict, PaymentErrorCodes.CashSelected);
 
-        // Neither the customer nor the technician can confirm cash; a wrong amount is refused; the Manager confirms the exact deposit once.
+        // Neither the customer, the technician nor a Manager (read-only since 2026-11-29) can confirm cash; a wrong amount is refused; Sales confirms the exact
+        // deposit once.
         var confirmBody = new { amount = deposit, receiptReference = "PT-1", evidenceFileId = Guid.NewGuid() };
         Assert.Equal(HttpStatusCode.Forbidden, (await customer.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm", confirmBody)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await technician.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm", confirmBody)).StatusCode);
-        var evidence = await UploadAsync(manager, w.Storage, managerId, FilePurposes.PaymentEvidence);
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm", confirmBody)).StatusCode);
+        var evidence = await UploadAsync(sales, w.Storage, salesId, FilePurposes.PaymentEvidence);
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
             new { amount = total, receiptReference = "PT-1", evidenceFileId = evidence }), HttpStatusCode.Conflict, PaymentErrorCodes.CashAmountMismatch);   // 100% ≠ deposit
-        var paid = await DataOf(await manager.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
+        var paid = await DataOf(await sales.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
             new { amount = deposit, receiptReference = "PT-1", evidenceFileId = evidence, note = "Collected on site, handed to the cashier" }));
         Assert.Equal(PaymentStatuses.Paid, paid.GetProperty("status").GetString());
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
+        Assert.Equal(salesId, paid.GetProperty("confirmedByUserId").GetGuid());   // the recorded actor is the Sales user
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
             new { amount = deposit, receiptReference = "PT-2", evidenceFileId = evidence }), HttpStatusCode.Conflict, PaymentErrorCodes.AlreadyPaid);
 
         // 30% ≠ PAID: the contract waits for the paper signature; no project yet; the legacy 100% payment never applies.
@@ -357,8 +364,9 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         await using var w = await WorldAsync();
         var (_, contractId, total) = await AgreedThroughTheApiAsync(w);
         var customer = w.Customer;
-        var managerId = Guid.NewGuid();
-        var manager = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Manager, managerId);
+        var manager = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Manager, Guid.NewGuid());
+        var salesId = Guid.NewGuid();
+        var sales = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Sales, salesId);
 
         // A Tuesday 1–2 weeks ahead in the scheduling time zone (inside the seeded technician's working week and the planning horizon).
         var local = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).Date.AddDays(8);
@@ -370,8 +378,8 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
             HttpStatusCode.Conflict, InstallationScheduleErrorCodes.ContractNotSigned);
 
         var cash = await DataOf(await w.Technician.PostAsJsonAsync($"/api/technician/contracts/{contractId}/installments/1/payment", new { method = "CASH" }));
-        var evidence = await UploadAsync(manager, w.Storage, managerId, FilePurposes.PaymentEvidence);
-        await DataOf(await manager.PostAsJsonAsync($"/api/manager/payments/{cash.GetProperty("current").GetProperty("paymentAttemptId").GetGuid()}/cash/confirm",
+        var evidence = await UploadAsync(sales, w.Storage, salesId, FilePurposes.PaymentEvidence);
+        await DataOf(await sales.PostAsJsonAsync($"/api/manager/payments/{cash.GetProperty("current").GetProperty("paymentAttemptId").GetGuid()}/cash/confirm",
             new { amount = Deposit(total), receiptReference = "PT-S1", evidenceFileId = evidence }));
 
         var stranger = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Technician, Guid.NewGuid());

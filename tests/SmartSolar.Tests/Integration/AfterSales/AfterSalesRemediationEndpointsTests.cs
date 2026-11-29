@@ -40,8 +40,9 @@ public sealed class AfterSalesRemediationEndpointsTests
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/technicians/me/after-sales/requests/{id}/quotations", quote, RoleCodes.Technician);
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/customers/me/after-sales/quotations/{id}/cash", null, RoleCodes.Customer);
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/customers/me/after-sales/quotations/{id}/cash/cancel", null, RoleCodes.Customer);
-        await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/payments", null, RoleCodes.Manager, RoleCodes.Admin);
-        await AssertRolesAsync(factory, HttpMethod.Post, $"/api/manager/payments/{id}/cash/confirm", cash, RoleCodes.Manager, RoleCodes.Admin);
+        // Payment desk (2026-11-29): reads Sales / Manager / Admin; cash confirmation Sales (operator) / Admin (fallback) — a Manager is read-only.
+        await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/payments", null, RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin);
+        await AssertRolesAsync(factory, HttpMethod.Post, $"/api/manager/payments/{id}/cash/confirm", cash, RoleCodes.Sales, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/admin/after-sales/dashboard/overview", null, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/after-sales/unapplied-money", null, RoleCodes.Manager, RoleCodes.Admin);
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager).GetAsync("/api/manager/after-sales/unapplied-money?status=MAYBE"),
@@ -62,6 +63,7 @@ public sealed class AfterSalesRemediationEndpointsTests
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician);
         var customer = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer);
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
+        var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales);
 
         // A technician quotation carries no amount: lines with item + products are required.
         await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technicians/me/after-sales/requests/{id}/quotations", new { lines = Array.Empty<object>() }),
@@ -75,8 +77,8 @@ public sealed class AfterSalesRemediationEndpointsTests
         await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/after-sales/quotations/{id}/cash", null), HttpStatusCode.NotFound, AfterSalesErrorCodes.QuotationNotFound);
         await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/after-sales/quotations/{id}/cash/cancel", null), HttpStatusCode.NotFound, AfterSalesErrorCodes.QuotationNotFound);
 
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { receiptReference = "R" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { receiptReference = "R" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
             HttpStatusCode.NotFound, PaymentErrorCodes.AttemptNotFound);
         await AssertFailureAsync(await manager.GetAsync("/api/manager/payments?method=CHEQUE"), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         await AssertFailureAsync(await manager.GetAsync("/api/manager/payments?status=MAYBE"), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
