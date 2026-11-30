@@ -86,6 +86,9 @@ public sealed partial class InstallationHandlers(
     /// <summary>Internal outcome: the site's zone changed before the FOR SHARE lock was taken; re-plan with the new zone.</summary>
     private const string CoverageRetry = "COVERAGE_RETRY";
 
+    /// <summary>Internal: a concurrent request with the same idempotency key committed first (unique index); the caller decides replay or conflict.</summary>
+    private const string RequestKeyRace = "REQUEST_KEY_RACE";
+
     /// <summary>Bound on re-reads of a site coverage that keeps changing between the pre-read and the area locks.</summary>
     private const int CoverageAttempts = 3;
 
@@ -599,32 +602,20 @@ public sealed partial class InstallationHandlers(
     /// counts are compared with the contract by <see cref="EquipmentComparisonAsync"/>, so a 100-panel contract is confirmed with a single
     /// "PANEL × 100" lot and any difference still needs the Manager's and the customer's approval. Audited as ASSETS_REGISTERED with the counts.
     /// </summary>
-    public async Task<OperationResult<InstallationTechnicianView>> RegisterAssetsAsync(Guid technicianUserId, Guid projectId, IReadOnlyList<AssetInput> assets, CancellationToken cancellationToken)
+    /// <param name="idempotencyKey">Optional client key (header <c>Idempotency-Key</c>): the same key with an equivalent request replays (no new asset, the current
+    /// technician view is returned); with a different request it is 409 INSTALLATION_IDEMPOTENCY_KEY_REUSED. Without a key the behaviour is unchanged.</param>
+    public async Task<OperationResult<InstallationTechnicianView>> RegisterAssetsAsync(Guid technicianUserId, Guid projectId, IReadOnlyList<AssetInput> assets, CancellationToken cancellationToken,
+        string? idempotencyKey = null)
     {
+        if (idempotencyKey is not null && !IdempotencyKeyValid(idempotencyKey))
+            return OperationResult<InstallationTechnicianView>.Fail(InstallationErrorCodes.IdempotencyKeyInvalid, "The Idempotency-Key header is invalid.",
+                new Dictionary<string, string[]> { ["Idempotency-Key"] = [$"Use {InstallationLimits.MinIdempotencyKeyLength}–{InstallationLimits.MaxIdempotencyKeyLength} characters of A–Z, a–z, 0–9, '.', '_', ':' or '-' (a UUID is recommended)."] });
         if (assets.Count is < 1 or > InstallationLimits.MaxAssetsPerRequest)
             return OperationResult<InstallationTechnicianView>.Fail(CommonErrorCodes.ValidationFailed, $"Register between 1 and {InstallationLimits.MaxAssetsPerRequest} entries at a time.");
-        foreach (var a in assets)
-        {
-            if (!AssetTypes.All.Contains(a.AssetType?.Trim().ToUpperInvariant() ?? "") || string.IsNullOrWhiteSpace(a.Manufacturer) || a.Manufacturer.Trim().Length > 100
-                || string.IsNullOrWhiteSpace(a.Model) || a.Model.Trim().Length > 100
-                || a.SerialNumber is { } serial && serial.Trim().Length > 100 || a.WarrantyMonths is < 0 or > 600)
-                return OperationResult<InstallationTechnicianView>.Fail(CommonErrorCodes.ValidationFailed,
-                    $"Each entry needs a type ({string.Join(", ", AssetTypes.All)}), manufacturer and model (≤100), a serial number (≤100) or a quantity, and a warranty of 0–600 months.");
-        }
+        if (assets.Any(a => !AssetShapeValid(a)))
+            return OperationResult<InstallationTechnicianView>.Fail(CommonErrorCodes.ValidationFailed, AssetShapeMessage);
         var quantityErrors = new Dictionary<string, string[]>();
-        for (var i = 0; i < assets.Count; i++)
-        {
-            var a = assets[i];
-            if (a.IsLot)
-            {
-                if (a.Quantity is not (>= 1 and <= InstallationLimits.MaxLotQuantity))
-                    quantityErrors[$"assets[{i}].quantity"] = [$"Without a serial number give the installed quantity (1–{InstallationLimits.MaxLotQuantity})."];
-                if (a.ProductId is null)
-                    quantityErrors[$"assets[{i}].productId"] = ["A quantity confirmation names its catalog product; a device without a catalog product is registered with its serial number."];
-            }
-            else if (a.Quantity is { } quantity && quantity != 1)
-                quantityErrors[$"assets[{i}].quantity"] = ["A serialised device is one unit: leave quantity empty, or register a lot without serial numbers."];
-        }
+        for (var i = 0; i < assets.Count; i++) AddQuantityErrors(assets[i], $"assets[{i}].", quantityErrors);
         if (quantityErrors.Count > 0)
             return OperationResult<InstallationTechnicianView>.Fail(InstallationErrorCodes.AssetQuantityInvalid, "One or more entries mix serial numbers and quantities incorrectly.", quantityErrors);
         var keys = assets.Where(a => !a.IsLot).Select(a => (a.Manufacturer.Trim().ToUpperInvariant(), a.SerialNumber!.Trim().ToUpperInvariant())).ToList();
@@ -635,28 +626,17 @@ public sealed partial class InstallationHandlers(
         // their catalog product. The equipment warranty comes from the catalog, never from the technician: a duration that differs is refused.
         var products = await unitOfWork.GetAssetProductsAsync(assets.Where(a => a.ProductId is not null).Select(a => a.ProductId!.Value).Distinct().ToList(), cancellationToken);
         var productErrors = new Dictionary<string, string[]>();
-        for (var i = 0; i < assets.Count; i++)
-        {
-            var type = assets[i].AssetType.Trim().ToUpperInvariant();
-            if (assets[i].ProductId is not { } productId)
-            {
-                if (type is AssetTypes.Panel or AssetTypes.Inverter) productErrors[$"assets[{i}].productId"] = [$"A {type} must reference its catalog product."];
-                else if (assets[i].WarrantyMonths is not null)
-                    productErrors[$"assets[{i}].warrantyMonths"] = ["Without a catalog product there is no verified warranty; leave warrantyMonths empty."];
-                continue;
-            }
-            var problem = !products.TryGetValue(productId, out var product) ? "is not a catalog product"
-                : !AssetMatchesProduct(type, product.ProductType) ? $"is a {product.ProductType}, not a {type}"
-                : null;
-            if (problem is not null) productErrors[$"assets[{i}].productId"] = [$"Product {productId} {problem}."];
-            else if (assets[i].WarrantyMonths is { } months && months != product!.WarrantyMonths)
-                productErrors[$"assets[{i}].warrantyMonths"] = [$"The warranty comes from the catalog product ({product.WarrantyMonths?.ToString() ?? "none"} months); leave it empty."];
-        }
+        for (var i = 0; i < assets.Count; i++) AddProductErrors(assets[i], products, $"assets[{i}].", productErrors);
         if (productErrors.Count > 0)
             return OperationResult<InstallationTechnicianView>.Fail(InstallationErrorCodes.AssetProductInvalid, "One or more assets do not match the catalog.", productErrors);
 
-        return await TechnicianActionAsync(technicianUserId, projectId, null, requireAccepted: true, async (p, _, now, token) =>
+        var hash = idempotencyKey is null ? null : RegistrationHash(assets);
+        var result = await MutateTechnicianAsync(technicianUserId, projectId, null, requireAccepted: true, async (p, _, now, token) =>
         {
+            // A key already committed by this technician on this project: the same request is a replay (nothing written), another one a conflict.
+            if (idempotencyKey is not null
+                && await unitOfWork.FindRequestKeyAsync(technicianUserId, projectId, InstallationRequestOperations.RegisterAssets, idempotencyKey, token) is { } used)
+                return used.RequestHash == hash ? OperationResult<bool>.Fail(Noop, "replay") : KeyReused();
             if (!InstallationStatuses.IsStarted(p.Status))
                 return Fail(InstallationErrorCodes.InvalidState, "Assets are registered while the installation is in progress or in rework.");
             foreach (var (manufacturer, serial) in keys)
@@ -675,9 +655,43 @@ public sealed partial class InstallationHandlers(
                 });
             if (assets.Any(a => a.AssetType.Trim().ToUpperInvariant() is AssetTypes.Panel or AssetTypes.Inverter))
                 await SupersedeActiveSubstitutionAsync(projectId, now, token);
-            Event(projectId, InstallationEventTypes.AssetsRegistered, technicianUserId, null, null, RegistrationSummary(assets), now);
+            Event(projectId, InstallationEventTypes.AssetsRegistered, technicianUserId, null, null,
+                idempotencyKey is null ? RegistrationSummary(assets) : $"{RegistrationSummary(assets)}; key {idempotencyKey}", now);
+            // Committed with the assets: the key exists exactly when this registration does (a rollback leaves the key free for a retry).
+            if (idempotencyKey is not null)
+                unitOfWork.Add(new InstallationRequestKey
+                {
+                    Id = Guid.NewGuid(), ProjectId = projectId, ActorUserId = technicianUserId, Operation = InstallationRequestOperations.RegisterAssets,
+                    Key = idempotencyKey, RequestHash = hash!, ResultRevision = p.Revision, CreatedAt = now,
+                });
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
+        if (result.ErrorCode == RequestKeyRace)
+        {
+            // Two requests with the same key raced past the lookup; the unique index let one commit. Decide against what committed.
+            var used = await unitOfWork.FindRequestKeyAsync(technicianUserId, projectId, InstallationRequestOperations.RegisterAssets, idempotencyKey!, cancellationToken);
+            result = used is not null && used.RequestHash == hash ? OperationResult<bool>.Ok(true) : KeyReused();
+        }
+        return result.Succeeded ? await GetForTechnicianAsync(technicianUserId, projectId, cancellationToken) : result.As<InstallationTechnicianView>();
+    }
+
+    private static OperationResult<bool> KeyReused()
+        => Fail(InstallationErrorCodes.IdempotencyKeyReused, "This Idempotency-Key was already used for a different registration on this project. Use a new key for a new request.");
+
+    internal static bool IdempotencyKeyValid(string key)
+        => key.Length is >= InstallationLimits.MinIdempotencyKeyLength and <= InstallationLimits.MaxIdempotencyKeyLength
+           && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');
+
+    /// <summary>SHA-256 of the normalised entries in request order (what is stored, not how it was typed): equivalent requests hash alike.</summary>
+    internal static string RegistrationHash(IReadOnlyList<AssetInput> assets)
+    {
+        var canonical = new System.Text.StringBuilder();
+        foreach (var a in assets)
+            canonical.Append(a.AssetType.Trim().ToUpperInvariant()).Append('|').Append(a.ProductId?.ToString() ?? "").Append('|')
+                .Append(a.Manufacturer.Trim().ToUpperInvariant()).Append('|').Append(a.Model.Trim()).Append('|')
+                .Append(a.IsLot ? "" : a.SerialNumber!.Trim().ToUpperInvariant()).Append('|').Append(a.Units).Append('|')
+                .Append(Trim(a.PositionCode, 50) ?? "").Append('|').Append(a.WarrantyMonths?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "").Append('\n');
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
     }
 
     /// <summary>Audit detail of a registration: units per type, telling serialised devices from lots, e.g. "101 units in 2 entries: PANEL ×100 (100 by count), INVERTER ×1 (1 serial)".</summary>
@@ -693,6 +707,51 @@ public sealed partial class InstallationHandlers(
             return $"{g.Key} ×{g.Sum(a => a.Units)} ({string.Join(", ", parts)})";
         });
         return $"{assets.Sum(a => a.Units)} units in {assets.Count} entr{(assets.Count == 1 ? "y" : "ies")}: {string.Join(", ", groups)}";
+    }
+
+    internal static readonly string AssetShapeMessage =
+        $"Each entry needs a type ({string.Join(", ", AssetTypes.All)}), manufacturer and model (≤100), a serial number (≤100) or a quantity, and a warranty of 0–600 months.";
+
+    /// <summary>
+    /// Type, manufacturer, model, serial and warranty bounds shared by registration and correction (400 VALIDATION_FAILED otherwise). The position
+    /// code is not refused when long: both operations keep its first 50 characters, as registration always did.
+    /// </summary>
+    internal static bool AssetShapeValid(AssetInput a)
+        => AssetTypes.All.Contains(a.AssetType?.Trim().ToUpperInvariant() ?? "") && !string.IsNullOrWhiteSpace(a.Manufacturer) && a.Manufacturer.Trim().Length <= 100
+           && !string.IsNullOrWhiteSpace(a.Model) && a.Model.Trim().Length <= 100
+           && !(a.SerialNumber is { } serial && serial.Trim().Length > 100) && a.WarrantyMonths is null or (>= 0 and <= 600);
+
+    /// <summary>Serial-versus-quantity rules shared by registration and correction (field keys prefixed with <paramref name="prefix"/>).</summary>
+    internal static void AddQuantityErrors(AssetInput a, string prefix, Dictionary<string, string[]> errors)
+    {
+        if (a.IsLot)
+        {
+            if (a.Quantity is not (>= 1 and <= InstallationLimits.MaxLotQuantity))
+                errors[$"{prefix}quantity"] = [$"Without a serial number give the installed quantity (1–{InstallationLimits.MaxLotQuantity})."];
+            if (a.ProductId is null)
+                errors[$"{prefix}productId"] = ["A quantity confirmation names its catalog product; a device without a catalog product is registered with its serial number."];
+        }
+        else if (a.Quantity is { } quantity && quantity != 1)
+            errors[$"{prefix}quantity"] = ["A serialised device is one unit: leave quantity empty, or register a lot without serial numbers."];
+    }
+
+    /// <summary>Catalog rules shared by registration and correction: product exists (not deleted), matches the asset type, warranty only from the catalog.</summary>
+    internal static void AddProductErrors(AssetInput a, IReadOnlyDictionary<Guid, AssetCatalogProduct> products, string prefix, Dictionary<string, string[]> errors)
+    {
+        var type = a.AssetType.Trim().ToUpperInvariant();
+        if (a.ProductId is not { } productId)
+        {
+            if (type is AssetTypes.Panel or AssetTypes.Inverter) errors[$"{prefix}productId"] = [$"A {type} must reference its catalog product."];
+            else if (a.WarrantyMonths is not null)
+                errors[$"{prefix}warrantyMonths"] = ["Without a catalog product there is no verified warranty; leave warrantyMonths empty."];
+            return;
+        }
+        var problem = !products.TryGetValue(productId, out var product) ? "is not a catalog product"
+            : !AssetMatchesProduct(type, product.ProductType) ? $"is a {product.ProductType}, not a {type}"
+            : null;
+        if (problem is not null) errors[$"{prefix}productId"] = [$"Product {productId} {problem}."];
+        else if (a.WarrantyMonths is { } months && months != product!.WarrantyMonths)
+            errors[$"{prefix}warrantyMonths"] = [$"The warranty comes from the catalog product ({product.WarrantyMonths?.ToString() ?? "none"} months); leave it empty."];
     }
 
     /// <summary>PANEL / INVERTER assets must reference a product of that catalog type; other assets must not reference a priced service.</summary>
@@ -897,6 +956,10 @@ public sealed partial class InstallationHandlers(
                 return Fail(EligibilityReasons.ScheduleConflict, IneligibleMessage(EligibilityReasons.ScheduleConflict));
             if (ex.Kind == PersistenceConflictException.UniqueViolation && ex.Constraint?.Contains("serial", StringComparison.OrdinalIgnoreCase) == true)
                 return Fail(InstallationErrorCodes.DuplicateSerial, "A serial number is already registered.");
+            if (ex.Kind == PersistenceConflictException.UniqueViolation && ex.Constraint?.Contains("material_usage", StringComparison.OrdinalIgnoreCase) == true)
+                return Fail(InstallationErrorCodes.MaterialAlreadyRecorded, "This material is already recorded on the project; correct the existing record.");
+            if (ex.Kind == PersistenceConflictException.UniqueViolation && ex.Constraint?.Contains("request_key", StringComparison.OrdinalIgnoreCase) == true)
+                return Fail(RequestKeyRace, "A request with the same idempotency key committed meanwhile.");
             if (ex.Kind == PersistenceConflictException.UniqueViolation && ex.Constraint?.Contains("evidence", StringComparison.OrdinalIgnoreCase) == true)
                 return Fail(FileErrorCodes.AlreadyLinked, "This photo is already used as evidence.");
             return Fail(InstallationErrorCodes.StaleRevision, "The project changed meanwhile. Reload and try again.");

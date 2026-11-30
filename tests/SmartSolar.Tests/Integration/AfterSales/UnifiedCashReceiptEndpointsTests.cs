@@ -56,7 +56,9 @@ public sealed class UnifiedCashReceiptEndpointsTests
         var t = await UnifiedCashReceiptTests.TechnicianQuotedAsync(ctx);
         var quotationId = t.Quotation.QuotationId;
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician, t.H.TechnicianId);
-        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, t.H.ManagerId);
+        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, t.H.ManagerId);   // read-only on the payment desk since 2026-11-29
+        var salesId = Guid.NewGuid();
+        var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales, salesId);   // the payment desk operator
         var customer = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer, t.H.CustomerId);
         var route = $"/api/technicians/me/after-sales/quotations/{quotationId}";
 
@@ -115,14 +117,20 @@ public sealed class UnifiedCashReceiptEndpointsTests
         var detail = await DataOf(await manager.GetAsync($"/api/manager/payments/cash-receipts/{firstId}"));
         Assert.Equal("REPAIR_QUOTATION", detail.GetProperty("lines")[0].GetProperty("itemType").GetString());
         Assert.Equal(photo, (await DataOf(await manager.GetAsync($"/api/manager/payments/cash-receipts/{firstId}/evidence/url?disposition=inline"))).GetProperty("id").GetGuid());
-        // Sales / technician / customer / anonymous never review.
-        foreach (var role in new[] { RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
-            Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/accept",
-                new { revision = 1 })).StatusCode);
+        // Sales reads the same queue, detail and photo.
+        Assert.Single((await DataOf(await sales.GetAsync("/api/manager/payments/cash-receipts?status=SUBMITTED&kind=SERVICE_QUOTATION"))).GetProperty("items").EnumerateArray());
+        Assert.Equal(photo, (await DataOf(await sales.GetAsync($"/api/manager/payments/cash-receipts/{firstId}/evidence/url?disposition=inline"))).GetProperty("id").GetGuid());
+        // Manager (read-only since 2026-11-29) / technician / customer never review; anonymous is 401. Nothing changes.
+        foreach (var role in new[] { RoleCodes.Manager, RoleCodes.Technician, RoleCodes.Customer })
+            foreach (var action in new[] { "accept", "reject" })
+                Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/{action}",
+                    new { revision = 1, reason = "x" })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync("/api/manager/payments/cash-receipts")).StatusCode);
+        Assert.Equal("SUBMITTED", (await DataOf(await sales.GetAsync($"/api/manager/payments/cash-receipts/{firstId}"))).GetProperty("current").GetProperty("receipt").GetProperty("status").GetString());
 
-        // Reject → resend → accept; work authorized; Admin can review too.
-        await DataOf(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { revision = 1, reason = "Ảnh mờ" }));
+        // Sales rejects → technician resends → accept; work authorized; Admin can review too (fallback).
+        var rejected = await DataOf(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { revision = 1, reason = "Ảnh mờ" }));
+        Assert.Equal(salesId, rejected.GetProperty("reviewedByUserId").GetGuid());
         var afterReject = await DataOf(await technician.GetAsync($"{route}/payment"));
         Assert.Equal(("REJECTED", "Ảnh mờ"), (afterReject.GetProperty("currentCashReceipt").GetProperty("status").GetString(),
             afterReject.GetProperty("currentCashReceipt").GetProperty("reviewReason").GetString()));

@@ -63,7 +63,9 @@ public sealed class TechnicianCashReceiptEndpointsTests
         var flow = await PaymentPlanFlow.AgreedAsync(ctx, "Receipt customer");
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician, flow.TechnicianId);
         var managerId = flow.Manager.Id;
-        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, managerId);
+        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, managerId);   // read-only on the payment desk since 2026-11-29
+        var salesId = Guid.NewGuid();
+        var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales, salesId);   // the payment desk operator
         var route = $"/api/technician/contracts/{flow.ContractId}/installments/1/payment";
 
         var cash = await DataOf(await technician.PostAsJsonAsync(route, new { method = "CASH" }));
@@ -83,6 +85,11 @@ public sealed class TechnicianCashReceiptEndpointsTests
         // The upload itself keeps its type rules (a GIF is refused at the presigned step).
         await AssertFailureAsync(await technician.PostAsJsonAsync("/api/files/presigned-upload",
             new { purpose = FilePurposes.PaymentEvidence, fileName = "a.gif", contentType = "image/gif", sizeBytes = 10 }), HttpStatusCode.BadRequest, FileErrorCodes.TypeNotAllowed);
+        // A Manager (read-only on cash since 2026-11-29) cannot upload payment evidence any more; Sales can (its own direct confirmations).
+        await AssertFailureAsync(await manager.PostAsJsonAsync("/api/files/presigned-upload",
+            new { purpose = FilePurposes.PaymentEvidence, fileName = "a.jpg", contentType = FilePolicies.Jpeg, sizeBytes = 10 }), HttpStatusCode.Forbidden, FileErrorCodes.UploadNotAllowed);
+        Assert.Equal(HttpStatusCode.OK, (await sales.PostAsJsonAsync("/api/files/presigned-upload",
+            new { purpose = FilePurposes.PaymentEvidence, fileName = "a.jpg", contentType = FilePolicies.Jpeg, sizeBytes = 10 })).StatusCode);
         // A customer cannot upload payment evidence.
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer, flow.CustomerId).PostAsJsonAsync("/api/files/presigned-upload",
             new { purpose = FilePurposes.PaymentEvidence, fileName = "a.jpg", contentType = FilePolicies.Jpeg, sizeBytes = 10 }), HttpStatusCode.Forbidden, FileErrorCodes.UploadNotAllowed);
@@ -137,13 +144,38 @@ public sealed class TechnicianCashReceiptEndpointsTests
         Assert.True(url.Headers.CacheControl?.NoStore);
         Assert.Equal(photo, (await DataOf(url)).GetProperty("id").GetGuid());
         await AssertFailureAsync(await manager.GetAsync($"/api/manager/payments/cash-receipts/{Guid.NewGuid()}"), HttpStatusCode.NotFound, "PAYMENT_CASH_RECEIPT_NOT_FOUND");
+        // Sales reads the same queue and photo; the access audit records the real actor and role (never MANAGER for a Sales read).
+        Assert.Equal(1, (await DataOf(await sales.GetAsync("/api/manager/payments/cash-receipts?status=SUBMITTED"))).GetProperty("totalItems").GetInt32());
+        var salesUrl = await sales.GetAsync($"/api/manager/payments/cash-receipts/{firstId}/evidence/url?disposition=attachment");
+        Assert.True(salesUrl.Headers.CacheControl?.NoStore);
+        Assert.Equal(("attachment", photo), ((await DataOf(salesUrl)).GetProperty("disposition").GetString(), (await DataOf(salesUrl)).GetProperty("id").GetGuid()));
+        await AssertFailureAsync(await sales.GetAsync($"/api/manager/payments/cash-receipts/{firstId}/evidence/url?disposition=download"), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
+        await using (var auditDb = factory.CreateDbContext())
+        {
+            var audits = await auditDb.ContractAccessAudits.AsNoTracking().Where(a => a.Action == "CASH_RECEIPT_URL" && a.ContractId == flow.ContractId).ToListAsync();
+            Assert.Contains(audits, a => a.ActorUserId == salesId && a.ActorRole == RoleCodes.Sales);
+            Assert.Contains(audits, a => a.ActorUserId == managerId && a.ActorRole == RoleCodes.Manager);
+            Assert.DoesNotContain(audits, a => a.ActorUserId == salesId && a.ActorRole != RoleCodes.Sales);
+        }
 
-        // Reject: reason required; then rejected; payment still open.
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { revision = 1 }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { reason = "x" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        var rejected = await DataOf(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject",
+        // A Manager (read-only since 2026-11-29) cannot reject, accept or confirm: 403, nothing changes.
+        foreach (var action in new[] { "accept", "reject" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/{action}",
+                new { revision = 1, reason = "Ảnh mờ", note = "ok" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PostAsJsonAsync($"/api/manager/payments/{attemptId}/cash/confirm",
+            new { amount = 1, receiptReference = "PT-MGR", evidenceFileId = photo })).StatusCode);
+        var untouched = await DataOf(await manager.GetAsync($"/api/manager/payments/cash-receipts/{firstId}"));
+        Assert.Equal(("SUBMITTED", 1), (untouched.GetProperty("current").GetProperty("receipt").GetProperty("status").GetString(),
+            untouched.GetProperty("current").GetProperty("receipt").GetProperty("revision").GetInt32()));
+        Assert.Equal("PENDING", untouched.GetProperty("current").GetProperty("paymentStatus").GetString());
+
+        // Reject (Sales): reason required; then rejected; payment still open.
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { revision = 1 }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject", new { reason = "x" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
+        var rejected = await DataOf(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{firstId}/reject",
             new { revision = 1, reason = "Ảnh mờ, không đọc được số phiếu" }));
         Assert.Equal("REJECTED", rejected.GetProperty("status").GetString());
+        Assert.Equal(salesId, rejected.GetProperty("reviewedByUserId").GetGuid());
         var afterReject = await DataOf(await technician.GetAsync(route));
         Assert.Equal("REJECTED", afterReject.GetProperty("currentCashReceipt").GetProperty("status").GetString());
         Assert.Equal("Ảnh mờ, không đọc được số phiếu", afterReject.GetProperty("currentCashReceipt").GetProperty("reviewReason").GetString());
@@ -155,15 +187,15 @@ public sealed class TechnicianCashReceiptEndpointsTests
         var second = resent.GetProperty("currentCashReceipt");
         var secondId = second.GetProperty("cashReceiptId").GetGuid();
         Assert.Equal(2, resent.GetProperty("cashReceipts").GetArrayLength());
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept", new { revision = 99 }), HttpStatusCode.Conflict,
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept", new { revision = 99 }), HttpStatusCode.Conflict,
             "PAYMENT_CASH_RECEIPT_STALE");
-        var accepted = await DataOf(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept",
+        var accepted = await DataOf(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept",
             new { revision = second.GetProperty("revision").GetInt32(), note = "Đã đối chiếu" }));
         Assert.Equal("PAID", accepted.GetProperty("status").GetString());
         Assert.Equal("CASH", accepted.GetProperty("method").GetString());
         Assert.Equal("PT-0001", accepted.GetProperty("providerReference").GetString());
-        Assert.Equal(managerId, accepted.GetProperty("confirmedByUserId").GetGuid());
-        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept", new { revision = 2 }), HttpStatusCode.Conflict,
+        Assert.Equal(salesId, accepted.GetProperty("confirmedByUserId").GetGuid());   // the Sales reviewer, never the collecting technician
+        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{secondId}/accept", new { revision = 2 }), HttpStatusCode.Conflict,
             "PAYMENT_CASH_RECEIPT_NOT_REVIEWABLE");
         var paid = await DataOf(await technician.GetAsync(route));
         Assert.Equal("PAID", paid.GetProperty("paymentState").GetString());

@@ -19,7 +19,7 @@ paper signature, collection) with persistence in `SmartSolar.Infrastructure`; pa
 - Backend, schema, tests, backend/FE docs only. No FE code. No commit / push / deploy.
 - Money: `decimal` / `numeric(18,2)`, whole VND; deposit = `round(T × 30%, 0, AwayFromZero)`, balance = `T − deposit`.
 - Payment success only from a verified PayOS webhook / server-to-server reconciliation or a Manager/Admin cash confirmation (unique receipt,
-  VERIFIED `PAYMENT_EVIDENCE`). Technicians and Sales never mark money received.
+  VERIFIED `PAYMENT_EVIDENCE`). Technicians and Sales never mark money received. **Superseded 2026-11-29 for Sales:** cash confirmation and technician receipt review moved from Manager to Sales (Admin fallback; Manager read-only) — see `docs/payments/SMARTSOLAR_SALES_PAYMENT_TRANSFER_REPORT.md`. The technician still never marks money received.
 - No automatic confiscation, repossession, refund or legal decision. No fixed cure period invented.
 - History never deleted (payments, files, contracts, audit). Legacy contracts keep their meaning (100% paid stays paid; no 70% receivable added).
 - Supabase production migration allowed only after: target verified, history compared, backup + restore check, rehearsal PASS, compatibility check.

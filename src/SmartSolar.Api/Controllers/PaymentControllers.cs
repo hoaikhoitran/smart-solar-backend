@@ -49,10 +49,13 @@ public sealed class CustomerPaymentsController(PaymentService payments) : Operat
         => CurrentUserId() is { } user ? Respond(await payments.SelectCashAsync(user, contractId, cancellationToken)) : UnauthorizedFailure();
 }
 
-/// <summary>Manager/Admin: payment attempts and history of a contract, and the confirmation of a cash payment. Sales has no payment access.</summary>
+/// <summary>
+/// Staff view of a contract's payment attempts and history (Sales / Manager / Admin), and the confirmation of a cash payment. Since 2026-11-29 the cash
+/// confirmation is a Sales duty (Admin fallback); a Manager keeps read-only access (403 on the write).
+/// </summary>
 [ApiController]
 [Route("api/contracts/{contractId:guid}/payments")]
-[Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
+[Authorize(Roles = PaymentDeskRoles.Read)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
 public sealed class StaffPaymentsController(PaymentService payments) : OperationResultControllerBase
 {
@@ -66,6 +69,7 @@ public sealed class StaffPaymentsController(PaymentService payments) : Operation
     /// the caller. The contract becomes PAID; a repeated confirmation is refused (409 PAYMENT_ALREADY_PAID).
     /// </summary>
     [HttpPost("cash/confirm")]
+    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
     [ProducesResponseType(typeof(ApiResponse<PaymentAttemptView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
     public async Task<IActionResult> ConfirmCash(Guid contractId, [FromBody] CashConfirmationRequest request, CancellationToken cancellationToken)
@@ -77,19 +81,38 @@ public sealed class StaffPaymentsController(PaymentService payments) : Operation
     }
 }
 
-/// <summary>Cash confirmation by a Manager/Admin.</summary>
+/// <summary>
+/// Payment desk authorization (2026-11-29, cash confirmation transferred from Manager to Sales). Applied as class-level <see cref="Read"/> plus a
+/// method-level <see cref="CashWrite"/> on every cash mutation; ASP.NET Core requires both, so a Manager-only token gets 403 on writes while keeping its
+/// reads. Admin keeps the fallback authority. A token holding several roles passes when any of them is allowed (existing multi-role behaviour).
+/// </summary>
+public static class PaymentDeskRoles
+{
+    public const string Read = $"{RoleCodes.Sales},{RoleCodes.Manager},{RoleCodes.Admin}";
+    public const string CashWrite = $"{RoleCodes.Sales},{RoleCodes.Admin}";
+
+    /// <summary>
+    /// The role recorded in access audits for a payment desk action: the strongest desk authority the caller holds — ADMIN, then SALES (operator), then
+    /// MANAGER (read-only). Never a role the caller does not have.
+    /// </summary>
+    public static string ActorRole(Func<string, bool> isInRole)
+        => new[] { RoleCodes.Admin, RoleCodes.Sales, RoleCodes.Manager }.FirstOrDefault(isInRole) ?? "UNKNOWN";
+}
+
+/// <summary>Cash confirmation by Sales (Admin fallback): exact amount due, receipt reference, the caller's VERIFIED PAYMENT_EVIDENCE file.</summary>
 public sealed record CashConfirmationRequest(decimal? Amount, string? ReceiptReference, Guid? EvidenceFileId, string? Note);
 
 /// <summary>Review of a technician cash receipt: the receipt <c>revision</c> you reviewed; <c>reason</c> required to reject; optional <c>note</c> to accept.</summary>
 public sealed record CashReceiptReviewRequest(int? Revision, string? Reason, string? Note);
 
 /// <summary>
-/// Manager/Admin payment desk (2026-11-18): every payment attempt (contract, combined checkout, package, after-sales quotation), paged, and the
-/// cash confirmation of one CASH attempt by its id (the route for after-sales cash; a contract attempt follows the contract rules).
+/// Payment desk (2026-11-18; route kept for compatibility — the path name is not the authorization): every payment attempt (contract, combined
+/// checkout, package, after-sales quotation), paged, technician cash receipts, and the cash confirmation of one CASH attempt by its id. Reads: Sales /
+/// Manager / Admin. Cash confirmation and receipt accept / reject: Sales (operator) and Admin (fallback) only since 2026-11-29.
 /// </summary>
 [ApiController]
 [Route("api/manager/payments")]
-[Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
+[Authorize(Roles = PaymentDeskRoles.Read)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
 public sealed class StaffPaymentDeskController(PaymentService payments, SmartSolar.Modules.CustomerContracts.ContractDocumentHandlers documents,
     SmartSolar.Modules.AfterSales.AfterSalesEvidenceUrlHandlers afterSalesUrls) : OperationResultControllerBase
@@ -134,7 +157,7 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
         if (receipt is null) return Respond(SmartSolar.Modules.Common.Results.OperationResult<bool>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found."));
         return receipt.Kind == CashReceiptKinds.ServiceQuotation
             ? Respond(await afterSalesUrls.CashReceiptAsync(receipt, parsed, cancellationToken))
-            : Respond(await documents.CashReceiptEvidenceUrlAsync(user, User.IsInRole(RoleCodes.Admin) ? RoleCodes.Admin : RoleCodes.Manager, receipt, parsed, cancellationToken));
+            : Respond(await documents.CashReceiptEvidenceUrlAsync(user, PaymentDeskRoles.ActorRole(User.IsInRole), receipt, parsed, cancellationToken));
     }
 
     /// <summary>
@@ -142,6 +165,7 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
     /// (30 % deposit or 70 % balance). 409 PAYMENT_CASH_RECEIPT_NOT_REVIEWABLE / _STALE, PAYMENT_ALREADY_PAID, PAYMENT_CASH_RECEIPT_DUPLICATE.
     /// </summary>
     [HttpPost("cash-receipts/{receiptId:guid}/accept")]
+    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
     [ProducesResponseType(typeof(ApiResponse<PaymentAttemptView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
     public async Task<IActionResult> AcceptCashReceipt(Guid receiptId, [FromBody] CashReceiptReviewRequest request, CancellationToken cancellationToken)
@@ -153,6 +177,7 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
 
     /// <summary>Asks the technician for a new receipt (<c>reason</c> required, shown to the technician). The payment keeps waiting for cash confirmation.</summary>
     [HttpPost("cash-receipts/{receiptId:guid}/reject")]
+    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
     [ProducesResponseType(typeof(ApiResponse<CashReceiptView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
     public async Task<IActionResult> RejectCashReceipt(Guid receiptId, [FromBody] CashReceiptReviewRequest request, CancellationToken cancellationToken)
@@ -182,6 +207,7 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
 
     /// <summary>Records the cash received for one CASH attempt: exact amount due, unique receipt, VERIFIED PAYMENT_EVIDENCE of the caller.</summary>
     [HttpPost("{attemptId:guid}/cash/confirm")]
+    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
     public async Task<IActionResult> ConfirmCash(Guid attemptId, [FromBody] CashConfirmationRequest request, CancellationToken cancellationToken)
     {

@@ -21,6 +21,18 @@ public sealed record AssetCatalogProduct(Guid ProductId, string ProductType, int
 public sealed record ContractedEquipment(Guid ProductId, string ProductType, string Name, decimal Quantity);
 
 /// <summary>
+/// One immutable line of the quotation the contract was signed on, with its catalog product's type (null for a line without a product).
+/// <paramref name="InCatalog"/>: the product still exists (not deleted) and can be named by a new registration; <paramref name="CatalogWarrantyMonths"/>
+/// is then the warranty a registration would copy.
+/// </summary>
+public sealed record ContractedLineSource(int LineNumber, Guid? ProductId, string? ProductType, string? Sku, string Name, string? Brand, string? Model, string Unit,
+    decimal Quantity, bool InCatalog, int? CatalogWarrantyMonths);
+
+/// <summary>The contract, the exact quotation version it was signed on (<c>customer_contract.quotation_id</c>) and that quotation's lines.</summary>
+public sealed record ContractedEquipmentSource(Guid ContractId, string ContractNumber, Guid QuotationId, int QuotationVersion, string QuoteNumber,
+    IReadOnlyList<ContractedLineSource> Lines);
+
+/// <summary>
 /// A SIGNED or PAID contract as the installation schedule sees it. <see cref="SurveyTechnicianUserId"/> = the technician of the request's
 /// latest COMPLETED on-site survey report (the technician responsible for agreeing the installation date); null when there is none.
 /// </summary>
@@ -33,6 +45,9 @@ public sealed record ScheduleContractInfo(Guid ContractId, string ContractNumber
     /// <summary>Explicit readiness (never "status == PAID"): legacy PAID, or a 30/70 contract SIGNED / PAID.</summary>
     public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan);
 }
+
+/// <summary>Catalog facts of a product, deleted ones included (<paramref name="InCatalog"/> false), for material records and their views.</summary>
+public sealed record CatalogProductSummary(Guid ProductId, string ProductType, string? Sku, string Name, string? Brand, string? Model, string Unit, bool InCatalog);
 
 public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotificationWriter
 {
@@ -96,6 +111,20 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<bool> IsEvidenceFileUsedAsync(Guid fileId, CancellationToken cancellationToken);
     Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken);
 
+    /// <summary>True when another asset (any project, any status) already carries this manufacturer + serial.</summary>
+    Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, Guid exceptAssetId, CancellationToken cancellationToken);
+
+    Task<InstalledAsset?> FindAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// True when anything refers to the asset: a coverage allocation, a service request (suspected asset), a service item, or another asset's
+    /// replacement lineage. Such a row is history of a later process and is never corrected or removed by the installation.
+    /// </summary>
+    Task<bool> IsAssetReferencedAsync(Guid assetId, CancellationToken cancellationToken);
+
+    /// <summary>The contract, its signed quotation version and every line of it (null when the contract does not exist).</summary>
+    Task<ContractedEquipmentSource?> GetContractedEquipmentSourceAsync(Guid contractId, CancellationToken cancellationToken);
+
     /// <summary>The customer's selected simulation summary of the survey request (null when none was selected).</summary>
     Task<SimulatedProductionView?> GetSelectedSimulationAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
@@ -121,4 +150,16 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task LockTechniciansAsync(IEnumerable<Guid> technicianUserIds, CancellationToken cancellationToken);
 
     void Add<TEntity>(TEntity entity) where TEntity : class;
+
+    void Remove<TEntity>(TEntity entity) where TEntity : class;
+
+    // ---- Actual material consumption and request idempotency (2026-12-01) ----
+    Task<IReadOnlyList<InstallationMaterialUsage>> GetMaterialUsagesAsync(Guid projectId, CancellationToken cancellationToken);
+    Task<InstallationMaterialUsage?> FindMaterialUsageAsync(Guid usageId, bool track, CancellationToken cancellationToken);
+    Task<InstallationMaterialUsage?> FindMaterialUsageAsync(Guid projectId, Guid productId, CancellationToken cancellationToken);
+
+    /// <summary>Catalog facts of the given products, deleted ones included; missing ids are absent.</summary>
+    Task<IReadOnlyDictionary<Guid, CatalogProductSummary>> GetProductSummariesAsync(IReadOnlyCollection<Guid> productIds, CancellationToken cancellationToken);
+
+    Task<InstallationRequestKey?> FindRequestKeyAsync(Guid actorUserId, Guid projectId, string operation, string key, CancellationToken cancellationToken);
 }

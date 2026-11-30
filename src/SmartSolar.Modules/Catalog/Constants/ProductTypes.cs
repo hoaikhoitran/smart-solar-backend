@@ -31,6 +31,39 @@ public static class ProductTypes
     public static bool RequiresWholeQuantity(string? productType)
         => productType is not null && WholeUnitTypes.Contains(Normalize(productType));
 
+    /// <summary>Battery storage, managed as an installed asset (asset type BATTERY) when installed.</summary>
+    public const string Battery = "BATTERY";
+
+    /// <summary>Energy meter, managed as an installed asset (asset type METER) when installed.</summary>
+    public const string Meter = "METER";
+
+    /// <summary>
+    /// Equipment managed device by device (or by lot) as an installed asset with warranty and after-sales tracking (2026-12-01). The codes are the
+    /// installation asset types (PANEL ↔ SOLAR_PANEL, INVERTER, BATTERY, METER). Every other non-service product type is a physical material whose actual
+    /// consumption is recorded as a quantity. The catalog's product type is free text: an Admin must use exactly these codes for tracked equipment.
+    /// </summary>
+    public static readonly IReadOnlyList<string> TrackedEquipmentTypes = [SolarPanel, Inverter, Battery, Meter];
+
+    /// <summary>EQUIPMENT, MATERIAL or SERVICE for a catalog product type (by its code, never by the product's name).</summary>
+    public static string TrackingKindOf(string productType)
+    {
+        var type = Normalize(productType);
+        return IsService(type) ? ProductTrackingKinds.Service
+            : TrackedEquipmentTypes.Contains(type) ? ProductTrackingKinds.Equipment
+            : ProductTrackingKinds.Material;
+    }
+
     /// <summary>Product types are compared and stored upper-cased.</summary>
     public static string Normalize(string productType) => productType.Trim().ToUpperInvariant();
+}
+
+/// <summary>How an installation handles a catalog product (<see cref="ProductTypes.TrackingKindOf"/>).</summary>
+public static class ProductTrackingKinds
+{
+    /// <summary>Registered as installed assets (serialised devices or whole-unit lots).</summary>
+    public const string Equipment = "EQUIPMENT";
+    /// <summary>Physical material whose actual consumption is recorded as a decimal quantity (cables, connectors, mounting material…).</summary>
+    public const string Material = "MATERIAL";
+    /// <summary>Labor, transport, other services: never installed, never consumed.</summary>
+    public const string Service = "SERVICE";
 }

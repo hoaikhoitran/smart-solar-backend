@@ -139,6 +139,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<SmartSolar.Modules.Installations.InstallationAcceptance> InstallationAcceptances => Set<SmartSolar.Modules.Installations.InstallationAcceptance>();
 
     public DbSet<SmartSolar.Modules.Installations.InstalledAsset> InstalledAssets => Set<SmartSolar.Modules.Installations.InstalledAsset>();
+    public DbSet<SmartSolar.Modules.Installations.InstallationMaterialUsage> InstallationMaterialUsages => Set<SmartSolar.Modules.Installations.InstallationMaterialUsage>();
+    public DbSet<SmartSolar.Modules.Installations.InstallationRequestKey> InstallationRequestKeys => Set<SmartSolar.Modules.Installations.InstallationRequestKey>();
 
     public DbSet<SmartSolar.Modules.Installations.InstallationChecklistItem> InstallationChecklistItems => Set<SmartSolar.Modules.Installations.InstallationChecklistItem>();
 

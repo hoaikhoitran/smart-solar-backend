@@ -35,6 +35,20 @@ public sealed record AssetRequest(string? AssetType, Guid? ProductId, string? Ma
 
 public sealed record AssetsRequest(IReadOnlyList<AssetRequest>? Assets);
 
+/// <summary>
+/// Correction of one registered installation asset: the asset's full new values with the same rules as one registration entry, the project
+/// <c>revision</c> the client read (required; 409 INSTALLATION_STALE_REVISION when it changed) and the <c>reason</c> (required, ≤ 300).
+/// <c>warrantyMonths</c> stays catalog-governed: omit it.
+/// </summary>
+/// <summary>First record of a material's actual consumption: project <c>revision</c>, catalog <c>productId</c>, <c>quantity</c> ≥ 0 (≤ 3 decimals), optional <c>note</c> (≤ 300).</summary>
+public sealed record MaterialUsageRequest(int? Revision, Guid? ProductId, decimal? Quantity, string? Note);
+
+/// <summary>Correction of a recorded material consumption: project <c>revision</c>, new <c>quantity</c> ≥ 0 (≤ 3 decimals), <c>reason</c> (required, ≤ 300).</summary>
+public sealed record MaterialCorrectionRequest(int? Revision, decimal? Quantity, string? Reason);
+
+public sealed record AssetCorrectionRequest(int? Revision, string? AssetType, Guid? ProductId, string? Manufacturer, string? Model, string? SerialNumber,
+    string? PositionCode, int? Quantity, int? WarrantyMonths, string? Reason);
+
 public sealed record CompletionReportRequest(string? CompletionReport, int? ExpectedRevision);
 
 /// <summary>decision: ACCEPT or REQUEST_REWORK (reason required).</summary>

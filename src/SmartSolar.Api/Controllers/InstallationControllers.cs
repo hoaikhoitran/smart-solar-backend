@@ -54,6 +54,13 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     public async Task<IActionResult> Get(Guid projectId, CancellationToken cancellationToken) => Respond(await handlers.GetForManagerAsync(projectId, cancellationToken));
 
     /// <summary>Technicians of the site's service areas for an interval, with eligibility reason codes (no booking is made).</summary>
+    /// <summary>Contracted equipment and materials against the installed assets and recorded consumption (read-only for staff).</summary>
+    [ProducesResponseType(typeof(ApiResponse<ContractedEquipmentView>), StatusCodes.Status200OK)]
+    [HttpGet("installation-projects/{projectId:guid}/contracted-equipment")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> ContractedEquipment(Guid projectId, CancellationToken cancellationToken)
+        => Respond(await handlers.GetContractedEquipmentForManagerAsync(projectId, cancellationToken));
+
     [HttpGet("installation-projects/{projectId:guid}/technician-candidates")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationPreviewPolicy)]
     public async Task<IActionResult> Candidates(Guid projectId, [FromQuery] DateTimeOffset? startsAt, [FromQuery] DateTimeOffset? endsAt, CancellationToken cancellationToken)
@@ -221,13 +228,84 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
         return Respond(await evidence.CreateEvidenceUrlAsync(EvidenceViewerRole.Technician, user, projectId, evidenceId, parsed, cancellationToken));
     }
 
+    /// <summary>
+    /// Registers installed equipment (serialised devices and whole-unit lots). Optional header <c>Idempotency-Key</c> (8–100 of [A-Za-z0-9._:-], a UUID
+    /// recommended): retrying the same request with the same key creates nothing more and answers 200 with the current project view; the same key with a
+    /// different request is 409 INSTALLATION_IDEMPOTENCY_KEY_REUSED. Without the header the behaviour is unchanged.
+    /// </summary>
     [HttpPost("{projectId:guid}/assets")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Assets(Guid projectId, [FromBody] AssetsRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Assets(Guid projectId, [FromBody] AssetsRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await handlers.RegisterAssetsAsync(user, projectId, (request.Assets ?? []).Select(a => new AssetInput(a.AssetType ?? "", a.ProductId, a.Manufacturer ?? "",
-                a.Model ?? "", a.SerialNumber, a.PositionCode, a.WarrantyMonths, a.Quantity)).ToList(), cancellationToken))
+                a.Model ?? "", a.SerialNumber, a.PositionCode, a.WarrantyMonths, a.Quantity)).ToList(), cancellationToken, idempotencyKey))
             : UnauthorizedFailure();
+
+    /// <summary>
+    /// Records the actual consumption of one physical material (contracted or an additional catalog material). Decimal (≤ 3 decimals) and 0 allowed;
+    /// fixed-price contract: no approval, charge or refund follows. Returns the contracted equipment and material view.
+    /// </summary>
+    [ProducesResponseType(typeof(ApiResponse<ContractedEquipmentView>), StatusCodes.Status200OK)]
+    [HttpPost("{projectId:guid}/materials")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> RecordMaterial(Guid projectId, [FromBody] MaterialUsageRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.RecordMaterialAsync(user, projectId, new MaterialUsageInput(request.Revision, request.ProductId, request.Quantity, request.Note), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>Corrects a recorded material consumption (revision and reason required).</summary>
+    [ProducesResponseType(typeof(ApiResponse<ContractedEquipmentView>), StatusCodes.Status200OK)]
+    [HttpPut("{projectId:guid}/materials/{materialUsageId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> CorrectMaterial(Guid projectId, Guid materialUsageId, [FromBody] MaterialCorrectionRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.CorrectMaterialAsync(user, projectId, materialUsageId, new MaterialCorrectionInput(request.Revision, request.Quantity, request.Reason),
+                cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>Removes a material record entered by mistake (<c>revision</c> and <c>reason</c> as query parameters): the material is "not recorded" again.</summary>
+    [ProducesResponseType(typeof(ApiResponse<ContractedEquipmentView>), StatusCodes.Status200OK)]
+    [HttpDelete("{projectId:guid}/materials/{materialUsageId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> RemoveMaterial(Guid projectId, Guid materialUsageId, [FromQuery] int? revision, [FromQuery] string? reason,
+        CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.RemoveMaterialAsync(user, projectId, materialUsageId, revision, reason, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// The contracted equipment of the project (the quotation version the contract was signed on) with the installed, remaining and excess quantity of
+    /// each physical product, the uncontracted installed assets, the excluded service / free-text lines and the panel/inverter comparison. Read-only:
+    /// nothing is registered by loading it.
+    /// </summary>
+    [ProducesResponseType(typeof(ApiResponse<ContractedEquipmentView>), StatusCodes.Status200OK)]
+    [HttpGet("{projectId:guid}/contracted-equipment")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> ContractedEquipment(Guid projectId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.GetContractedEquipmentForTechnicianAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// Corrects one installation asset registered by mistake (IN_PROGRESS / REWORK_REQUIRED, accepted responsible technician, current project revision,
+    /// reason required). Returns the technician project view with the recalculated equipment comparison.
+    /// </summary>
+    [ProducesResponseType(typeof(ApiResponse<InstallationTechnicianView>), StatusCodes.Status200OK)]
+    [HttpPut("{projectId:guid}/assets/{assetId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> UpdateAsset(Guid projectId, Guid assetId, [FromBody] AssetCorrectionRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.UpdateAssetAsync(user, projectId, assetId, new AssetCorrectionInput(request.Revision,
+                new AssetInput(request.AssetType ?? "", request.ProductId, request.Manufacturer ?? "", request.Model ?? "", request.SerialNumber, request.PositionCode,
+                    request.WarrantyMonths, request.Quantity), request.Reason), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>
+    /// Removes one installation asset registered by mistake (same conditions as the correction). <c>revision</c> and <c>reason</c> are query parameters
+    /// (no DELETE body). The before-image is kept in the project's audit trail. Returns the technician project view.
+    /// </summary>
+    [ProducesResponseType(typeof(ApiResponse<InstallationTechnicianView>), StatusCodes.Status200OK)]
+    [HttpDelete("{projectId:guid}/assets/{assetId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> RemoveAsset(Guid projectId, Guid assetId, [FromQuery] int? revision, [FromQuery] string? reason, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.RemoveAssetAsync(user, projectId, assetId, revision, reason, cancellationToken)) : UnauthorizedFailure();
 
     [HttpPost("{projectId:guid}/completion-report")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
