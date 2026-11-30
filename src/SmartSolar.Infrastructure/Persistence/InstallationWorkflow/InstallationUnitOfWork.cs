@@ -187,6 +187,41 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
     public Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken)
         => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber, cancellationToken);
 
+    public Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, Guid exceptAssetId, CancellationToken cancellationToken)
+        => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber && a.Id != exceptAssetId, cancellationToken);
+
+    public Task<InstalledAsset?> FindAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.InstalledAssets : Db.InstalledAssets.AsNoTracking()).FirstOrDefaultAsync(a => a.Id == assetId, cancellationToken);
+
+    public async Task<bool> IsAssetReferencedAsync(Guid assetId, CancellationToken cancellationToken)
+        => await Db.ServiceCoverageAllocations.AsNoTracking().AnyAsync(a => a.InstalledAssetId == assetId, cancellationToken)
+           || await Db.ServiceRequests.AsNoTracking().AnyAsync(r => r.SuspectedAssetId == assetId, cancellationToken)
+           || await Db.ServiceItems.AsNoTracking().AnyAsync(i => i.AssetId == assetId, cancellationToken)
+           || await Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.ReplacesAssetId == assetId, cancellationToken);
+
+    public async Task<ContractedEquipmentSource?> GetContractedEquipmentSourceAsync(Guid contractId, CancellationToken cancellationToken)
+    {
+        // The quotation is the one the contract records (its accepted version), never the survey request's latest quotation.
+        var header = await Db.CustomerContracts.AsNoTracking().Where(c => c.Id == contractId)
+            .Join(Db.Quotations.AsNoTracking(), c => c.QuotationId, q => q.Id, (c, q) => new { c.Id, c.ContractNumber, c.QuotationId, q.Version, q.QuoteNumber })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (header is null) return null;
+        // Deleted products are joined too: a historical line keeps its type; it is only no longer registrable by a new entry.
+        var lines = await Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == header.QuotationId)
+            .GroupJoin(Db.Products.AsNoTracking(), l => l.ProductId, p => p.Id, (l, p) => new { l, p })
+            .SelectMany(x => x.p.DefaultIfEmpty(), (x, p) => new
+            {
+                x.l.LineNumber, x.l.ProductId, ProductType = p == null ? null : p.ProductType, x.l.Sku, x.l.Name, x.l.Brand, x.l.Model, x.l.Unit, x.l.Quantity,
+                InCatalog = p != null && p.DeletedAt == null, Warranty = p == null ? null : p.WarrantyMonth,
+            })
+            .ToListAsync(cancellationToken);
+        return new ContractedEquipmentSource(header.Id, header.ContractNumber, header.QuotationId, header.Version, header.QuoteNumber,
+            lines.OrderBy(l => l.LineNumber)
+                .Select(l => new ContractedLineSource(l.LineNumber, l.ProductId, l.ProductType, l.Sku, l.Name, l.Brand, l.Model, l.Unit, l.Quantity, l.InCatalog,
+                    l.InCatalog ? l.Warranty : null))
+                .ToList());
+    }
+
     public async Task<SimulatedProductionView?> GetSelectedSimulationAsync(Guid surveyRequestId, CancellationToken cancellationToken)
     {
         var simulationId = await Db.SurveyRequests.AsNoTracking().Where(s => s.Id == surveyRequestId).Select(s => s.PreSurvey!.SelectedSimulationId).FirstOrDefaultAsync(cancellationToken);
@@ -243,4 +278,28 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
     public Task LockTechniciansAsync(IEnumerable<Guid> technicianUserIds, CancellationToken cancellationToken) => LockTechnicianProfilesAsync(technicianUserIds, cancellationToken);
 
     public void Add<TEntity>(TEntity entity) where TEntity : class => Db.Set<TEntity>().Add(entity);
+
+    public void Remove<TEntity>(TEntity entity) where TEntity : class => Db.Set<TEntity>().Remove(entity);
+
+    public async Task<IReadOnlyList<InstallationMaterialUsage>> GetMaterialUsagesAsync(Guid projectId, CancellationToken cancellationToken)
+        => await Db.InstallationMaterialUsages.AsNoTracking().Where(u => u.ProjectId == projectId).ToListAsync(cancellationToken);
+
+    public Task<InstallationMaterialUsage?> FindMaterialUsageAsync(Guid usageId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.InstallationMaterialUsages : Db.InstallationMaterialUsages.AsNoTracking()).FirstOrDefaultAsync(u => u.Id == usageId, cancellationToken);
+
+    public Task<InstallationMaterialUsage?> FindMaterialUsageAsync(Guid projectId, Guid productId, CancellationToken cancellationToken)
+        => Db.InstallationMaterialUsages.AsNoTracking().FirstOrDefaultAsync(u => u.ProjectId == projectId && u.ProductId == productId, cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, CatalogProductSummary>> GetProductSummariesAsync(IReadOnlyCollection<Guid> productIds, CancellationToken cancellationToken)
+    {
+        var ids = productIds.Distinct().ToList();
+        if (ids.Count == 0) return new Dictionary<Guid, CatalogProductSummary>();
+        return await Db.Products.AsNoTracking().Where(p => ids.Contains(p.Id))
+            .Select(p => new CatalogProductSummary(p.Id, p.ProductType, p.Sku, p.Name, p.Brand, p.Model, p.Unit, p.DeletedAt == null))
+            .ToDictionaryAsync(p => p.ProductId, cancellationToken);
+    }
+
+    public Task<InstallationRequestKey?> FindRequestKeyAsync(Guid actorUserId, Guid projectId, string operation, string key, CancellationToken cancellationToken)
+        => Db.InstallationRequestKeys.AsNoTracking()
+            .FirstOrDefaultAsync(k => k.ActorUserId == actorUserId && k.ProjectId == projectId && k.Operation == operation && k.Key == key, cancellationToken);
 }

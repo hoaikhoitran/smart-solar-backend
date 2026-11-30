@@ -242,6 +242,63 @@ public sealed class InstalledAssetConfiguration : IEntityTypeConfiguration<Insta
     }
 }
 
+/// <summary>Actual material consumption: one row per project and product; quantity numeric(12,3) ≥ 0 (same precision as quotation quantities).</summary>
+public sealed class InstallationMaterialUsageConfiguration : IEntityTypeConfiguration<InstallationMaterialUsage>
+{
+    public void Configure(EntityTypeBuilder<InstallationMaterialUsage> builder)
+    {
+        builder.ToTable("installation_material_usage", t =>
+            t.HasCheckConstraint("ck_installation_material_usage_quantity", $"quantity >= 0 AND quantity <= {InstallationLimits.MaxMaterialQuantity:0}"));
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.ProjectId).HasColumnName("project_id").IsRequired();
+        builder.Property(x => x.ProductId).HasColumnName("product_id").IsRequired();
+        builder.Property(x => x.Contracted).HasColumnName("contracted").IsRequired();
+        builder.Property(x => x.Unit).HasColumnName("unit").HasMaxLength(20).IsRequired();
+        builder.Property(x => x.Quantity).HasColumnName("quantity").HasPrecision(12, 3).IsRequired();
+        builder.Property(x => x.RecordedByUserId).HasColumnName("recorded_by_user_id").IsRequired();
+        builder.Property(x => x.RecordedAt).HasColumnName("recorded_at").IsRequired();
+        builder.Property(x => x.UpdatedByUserId).HasColumnName("updated_by_user_id").IsRequired();
+        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
+        // No duplicate or ambiguous record: one actual quantity per product and project.
+        builder.HasIndex(x => new { x.ProjectId, x.ProductId }).IsUnique().HasDatabaseName("ux_installation_material_usage_project_product");
+        builder.HasIndex(x => x.ProductId).HasDatabaseName("ix_installation_material_usage_product");
+        builder.HasOne<InstallationProject>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_material_usage_project");
+        builder.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_material_usage_product");
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.RecordedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_material_usage_recorded_by");
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.UpdatedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_material_usage_updated_by");
+    }
+}
+
+/// <summary>Idempotency keys of technician installation requests: unique per actor, project, operation and key.</summary>
+public sealed class InstallationRequestKeyConfiguration : IEntityTypeConfiguration<InstallationRequestKey>
+{
+    public void Configure(EntityTypeBuilder<InstallationRequestKey> builder)
+    {
+        builder.ToTable("installation_request_key", t =>
+            t.HasCheckConstraint("ck_installation_request_key_operation", $"operation IN ({string.Join(", ", InstallationRequestOperations.All.Select(s => $"'{s}'"))})"));
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.ProjectId).HasColumnName("project_id").IsRequired();
+        builder.Property(x => x.ActorUserId).HasColumnName("actor_user_id").IsRequired();
+        builder.Property(x => x.Operation).HasColumnName("operation").HasMaxLength(40).IsRequired();
+        builder.Property(x => x.Key).HasColumnName("request_key").HasMaxLength(InstallationLimits.MaxIdempotencyKeyLength).IsRequired();
+        builder.Property(x => x.RequestHash).HasColumnName("request_hash").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.ResultRevision).HasColumnName("result_revision").IsRequired();
+        builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+        builder.HasIndex(x => new { x.ActorUserId, x.ProjectId, x.Operation, x.Key }).IsUnique().HasDatabaseName("ux_installation_request_key_scope");
+        builder.HasIndex(x => x.ProjectId).HasDatabaseName("ix_installation_request_key_project");
+        builder.HasOne<InstallationProject>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_request_key_project");
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_request_key_actor");
+    }
+}
+
 public sealed class InstallationChecklistItemConfiguration : IEntityTypeConfiguration<InstallationChecklistItem>
 {
     public void Configure(EntityTypeBuilder<InstallationChecklistItem> builder)

@@ -269,6 +269,59 @@ public static class InstalledAssetStatuses
     public static readonly IReadOnlyList<string> All = [Active, PendingAcceptance, Replaced];
 }
 
+/// <summary>
+/// The actual consumption of one physical MATERIAL product (cable, connector, mounting material…) on an installation, recorded by the responsible
+/// technician (2026-12-01). One row per project and product (unique): no row = not recorded yet; <see cref="Quantity"/> 0 = recorded as not used.
+/// Operational information only: the fixed-price contract, its installments and payments are never derived from it, and no approval depends on it.
+/// </summary>
+public sealed class InstallationMaterialUsage
+{
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+    public Guid ProductId { get; set; }
+
+    /// <summary>True when the product is on the signed quotation version; false for an additional, uncontracted material.</summary>
+    public bool Contracted { get; set; }
+
+    /// <summary>The unit of measurement: the contracted line's unit, else the catalog product's unit at recording time.</summary>
+    public string Unit { get; set; } = null!;
+
+    /// <summary>Actual quantity used, ≥ 0, at most 3 decimals (the precision of quotation quantities).</summary>
+    public decimal Quantity { get; set; }
+
+    public Guid RecordedByUserId { get; set; }
+    public DateTimeOffset RecordedAt { get; set; }
+    public Guid UpdatedByUserId { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// A client-supplied idempotency key of a technician installation request (header <c>Idempotency-Key</c>), committed in the same transaction as the
+/// business change it identifies. Scoped to actor, project and operation (unique). A replay with the same request answers with the current state and
+/// writes nothing; a different request under the same key is refused. Kept as history (no expiry).
+/// </summary>
+public sealed class InstallationRequestKey
+{
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+    public Guid ActorUserId { get; set; }
+    public string Operation { get; set; } = null!;
+    public string Key { get; set; } = null!;
+
+    /// <summary>Hex SHA-256 of the normalised request.</summary>
+    public string RequestHash { get; set; } = null!;
+
+    /// <summary>The project revision the original request produced.</summary>
+    public int ResultRevision { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public static class InstallationRequestOperations
+{
+    public const string RegisterAssets = "REGISTER_ASSETS";
+    public static readonly IReadOnlyList<string> All = [RegisterAssets];
+}
+
 /// <summary>Configurable pre-start condition (grid connection, fire safety…): applicability and evidence are explicit.</summary>
 public sealed class InstallationChecklistItem
 {
@@ -378,6 +431,19 @@ public static class InstallationLimits
 
     /// <summary>Units one lot may confirm at once (a residential roof carries far fewer; the bound only stops typos such as 1000 instead of 100).</summary>
     public const int MaxLotQuantity = 10_000;
+
+    /// <summary>Length of the reason a technician gives for correcting or removing a registered asset.</summary>
+    public const int MaxCorrectionReasonLength = 300;
+
+    /// <summary>Upper bound of a recorded material quantity (stops typos; numeric(12,3) holds far more).</summary>
+    public const decimal MaxMaterialQuantity = 1_000_000m;
+
+    /// <summary>Decimals of a material quantity: the precision of quotation line quantities (numeric(12,3)).</summary>
+    public const int MaterialQuantityScale = 3;
+
+    /// <summary>Idempotency-Key: 8–100 characters of [A-Za-z0-9._:-] (a UUID is recommended).</summary>
+    public const int MinIdempotencyKeyLength = 8;
+    public const int MaxIdempotencyKeyLength = 100;
 }
 
 public static class InstallationEventTypes
@@ -391,6 +457,22 @@ public static class InstallationEventTypes
     public const string ProjectStarted = "PROJECT_STARTED";
     public const string EvidenceAdded = "EVIDENCE_ADDED";
     public const string AssetsRegistered = "ASSETS_REGISTERED";
+    /// <summary>
+    /// The responsible technician corrected a registration error on one installation asset before the completion report (detail: asset id, revision,
+    /// every changed field as old → new, superseded approval, reason). The row keeps its id; contracted quantities are never touched.
+    /// </summary>
+    public const string AssetCorrected = "ASSET_CORRECTED";
+    /// <summary>
+    /// The responsible technician removed an asset row registered by mistake before the completion report (detail: the full before-image, revision,
+    /// superseded approval, reason). This event is the row's permanent record; the row itself is deleted (it was never handed over or referenced).
+    /// </summary>
+    public const string AssetRemoved = "ASSET_REMOVED";
+    /// <summary>Actual consumption of a material recorded (detail: usage id, product, quantity + unit, contracted or not, revision).</summary>
+    public const string MaterialRecorded = "MATERIAL_RECORDED";
+    /// <summary>Actual consumption of a material corrected (detail: old → new quantity, revision, reason).</summary>
+    public const string MaterialCorrected = "MATERIAL_CORRECTED";
+    /// <summary>A material record entered by mistake was removed: the product is "not recorded" again (detail: the removed quantity, revision, reason).</summary>
+    public const string MaterialRemoved = "MATERIAL_REMOVED";
     public const string CompletionReported = "COMPLETION_REPORTED";
     /// <summary>Legacy: the customer accepted the completion in the app (before 2026-11-18).</summary>
     public const string CustomerAccepted = "CUSTOMER_ACCEPTED";
@@ -455,6 +537,39 @@ public static class InstallationErrorCodes
     /// <summary>An exemption of a mandatory prerequisite needs a verified supporting document (400).</summary>
     public const string ExemptionEvidenceRequired = "INSTALLATION_EXEMPTION_EVIDENCE_REQUIRED";
     public const string NotHandedOver = "INSTALLATION_NOT_HANDED_OVER";
+
+    /// <summary>No such installation asset on this project (another project's asset is reported the same way, without disclosure) (404).</summary>
+    public const string AssetNotFound = "INSTALLATION_ASSET_NOT_FOUND";
+
+    /// <summary>
+    /// The asset is not an installation registration that may still be corrected: an after-sales replacement, a replaced / pending row, or a row an
+    /// after-sales record (coverage allocation, service request, service item, replacement lineage) refers to (409).
+    /// </summary>
+    public const string AssetProtected = "INSTALLATION_ASSET_PROTECTED";
+
+    /// <summary>The correction repeats the asset's current values: nothing would change, nothing was written (409).</summary>
+    public const string AssetUnchanged = "INSTALLATION_ASSET_UNCHANGED";
+
+    /// <summary>No such material record on this project (404).</summary>
+    public const string MaterialNotFound = "INSTALLATION_MATERIAL_NOT_FOUND";
+
+    /// <summary>The product is not a physical material of this installation: a service, tracked equipment (register it as an asset), or unknown (400).</summary>
+    public const string MaterialProductInvalid = "INSTALLATION_MATERIAL_PRODUCT_VALIDATION_FAILED";
+
+    /// <summary>The quantity is negative, above the bound or has more than 3 decimals (400).</summary>
+    public const string MaterialQuantityInvalid = "INSTALLATION_MATERIAL_QUANTITY_VALIDATION_FAILED";
+
+    /// <summary>The material is already recorded on this project: correct the existing record instead (409; details.materialUsageId).</summary>
+    public const string MaterialAlreadyRecorded = "INSTALLATION_MATERIAL_ALREADY_RECORDED";
+
+    /// <summary>The correction repeats the recorded quantity (409).</summary>
+    public const string MaterialUnchanged = "INSTALLATION_MATERIAL_UNCHANGED";
+
+    /// <summary>The Idempotency-Key header is malformed (400).</summary>
+    public const string IdempotencyKeyInvalid = "INSTALLATION_IDEMPOTENCY_KEY_VALIDATION_FAILED";
+
+    /// <summary>The Idempotency-Key was already used by this technician on this project for a different request (409).</summary>
+    public const string IdempotencyKeyReused = "INSTALLATION_IDEMPOTENCY_KEY_REUSED";
 
     /// <summary>No such evidence on this project, or the caller may not see it (404, no existence disclosure).</summary>
     public const string EvidenceNotFound = "INSTALLATION_EVIDENCE_NOT_FOUND";

@@ -39,7 +39,7 @@ Overdue is **derived**, never stored: `status = DUE AND now > due_at` (strictly 
 ## 4. What counts as payment
 * Only: a verified PayOS webhook / server-to-server status query whose amount equals the attempt amount, or a Manager/Admin cash confirmation
   (exact amount, unique receipt reference, VERIFIED `PAYMENT_EVIDENCE` file registered by the confirming staff member).
-* Technician and Sales never mark money as received; a browser return URL never marks anything paid.
+* Technician and Sales never mark money as received; a browser return URL never marks anything paid. **Superseded 2026-11-29 for Sales:** cash confirmation and technician receipt review moved from Manager to Sales (Admin fallback; Manager read-only) — see `docs/payments/SMARTSOLAR_SALES_PAYMENT_TRANSFER_REPORT.md`. The technician still never marks money received.
 * A cash choice (`PENDING` CASH attempt) is not money.
 * Each installment payment is its own PayOS attempt with one `CONTRACT_INSTALLMENT` line (`payment_attempt.contract_id` stays NULL, so legacy
   "contract paid" logic never sees it). One live attempt per installment (contract row lock + check in the creating transaction).

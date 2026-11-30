@@ -17,6 +17,7 @@ public sealed class PostgresUnifiedCashReceiptTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
     private const string Previous = "20261127021802_TechnicianCashReceipts";
+    private const string UnifiedCashReceiptsMigration = "20261127124918_UnifiedCashReceipts";
 
     [PostgresFact]
     public async Task UC17_concurrent_submissions_for_one_quotation_leave_exactly_one_receipt_under_review()
@@ -116,12 +117,17 @@ public sealed class PostgresUnifiedCashReceiptTests
             var attemptId = await UnifiedCashReceiptTests.CashOpenedAsync(afterSales, t.H.TechnicianId, t.Quotation.QuotationId);
             await UnifiedCashReceiptTests.SentAsync(afterSales, t.H.TechnicianId, t.Quotation.QuotationId, attemptId, "PT-AS-NEW");
         }
+        // Later additive migrations (2026-12-01 material usage / request keys) are stepped down first, so the attempt starts at UnifiedCashReceipts.
+        await using (var later = database.NewContext())
+            await later.GetService<IMigrator>().MigrateAsync(UnifiedCashReceiptsMigration);
         await using (var refused = database.NewContext())
             Assert.Contains("Down refused", (await Assert.ThrowsAnyAsync<Exception>(() => refused.GetService<IMigrator>().MigrateAsync(Previous))).Message);
         await using (var after = database.NewContext())
         {
-            Assert.Empty(await after.Database.GetPendingMigrationsAsync());
+            Assert.Equal(UnifiedCashReceiptsMigration, (await after.Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(2, await after.CashReceiptSubmissions.CountAsync());
+            await after.Database.MigrateAsync();
+            Assert.Empty(await after.Database.GetPendingMigrationsAsync());
         }
     }
 }
