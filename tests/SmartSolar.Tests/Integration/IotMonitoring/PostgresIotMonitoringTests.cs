@@ -34,6 +34,7 @@ public sealed class PostgresIotMonitoringTests
     private const string CashReceiptMigration = "20261127021802_TechnicianCashReceipts";
     private const string UnifiedCashReceiptMigration = "20261127124918_UnifiedCashReceipts";
     private const string MaterialUsageMigration = "20261130175622_InstallationMaterialUsageAndRequestKeys";
+    private const string HardeningMigration = "20261203164330_DatabaseIntegrityHardening";
 
     /// <summary>Two real handed-over-style journeys (paid contract + project) for two different customers.</summary>
     private static async Task<(Guid ProjectA, Guid CustomerA, Guid ProjectB, Guid CustomerB, Guid Manager)> TwoProjectsAsync(InstallationWorkflowTestContext w)
@@ -128,13 +129,13 @@ public sealed class PostgresIotMonitoringTests
         Assert.False(await TableExistsAsync(database, "iot_device_binding"));
         Assert.False(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.False(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration, HardeningMigration], await db.Database.GetPendingMigrationsAsync());
 
         await db.Database.MigrateAsync();
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.True(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.True(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal(MaterialUsageMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Equal(HardeningMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
     }
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)

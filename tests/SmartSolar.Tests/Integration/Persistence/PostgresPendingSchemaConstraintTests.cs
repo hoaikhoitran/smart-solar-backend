@@ -97,6 +97,12 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         var manualKey = new ModelForeignKey("payment_attempt_item", "payment_attempt_id,contract_id", "payment_attempt", 'r');
         Assert.Contains(manualKey, actual);
         actual = actual.Where(k => k != manualKey).ToList();
+        // DatabaseIntegrityHardening manual SQL: the 26 cross-entity composite FKs (NO ACTION; three are DEFERRABLE), not part of the EF model.
+        var hardeningKeys = SmartSolar.Infrastructure.Persistence.IntegrityHardeningCatalog.ForeignKeys
+            .Select(f => new ModelForeignKey(f.Table, string.Join(",", f.Columns), f.Principal, 'a')).ToList();
+        Assert.Equal(26, hardeningKeys.Count);
+        Assert.All(hardeningKeys, k => Assert.Contains(k, actual));
+        actual = actual.Where(k => !hardeningKeys.Contains(k)).ToList();
         var expected = ModelForeignKeys();
         Assert.True(expected.Count >= 100, $"Expected the model's foreign keys to be enumerated, got {expected.Count}.");
         Assert.Equal(expected.OrderBy(k => k.ToString()), actual.OrderBy(k => k.ToString()));
@@ -117,7 +123,9 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
             return e.GetIndexes().Where(i => i.IsUnique).Select(i => i.GetDatabaseName(store)!)
                 .Concat(e.GetKeys().Where(k => !k.IsPrimaryKey()).Select(k => k.GetName(store)!));
         }).ToList();
-        Assert.Equal(modelUniques.Append("ux_payment_attempt_id_contract").Order(), uniques.Order());
+        // Plus the 16 parent keys of DatabaseIntegrityHardening (targets of its composite FKs).
+        Assert.Equal(modelUniques.Append("ux_payment_attempt_id_contract")
+            .Concat(SmartSolar.Infrastructure.Persistence.IntegrityHardeningCatalog.Keys.Select(k => k.Name)).Order(), uniques.Order());
 
         // Survey appointments and current installation assignments (plus the retained, no longer written shift table).
         var exclusion = await QueryAsync(database, "SELECT conname FROM pg_constraint WHERE contype = 'x' ORDER BY conname", r => r.GetString(0));

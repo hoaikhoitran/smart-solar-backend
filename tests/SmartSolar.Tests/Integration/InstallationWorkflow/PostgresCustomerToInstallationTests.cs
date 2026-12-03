@@ -36,6 +36,7 @@ public sealed class PostgresCustomerToInstallationTests
     private const string CashReceipts = "20261127021802_TechnicianCashReceipts";
     private const string UnifiedCashReceipts = "20261127124918_UnifiedCashReceipts";
     private const string MaterialUsage = "20261130175622_InstallationMaterialUsageAndRequestKeys";
+    private const string Hardening = "20261203164330_DatabaseIntegrityHardening";
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)
     {
@@ -175,7 +176,7 @@ public sealed class PostgresCustomerToInstallationTests
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'survey_request' AND column_name = 'property_site_id') AS \"Value\"").SingleAsync());
-        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening], await db.Database.GetPendingMigrationsAsync());
 
         await db.Database.MigrateAsync();
         await using (var check = database.NewContext())
