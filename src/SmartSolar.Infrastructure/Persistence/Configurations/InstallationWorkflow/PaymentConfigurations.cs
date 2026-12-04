@@ -59,7 +59,8 @@ public sealed class PaymentAttemptConfiguration : IEntityTypeConfiguration<Payme
             .HasFilter($"status = '{PaymentStatuses.Paid}'").HasDatabaseName("ux_payment_attempt_one_paid");
         builder.HasIndex(x => new { x.ContractId, x.CreatedAt }).HasDatabaseName("ix_payment_attempt_contract_created_at");
         builder.HasOne<CustomerContract>().WithMany().HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_payment_attempt_user_account_customer_user_id");   // customer(user_id), name kept
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ConfirmedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_payment_attempt_confirmed_by");
         builder.HasOne<SmartSolar.Modules.Files.StoredFile>().WithMany().HasForeignKey(x => x.EvidenceFileId).OnDelete(DeleteBehavior.Restrict)
@@ -175,7 +176,7 @@ public sealed class CashReceiptSubmissionConfiguration : IEntityTypeConfiguratio
             .HasConstraintName("fk_cash_receipt_submission_service_quotation");
         builder.HasOne<SmartSolar.Modules.AfterSales.ServiceRequest>().WithMany().HasForeignKey(x => x.ServiceRequestId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_cash_receipt_submission_service_request");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CollectedByUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.CollectedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_cash_receipt_submission_collected_by");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ReviewedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_cash_receipt_submission_reviewed_by");

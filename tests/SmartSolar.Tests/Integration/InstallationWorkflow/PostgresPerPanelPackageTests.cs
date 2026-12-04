@@ -48,7 +48,7 @@ public sealed class PostgresPerPanelPackageTests
         await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: Previous);
         await using (var before = database.NewContext())
         {
-            Assert.Equal([Migration, "20261125094516_SchedulingEffectiveBusyAfterCompletion", "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening"], await before.Database.GetPendingMigrationsAsync());
+            Assert.Equal([Migration, "20261125094516_SchedulingEffectiveBusyAfterCompletion", "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening", "20261203185505_LegacySchemaCleanup", "20261204032225_RedundantForeignKeyReduction", "20261204035417_TechnicianDomainForeignKeyNormalization", "20261204044736_TechnicianActorForeignKeyNormalization", "20261204044819_CustomerDomainForeignKeyNormalization"], await before.Database.GetPendingMigrationsAsync());
             // A package of the previous schema (no pricing unit column yet).
             await before.Database.ExecuteSqlRawAsync("""
                 INSERT INTO service_package (id, kind, name, price, duration_months, visit_months, is_active, created_at, updated_at, revision)
@@ -56,7 +56,7 @@ public sealed class PostgresPerPanelPackageTests
                 """);
         }
 
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
         AppDbContextFactory db = database.NewContext;
         Assert.Equal("PER_INSTALLATION_LEGACY", await ScalarAsync<string>(db, "SELECT pricing_unit AS \"Value\" FROM service_package"));
         Assert.Equal(3, await ScalarAsync<int>(db, """
@@ -85,7 +85,7 @@ public sealed class PostgresPerPanelPackageTests
     [PostgresFact]
     public async Task The_bundled_flow_runs_on_postgres_and_constraints_hold_on_real_data_and_down_is_refused()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var after = AfterSalesTestContext.CreateOn(database.NewContext());
         var (w, flow, projectId, bundled) = await PerPanelServicePackageTests.ProvisionedAsync(after);
         AppDbContextFactory db = database.NewContext;

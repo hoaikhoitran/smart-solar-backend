@@ -322,7 +322,7 @@ public sealed class TechnicianScheduleConflictConfiguration : IEntityTypeConfigu
         // Duplicate worker runs can never record a pair twice.
         builder.HasIndex(x => new { x.OverrunId, x.AffectedId }).IsUnique().HasDatabaseName("ux_technician_schedule_conflict_pair");
         builder.HasIndex(x => new { x.Status, x.TechnicianUserId }).HasDatabaseName("ix_technician_schedule_conflict_status_technician");
-        builder.HasOne<SmartSolar.Modules.Identity.Entities.UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_technician_schedule_conflict_technician");
     }
 }

@@ -25,7 +25,7 @@ public sealed class PostgresSharedPublicationCutoverTests
     [PostgresFact]
     public async Task Cutover_carries_over_only_customer_visible_documents_and_rollback_keeps_answers_safe()
     {
-        var (database, ctx) = await WorldAsync();
+        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var _ = database;
         await using var __ = ctx;
         var options = new RagOptions { Enabled = true, ServiceSharedSecret = new string('x', 32) };

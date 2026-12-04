@@ -104,8 +104,11 @@ public sealed class PostgresIntegrityHardeningTests
         Assert.Equal(16, IntegrityHardeningCatalog.Keys.Count);
         Assert.Equal(26, IntegrityHardeningCatalog.ForeignKeys.Count);
         Assert.DoesNotContain(IntegrityHardeningCatalog.ForeignKeys, f => f.Table == "iot_device_binding");   // H17 excluded: historical IoT ownership
-        // Existing single-column FKs are all kept.
-        Assert.Equal(["358"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // Existing single-column FKs are all kept by this migration: 358 FKs right after it (database migrated forward to it only).
+        await using (var atHardening = await PostgresTestDatabase.CreateAsync(upToMigration: Migrations(database.NewContext()).Hardening))
+            Assert.Equal(["358"], await RowsAsync(atHardening, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction) = 289.
+        Assert.Equal(["289"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
         // Ownership evidence: every object the migration created carries the marker; no build index is left behind.
         Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
@@ -363,7 +366,7 @@ public sealed class PostgresIntegrityHardeningTests
             var catalogBefore = await RowsAsync(database, CatalogSql);
             var securityBefore = await RowsAsync(database, SecuritySql);
 
-            await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+            await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);   // forward to the migration under test only (LegacySchemaCleanup after it is irreversible)
             Assert.Equal(hardening, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(securityBefore, await RowsAsync(database, SecuritySql));
             Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
@@ -378,8 +381,8 @@ public sealed class PostgresIntegrityHardeningTests
             Assert.Equal(securityBefore, await RowsAsync(database, SecuritySql));
             Assert.Equal(previous, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
 
-            await using (var again = database.NewContext()) await again.Database.MigrateAsync();
-            Assert.Empty(await database.NewContext().Database.GetPendingMigrationsAsync());
+            await using (var again = database.NewContext()) await again.GetService<IMigrator>().MigrateAsync(hardening);   // Up again; LegacySchemaCleanup (drops legacy tables and their grants) is not part of this round trip
+            Assert.Equal(hardening, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(securityBefore, await RowsAsync(database, SecuritySql));
         }
         finally
@@ -404,7 +407,7 @@ public sealed class PostgresIntegrityHardeningTests
             await ExecAsync(database, "CREATE UNIQUE INDEX ak_customer_contract_id_customer__hbuild ON public.customer_contract (id, customer_user_id)");
             await ExecAsync(database, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'public.ak_customer_contract_id_customer__hbuild'::regclass");
 
-            await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+            await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);   // forward to the migration under test only (LegacySchemaCleanup after it is irreversible)
 
             Assert.Equal(hardening, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(["True"], await RowsAsync(database, "SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.ak_customer_contract_id_customer'::regclass"));
@@ -497,7 +500,7 @@ public sealed class PostgresIntegrityHardeningTests
         var catalogBefore = await RowsAsync(database, CatalogSql);
         var keptIndexOid = Assert.Single(await RowsAsync(database, "SELECT 'public.ak_customer_contract_id_customer'::regclass::oid"));
 
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);   // forward to the migration under test only (LegacySchemaCleanup after it is irreversible)
         Assert.Equal(hardening, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
         Assert.Equal(["26 | 16"], await RowsAsync(database, PresenceSql));
         Assert.Equal(["25 | 14 | 0"], await RowsAsync(database, OwnershipSql));   // the three pre-existing objects are reused, not marked
@@ -518,7 +521,7 @@ public sealed class PostgresIntegrityHardeningTests
         var (hardening, previous) = Migrations(probe.NewContext());
         await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: previous);
         var catalogBefore = await RowsAsync(database, CatalogSql);
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);   // forward to the migration under test only (LegacySchemaCleanup after it is irreversible)
 
         // 1. Another constraint, added after the deployment, uses a key of the migration: dropping the key would break it.
         await ExecAsync(database, """
@@ -560,7 +563,7 @@ public sealed class PostgresIntegrityHardeningTests
         var (hardening, previous) = Migrations(probe.NewContext());
         await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: previous);
         var catalogBefore = await RowsAsync(database, CatalogSql);
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);   // forward to the migration under test only (LegacySchemaCleanup after it is irreversible)
 
         // A Down that stopped part-way (e.g. a lock timeout): some constraints already dropped, one key already renamed to its build name.
         foreach (var fk in IntegrityHardeningCatalog.ForeignKeys.TakeLast(10))   // H18 … H26

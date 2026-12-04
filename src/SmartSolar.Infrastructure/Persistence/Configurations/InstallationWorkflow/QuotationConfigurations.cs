@@ -86,7 +86,8 @@ public sealed class QuotationConfiguration : IEntityTypeConfiguration<Quotation>
         builder.HasOne<SurveyRequest>().WithMany().HasForeignKey(x => x.SurveyRequestId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<OnSiteSurveyReport>().WithMany().HasForeignKey(x => x.OnSiteSurveyReportId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Quotation>().WithMany().HasForeignKey(x => x.PreviousQuotationId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_quotation_user_account_customer_user_id");   // customer(user_id), name kept
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.SalesUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ClosedByUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<StoredFile>().WithMany().HasForeignKey(x => x.DocumentFileId).OnDelete(DeleteBehavior.Restrict);

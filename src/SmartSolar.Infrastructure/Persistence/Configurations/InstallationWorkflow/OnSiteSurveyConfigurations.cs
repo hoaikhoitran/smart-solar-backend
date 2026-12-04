@@ -58,7 +58,8 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.HasIndex(x => x.AppointmentId).HasDatabaseName("ix_onsite_survey_report_appointment");
         builder.HasOne<SurveyRequest>().WithMany().HasForeignKey(x => x.SurveyRequestId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<TechnicianAppointment>().WithMany().HasForeignKey(x => x.AppointmentId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_onsite_survey_report_user_account_technician_user_id");
     }
 }
 
@@ -99,7 +100,8 @@ public sealed class OnSiteSurveyAttachmentConfiguration : IEntityTypeConfigurati
         builder.HasIndex(x => x.ReportId).HasDatabaseName("ix_onsite_survey_attachment_report");
         builder.HasOne<OnSiteSurveyReport>().WithMany().HasForeignKey(x => x.ReportId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<StoredFile>().WithMany().HasForeignKey(x => x.FileId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AddedByUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.AddedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_onsite_survey_attachment_user_account_added_by_user_id");   // technician actor: technician_profile(user_id), name kept
         builder.HasOne<OnSiteSurveyAmendment>().WithMany().HasForeignKey(x => x.AmendmentId).OnDelete(DeleteBehavior.Restrict);
     }
 }
@@ -119,6 +121,7 @@ public sealed class OnSiteSurveyAmendmentConfiguration : IEntityTypeConfiguratio
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.HasIndex(x => new { x.ReportId, x.AmendmentNumber }).IsUnique().HasDatabaseName("ux_onsite_survey_amendment_report_number");
         builder.HasOne<OnSiteSurveyReport>().WithMany().HasForeignKey(x => x.ReportId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.AuthorUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_onsite_survey_amendment_user_account_author_user_id");   // technician actor: technician_profile(user_id), name kept
     }
 }

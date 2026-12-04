@@ -182,7 +182,7 @@ public sealed class PostgresSimplifiedCommercialFlowTests
     public async Task The_migration_keeps_existing_rows_Down_restores_the_previous_schema_and_Up_runs_again()
     {
         await using var before = await PostgresTestDatabase.CreateAsync(upToMigration: Previous);
-        await using var full = await PostgresTestDatabase.CreateAsync();
+        await using var full = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var expectedDb = before.NewContext();
         var expected = await SchemaAsync(expectedDb);
         await using var db = full.NewContext();
@@ -212,7 +212,7 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         // Legacy data: a Sales quotation, accepted, with its Sales contract. It is written with the current model, then the database is
         // migrated DOWN to the previous schema (the newer migrations accept such legacy-only data), so the rows are exactly as the previous
         // version stored them before the upgrade under test.
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var (survey, issued) = await Unit.InstallationWorkflow.QuotationTests.IssuedAsync(ctx);
         await LegacyFlowData.AcceptedWithoutContractAsync(ctx.Db, issued.QuotationId, ctx.Clock.GetUtcNow());
@@ -246,7 +246,7 @@ public sealed class PostgresSimplifiedCommercialFlowTests
     [PostgresFact]
     public async Task Down_is_refused_while_data_of_the_new_flow_exists_and_changes_nothing()
     {
-        var (database, ctx) = await WorldAsync();
+        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var _ = database;
         await using var __ = ctx;
         var cart = await DraftAsync(ctx);

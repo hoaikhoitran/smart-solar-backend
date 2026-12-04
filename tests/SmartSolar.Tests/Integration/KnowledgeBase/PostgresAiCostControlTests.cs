@@ -113,7 +113,7 @@ public sealed class PostgresAiCostControlTests
     [PostgresFact]
     public async Task The_migration_goes_down_and_up_on_an_empty_ledger_and_refuses_down_while_it_holds_rows()
     {
-        var (database, ctx) = await WorldAsync();
+        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var _ = database;
         await using var __ = ctx;
         await using var db = database.NewContext();
@@ -122,7 +122,7 @@ public sealed class PostgresAiCostControlTests
 
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>("SELECT to_regclass('ai_usage_ledger') IS NOT NULL AS \"Value\"").SingleAsync());
-        await db.Database.MigrateAsync();
+        await db.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
         // 20261117171006_InstallationSlotOffers (2026-11-18) may follow this migration; it must be applied.
         Assert.Contains(Migration, await db.Database.GetAppliedMigrationsAsync());
 

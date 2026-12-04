@@ -54,8 +54,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId")
-                        .IsUnique();
+                    b.HasAlternateKey("UserId")
+                        .HasName("IX_customer_user_id");
 
                     b.ToTable("customer", (string)null);
                 });
@@ -9414,9 +9414,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_refund_record_approved_by");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_refund_record_customer");
@@ -9460,9 +9461,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_sales_task_assignee");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_sales_task_customer");
@@ -9548,7 +9550,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_service_item_quotation");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("ReportedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -9605,7 +9607,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_service_request_customer");
+                        .HasConstraintName("fk_service_request_customer")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_request_project_owner -> fk_installation_project_contract_owner -> fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
                         .WithMany()
@@ -9630,20 +9633,23 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_service_request_project");
+                        .HasConstraintName("fk_service_request_project")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_request_project_owner");
 
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.PropertySite", null)
                         .WithMany()
                         .HasForeignKey("PropertySiteId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_service_request_property_site");
+                        .HasConstraintName("fk_service_request_property_site")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_request_project_owner -> fk_installation_project_survey_site -> fk_survey_request_property_site");
 
                     b.HasOne("SmartSolar.Modules.Installations.InstalledAsset", null)
                         .WithMany()
                         .HasForeignKey("SuspectedAssetId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_service_request_suspected_asset");
+                        .HasConstraintName("fk_service_request_suspected_asset")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_request_suspected_asset_project");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
                         .WithMany()
@@ -9659,7 +9665,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_service_subscription_contract");
+                        .HasConstraintName("fk_service_subscription_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_subscription_contract_owner");
 
                     b.HasOne("SmartSolar.Modules.CustomerContracts.ContractServicePackage", null)
                         .WithMany()
@@ -9678,7 +9685,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_service_subscription_customer");
+                        .HasConstraintName("fk_service_subscription_customer")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_subscription_contract_owner -> fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServicePackage", null)
                         .WithMany()
@@ -9691,7 +9699,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_service_subscription_project");
+                        .HasConstraintName("fk_service_subscription_project")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_service_subscription_project_contract");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceSubscription", null)
                         .WithMany()
@@ -9716,7 +9725,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_service_visit_request");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -9762,21 +9771,24 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_contract_collection_case_contract");
+                        .HasConstraintName("fk_contract_collection_case_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_contract_collection_case_contract_owner");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_contract_collection_case_customer");
+                        .HasConstraintName("fk_contract_collection_case_customer")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_contract_collection_case_contract_owner -> fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.CustomerContracts.ContractInstallment", null)
                         .WithMany()
                         .HasForeignKey("InstallmentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_contract_collection_case_installment");
+                        .HasConstraintName("fk_contract_collection_case_installment")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_contract_collection_case_installment_contract");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -9883,7 +9895,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_contract_signed_page_contract");
+                        .HasConstraintName("fk_contract_signed_page_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_contract_signed_page_set_contract -> fk_contract_signature_set_contract");
 
                     b.HasOne("SmartSolar.Modules.Files.StoredFile", null)
                         .WithMany()
@@ -9897,7 +9910,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("SignatureSetId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_contract_signed_page_set");
+                        .HasConstraintName("fk_contract_signed_page_set")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_contract_signed_page_set_contract");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -9913,7 +9927,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -9940,7 +9955,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("QuotationId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_customer_contract_quotation_owner");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -9961,7 +9977,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_customer_contract_quotation_owner -> fk_quotation_survey_report -> fk_onsite_survey_report_appointment_survey -> fk_technician_appointment_survey_site");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Files.StoredFile", b =>
@@ -10071,11 +10088,13 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_installation_equipment_substitution_contract");
+                        .HasConstraintName("fk_installation_equipment_substitution_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_equipment_substitution_project_contract -> fk_installation_project_contract_owner");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_installation_equipment_substitution_customer");
 
@@ -10090,7 +10109,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_equipment_substitution_project_contract");
 
                     b.HasOne("SmartSolar.Modules.Quotations.Quotation", null)
                         .WithMany()
@@ -10129,11 +10149,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("RequestedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_installation_acceptance_user_account_requested_by_user_id");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Installations.InstallationAssignment", b =>
@@ -10202,7 +10223,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartSolar.Modules.Installations.InstallationEvidence", b =>
                 {
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("AddedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10240,14 +10261,14 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_installation_material_usage_project");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("RecordedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_installation_material_usage_recorded_by");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("UpdatedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10261,13 +10282,15 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_project_contract_owner");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_project_contract_owner -> fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -10284,9 +10307,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("PropertySiteId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_project_survey_site -> fk_survey_request_property_site");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("ResponsibleTechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10296,7 +10320,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_project_survey_site");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Installations.InstallationRequestKey", b =>
@@ -10329,7 +10354,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_installation_schedule_proposal_contract");
+                        .HasConstraintName("fk_installation_schedule_proposal_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_schedule_proposal_contract_owner");
 
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
                         .WithMany()
@@ -10343,20 +10369,23 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CustomerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_installation_schedule_proposal_customer");
+                        .HasConstraintName("fk_installation_schedule_proposal_customer")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_schedule_proposal_contract_owner -> fk_customer_contract_quotation_owner -> FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Installations.InstallationProject", null)
                         .WithMany()
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_installation_schedule_proposal_project");
+                        .HasConstraintName("fk_installation_schedule_proposal_project")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_schedule_proposal_project_contract");
 
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.PropertySite", null)
                         .WithMany()
                         .HasForeignKey("PropertySiteId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_installation_schedule_proposal_property_site");
+                        .HasConstraintName("fk_installation_schedule_proposal_property_site")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_schedule_proposal_survey_site -> fk_survey_request_property_site");
 
                     b.HasOne("SmartSolar.Modules.Installations.InstallationScheduleProposal", null)
                         .WithMany()
@@ -10369,9 +10398,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_installation_schedule_proposal_survey_request");
+                        .HasConstraintName("fk_installation_schedule_proposal_survey_request")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installation_schedule_proposal_survey_site");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10401,7 +10431,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_installation_slot_offer_selected_schedule");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10422,23 +10452,26 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("RegisteredByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_installed_asset_user_account_registered_by_user_id");
 
                     b.HasOne("SmartSolar.Modules.Installations.InstalledAsset", null)
                         .WithMany()
                         .HasForeignKey("ReplacesAssetId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_installed_asset_replaces");
+                        .HasConstraintName("fk_installed_asset_replaces")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installed_asset_replaces_project");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
                         .WithMany()
                         .HasForeignKey("ServiceRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_installed_asset_service_request");
+                        .HasConstraintName("fk_installed_asset_service_request")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_installed_asset_service_request_project");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.IotMonitoring.IotDevice", b =>
@@ -10708,11 +10741,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyAmendment", b =>
                 {
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("AuthorUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_onsite_survey_amendment_user_account_author_user_id");
 
                     b.HasOne("SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyReport", null)
                         .WithMany()
@@ -10723,11 +10757,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyAttachment", b =>
                 {
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("AddedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_onsite_survey_attachment_user_account_added_by_user_id");
 
                     b.HasOne("SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyAmendment", null)
                         .WithMany()
@@ -10762,24 +10797,27 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("AppointmentId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_onsite_survey_report_appointment_survey");
 
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.SurveyRequest", null)
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_onsite_survey_report_appointment_survey -> fk_technician_appointment_survey_site");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_onsite_survey_report_user_account_technician_user_id");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Payments.CashReceiptSubmission", b =>
                 {
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("CollectedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -10790,13 +10828,15 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_cash_receipt_submission_contract");
+                        .HasConstraintName("fk_cash_receipt_submission_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_cash_receipt_submission_installment_contract -> fk_contract_installment_contract");
 
                     b.HasOne("SmartSolar.Modules.CustomerContracts.ContractInstallment", null)
                         .WithMany()
                         .HasForeignKey("ContractInstallmentId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_cash_receipt_submission_installment");
+                        .HasConstraintName("fk_cash_receipt_submission_installment")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_cash_receipt_submission_installment_contract");
 
                     b.HasOne("SmartSolar.Modules.Files.StoredFile", null)
                         .WithMany()
@@ -10822,13 +10862,15 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ServiceQuotationId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_cash_receipt_submission_service_quotation");
+                        .HasConstraintName("fk_cash_receipt_submission_service_quotation")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_cash_receipt_submission_quotation_request");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
                         .WithMany()
                         .HasForeignKey("ServiceRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_cash_receipt_submission_service_request");
+                        .HasConstraintName("fk_cash_receipt_submission_service_request")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_cash_receipt_submission_quotation_request -> fk_service_quotation_request");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Payments.PaymentAttempt", b =>
@@ -10842,13 +10884,16 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasOne("SmartSolar.Modules.CustomerContracts.CustomerContract", null)
                         .WithMany()
                         .HasForeignKey("ContractId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_payment_attempt_contract_owner");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_payment_attempt_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Files.StoredFile", null)
                         .WithMany()
@@ -10863,7 +10908,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ContractId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_payment_attempt_item_contract");
+                        .HasConstraintName("fk_payment_attempt_item_contract")
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_payment_attempt_item_attempt_contract -> fk_payment_attempt_contract_owner");
 
                     b.HasOne("SmartSolar.Modules.CustomerContracts.ContractInstallment", null)
                         .WithMany()
@@ -11014,11 +11060,13 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ClosedByUserId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_quotation_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Files.StoredFile", null)
                         .WithMany()
@@ -11029,7 +11077,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("OnSiteSurveyReportId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_quotation_survey_report");
 
                     b.HasOne("SmartSolar.Modules.Quotations.Quotation", null)
                         .WithMany()
@@ -11045,7 +11094,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_quotation_survey_report -> fk_onsite_survey_report_appointment_survey -> fk_technician_appointment_survey_site");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Quotations.QuotationEvent", b =>
@@ -11119,11 +11169,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_cross_zone_authorization_target_zone");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_cross_zone_authorization_user_account_technician_user_id");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Scheduling.Dispatch.DispatchEvent", b =>
@@ -11192,11 +11243,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_dispatch_proposal_user_account_technician_user_id");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Scheduling.Dispatch.DispatchRequest", b =>
@@ -11207,11 +11259,13 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_dispatch_request_appointment");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("CustomerUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasConstraintName("FK_dispatch_request_user_account_customer_user_id");
 
                     b.HasOne("SmartSolar.Modules.Scheduling.Zones.OperationalZone", null)
                         .WithMany()
@@ -11223,7 +11277,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("PropertySiteId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_dispatch_request_survey_site -> fk_survey_request_property_site");
 
                     b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianAppointment", null)
                         .WithMany()
@@ -11240,7 +11295,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .IsRequired()
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_dispatch_request_survey_site");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Scheduling.Entities.SchedulingNotification", b =>
@@ -11313,7 +11369,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.SurveyRequest", null)
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_technician_appointment_survey_site");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.Scheduling.Entities.TechnicianAppointmentEvent", b =>
@@ -11336,7 +11393,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartSolar.Modules.Scheduling.Entities.TechnicianScheduleConflict", b =>
                 {
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
                         .WithMany()
                         .HasForeignKey("TechnicianUserId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -11458,9 +11515,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_selected_simulation_product");
 
-                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                    b.HasOne("Customer", null)
                         .WithMany()
                         .HasForeignKey("SelectedByUserId")
+                        .HasPrincipalKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_selected_simulation_user_account");

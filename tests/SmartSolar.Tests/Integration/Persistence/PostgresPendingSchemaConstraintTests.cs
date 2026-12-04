@@ -42,6 +42,17 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
                 fk.PrincipalEntityType.GetTableName()!, fk.DeleteBehavior switch { DeleteBehavior.Cascade => 'c', DeleteBehavior.Restrict => 'r', DeleteBehavior.SetNull => 'n', _ => 'a' }));
         }).ToList();
 
+    /// <summary>Model FKs marked <c>NoDatabaseConstraint</c> (enforced in PostgreSQL by their covering composite chain).</summary>
+    private static IReadOnlyList<ModelForeignKey> AnnotatedModelForeignKeys()
+        => PendingSchemaScript.ModelEntityTypes().SelectMany(e =>
+        {
+            var table = e.GetTableName()!;
+            var store = StoreObjectIdentifier.Table(table, e.GetSchema());
+            return e.GetForeignKeys().Where(fk => fk.FindAnnotation(SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.NoDatabaseConstraint) is not null)
+                .Select(fk => new ModelForeignKey(table, string.Join(",", fk.Properties.Select(p => p.GetColumnName(store))), fk.PrincipalEntityType.GetTableName()!,
+                    fk.DeleteBehavior switch { DeleteBehavior.Cascade => 'c', DeleteBehavior.Restrict => 'r', DeleteBehavior.SetNull => 'n', _ => 'a' }));
+        }).ToList();
+
     private static async Task<List<T>> QueryAsync<T>(PostgresTestDatabase database, string sql, Func<NpgsqlDataReader, T> map, params object[] args)
     {
         await using var connection = new NpgsqlConnection(database.ConnectionString);
@@ -56,6 +67,10 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
 
     /// <summary>Runs <paramref name="sql"/> in a transaction that is always rolled back; returns the SQLSTATE (null on success).</summary>
     private static async Task<string?> TryInRolledBackTransactionAsync(PostgresTestDatabase database, string sql)
+        => (await TryWithConstraintInRolledBackTransactionAsync(database, sql)).SqlState;
+
+    /// <summary>As <see cref="TryInRolledBackTransactionAsync"/>, plus the name of the violated constraint.</summary>
+    private static async Task<(string? SqlState, string? Constraint)> TryWithConstraintInRolledBackTransactionAsync(PostgresTestDatabase database, string sql)
     {
         await using var connection = new NpgsqlConnection(database.ConnectionString);
         await connection.OpenAsync();
@@ -64,17 +79,40 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         {
             await using var command = new NpgsqlCommand(sql, connection, transaction);
             await command.ExecuteNonQueryAsync();
-            return null;
+            return (null, null);
         }
         catch (PostgresException ex)
         {
-            return ex.SqlState;
+            return (ex.SqlState, ex.ConstraintName);
         }
         finally
         {
             await transaction.RollbackAsync();
         }
     }
+
+    /// <summary>
+    /// Covered columns where another immediate composite FK over the same column is checked before the first hop when only that column changes
+    /// (PostgreSQL fires the RI triggers in constraint-name order). Pinned exactly; every other covered column must be rejected by its first hop.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> FirstCheckedComposite = new Dictionary<string, string>
+    {
+        // service_request(id, project_id) is the referenced key of installed_asset(service_request_id, project_id): changing project_id of a request
+        // that an asset names is rejected by that composite (NO ACTION on the referenced side) before fk_service_request_project_owner.
+        ["service_request.project_id"] = "fk_installed_asset_service_request_project",
+        // customer_contract(id, customer_user_id, survey_request_id) is the referenced key of installation_project's contract-owner composite.
+        ["customer_contract.customer_user_id"] = "fk_installation_project_contract_owner",
+        ["customer_contract.survey_request_id"] = "fk_installation_project_contract_owner",
+        // installation_project(id, contract_id) is referenced by installation_equipment_substitution; (id, customer_user_id, property_site_id) by
+        // service_request; and survey_request_id is also a column of the project's own contract-owner composite (checked first).
+        ["installation_project.contract_id"] = "fk_installation_equipment_substitution_project_contract",
+        ["installation_project.customer_user_id"] = "fk_service_request_project_owner",
+        ["installation_project.property_site_id"] = "fk_service_request_project_owner",
+        ["installation_project.survey_request_id"] = "fk_installation_project_contract_owner",
+        // onsite_survey_report(survey_request_id, id) is referenced by quotation; technician_appointment(id, survey_request_id) by onsite_survey_report.
+        ["onsite_survey_report.survey_request_id"] = "fk_quotation_survey_report",
+        ["technician_appointment.survey_request_id"] = "fk_onsite_survey_report_appointment_survey",
+    };
 
     [PostgresFact]
     public async Task Catalog_contains_every_foreign_key_check_unique_index_and_the_exclusion_constraint_of_the_model()
@@ -88,10 +126,12 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
                      WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey))
             FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid::regclass::text = ANY ($1)
             """, r => new ModelForeignKey(r.GetString(0), r.GetString(3), r.GetString(1), r.GetString(2)[0]), (object)tables);
-        // Legacy service_area_id columns stay in the database (non-destructive migration) with their FKs; they are not in the model.
-        Assert.Equal(PendingSchemaScript.RetainedLegacyForeignKeyColumns.Order(),
-            actual.Where(k => k.Principal == "service_area").Select(k => $"{k.Table}.{k.Columns}").Order());
-        actual = actual.Where(k => k.Principal != "service_area").ToList();
+        // LegacySchemaCleanup removed the legacy service_area_id columns (and service_area itself) with their FKs.
+        Assert.DoesNotContain(actual, k => k.Principal == "service_area");
+        var legacyColumns = await QueryAsync(database, """
+            SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name || '.' || column_name = ANY ($1)
+            """, r => r.GetInt32(0), (object)PendingSchemaScript.RetainedLegacyForeignKeyColumns.ToArray());
+        Assert.Equal([0], legacyColumns);
         // AfterSalesServices manual SQL: a CONTRACT payment line names its own checkout's contract (a composite key EF cannot model
         // over the nullable contract_id), backed by the unique constraint ux_payment_attempt_id_contract.
         var manualKey = new ModelForeignKey("payment_attempt_item", "payment_attempt_id,contract_id", "payment_attempt", 'r');
@@ -103,7 +143,40 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         Assert.Equal(26, hardeningKeys.Count);
         Assert.All(hardeningKeys, k => Assert.Contains(k, actual));
         actual = actual.Where(k => !hardeningKeys.Contains(k)).ToList();
-        var expected = ModelForeignKeys();
+        // ForeignKeyNormalization: the 41 redundant single-column FKs stay in the EF model, marked NoDatabaseConstraint, and must be ABSENT from
+        // the database; every hop of their coverage chain (validated, immediate composite or single FKs) must be present instead.
+        var normalization = SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.RedundantForeignKeys;
+        Assert.Equal(41, normalization.Count);
+        var withoutConstraint = normalization.Select(k => new ModelForeignKey(k.Table, k.Column, k.Principal, 'r')).ToList();
+        Assert.Equal(withoutConstraint.OrderBy(k => k.ToString()), AnnotatedModelForeignKeys().OrderBy(k => k.ToString()));
+        Assert.All(withoutConstraint, k => Assert.DoesNotContain(k, actual));
+        var enforcingHops = await QueryAsync(database, "SELECT conname FROM pg_constraint WHERE contype = 'f' AND convalidated AND NOT condeferrable", r => r.GetString(0));
+        Assert.All(normalization.SelectMany(k => k.Coverage), hop => Assert.Contains(hop.Constraint, enforcingHops));
+        // Exact coverage: every hop is the named FK of its table, validated and immediate, whose ordered column list maps the hop column to the
+        // hop's principal column of the hop's principal table. A hop retargeted later by an extended normalization migration points to the plan's
+        // principal (user_id), which itself continues to user_account(id).
+        var plans = new[] { SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.TechnicianActorRetargets,
+            SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.CustomerRetargets };
+        foreach (var hop in normalization.SelectMany(k => k.Coverage).Distinct())
+        {
+            var plan = plans.SingleOrDefault(p => p.Keys.Any(r => r.Name == hop.Constraint));
+            var (principal, principalColumn) = plan is null ? (hop.Principal, hop.PrincipalColumn) : (plan.NewPrincipal, "user_id");
+            Assert.Equal([$"{principal}.{principalColumn}"], await QueryAsync(database, $"""
+                SELECT k.confrelid::regclass::text || '.' || pa.attname FROM pg_constraint k
+                JOIN pg_attribute ca ON ca.attrelid = k.conrelid AND ca.attname = '{hop.Column}'
+                JOIN LATERAL (SELECT k.confkey[array_position(k.conkey, ca.attnum)] AS pnum) m ON true
+                JOIN pg_attribute pa ON pa.attrelid = k.confrelid AND pa.attnum = m.pnum
+                WHERE k.conname = '{hop.Constraint}' AND k.conrelid = 'public.{hop.Table}'::regclass AND k.contype = 'f' AND k.convalidated AND NOT k.condeferrable
+                """, r => r.GetString(0)));
+            if (plan is not null)
+                Assert.Equal(["user_account.id"], await QueryAsync(database, $"""
+                    SELECT k.confrelid::regclass::text || '.' || pa.attname FROM pg_constraint k
+                    JOIN pg_attribute pa ON pa.attrelid = k.confrelid AND pa.attnum = k.confkey[1]
+                    WHERE k.conrelid = 'public.{plan.NewPrincipal}'::regclass AND k.contype = 'f' AND k.convalidated AND NOT k.condeferrable
+                      AND k.conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = 'public.{plan.NewPrincipal}'::regclass AND attname = 'user_id')]::smallint[]
+                    """, r => r.GetString(0)));
+        }
+        var expected = ModelForeignKeys().Where(k => !withoutConstraint.Contains(k)).ToList();
         Assert.True(expected.Count >= 100, $"Expected the model's foreign keys to be enumerated, got {expected.Count}.");
         Assert.Equal(expected.OrderBy(k => k.ToString()), actual.OrderBy(k => k.ToString()));
 
@@ -130,11 +203,13 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         // Survey appointments and current installation assignments (plus the retained, no longer written shift table).
         var exclusion = await QueryAsync(database, "SELECT conname FROM pg_constraint WHERE contype = 'x' ORDER BY conname", r => r.GetString(0));
         // ... and (Flow 3) overlapping terms of one package kind for one installation contract.
-        Assert.Equal(["ex_installation_assignment_no_overlap", "ex_installation_shift_assignment_no_overlap", "ex_service_subscription_no_overlap",
-            "ex_technician_appointment_no_overlap"], exclusion);
-        // Obsolete tables are retained by the non-destructive migration until the approved cleanup.
-        var retained = await QueryAsync(database, "SELECT to_regclass(t) IS NOT NULL FROM unnest($1::text[]) t", r => r.GetBoolean(0), (object)PendingSchemaScript.RetainedObsoleteTables.ToArray());
-        Assert.All(retained, Assert.True);
+        // (installation_shift_assignment and its exclusion constraint were removed by LegacySchemaCleanup.)
+        Assert.Equal(["ex_installation_assignment_no_overlap", "ex_service_subscription_no_overlap", "ex_technician_appointment_no_overlap"], exclusion);
+        // The obsolete tables retained until the approved cleanup are gone since LegacySchemaCleanup (service-area tables included).
+        var retained = await QueryAsync(database, "SELECT to_regclass(t) IS NOT NULL FROM unnest($1::text[]) t", r => r.GetBoolean(0),
+            (object)PendingSchemaScript.RetainedObsoleteTables.Concat(PendingSchemaScript.RetainedServiceAreaTables).ToArray());
+        Assert.Equal(PendingSchemaScript.RetainedObsoleteTables.Count + PendingSchemaScript.RetainedServiceAreaTables.Count, retained.Count);
+        Assert.All(retained, Assert.False);
     }
 
     [PostgresFact]
@@ -147,7 +222,23 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         await PopulateEveryTableAsync(ctx, paid, project.ProjectId, leader);
 
         var enforced = 0;
+        var enforcedByCoverage = 0;
+        var coverageMismatches = new List<string>();
         var skippedEmpty = new List<string>();
+        // FKs without a PostgreSQL constraint (ForeignKeyNormalizationCatalog) are exercised like the others: the orphan value must be rejected
+        // with 23503 by a validated, immediate composite FK over that column: the first hop of the coverage chain, or another composite that
+        // involves the column and fires first (as child, or as referenced key, e.g. installed_asset -> service_request(id, project_id)).
+        var coveredBy = SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.RedundantForeignKeys
+            .ToDictionary(k => $"{k.Table}.{k.Column}", k => k.Coverage[0].Constraint);
+        var compositesByColumn = (await QueryAsync(database, """
+            SELECT k.conrelid::regclass::text || '.' || a.attname, k.conname FROM pg_constraint k
+            JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
+            WHERE k.contype = 'f' AND k.convalidated AND NOT k.condeferrable AND array_length(k.conkey, 1) > 1
+            UNION
+            SELECT k.confrelid::regclass::text || '.' || a.attname, k.conname FROM pg_constraint k
+            JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey)
+            WHERE k.contype = 'f' AND k.convalidated AND NOT k.condeferrable AND array_length(k.confkey, 1) > 1
+            """, r => (Column: r.GetString(0), Constraint: r.GetString(1)))).ToLookup(x => x.Column, x => x.Constraint);
         foreach (var fk in ModelForeignKeys().Where(k => !k.Columns.Contains(',')))
         {
             var hasRow = (await QueryAsync(database, $"SELECT EXISTS (SELECT 1 FROM {fk.Table} WHERE {fk.Columns} IS NOT NULL)", r => r.GetBoolean(0)))[0];
@@ -157,12 +248,22 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
             var set = PairedColumns.TryGetValue($"{fk.Table}.{fk.Columns}", out var paired)
                 ? $"{fk.Columns} = x.v, {paired} = x.v FROM (SELECT gen_random_uuid() AS v) x"
                 : $"{fk.Columns} = {MissingCodeValues.GetValueOrDefault($"{fk.Table}.{fk.Columns}", "gen_random_uuid()")}";
-            var state = await TryInRolledBackTransactionAsync(database,
+            var (state, violated) = await TryWithConstraintInRolledBackTransactionAsync(database,
                 $"UPDATE {fk.Table} SET {set} WHERE {fk.Table}.ctid = (SELECT ctid FROM {fk.Table} WHERE {fk.Columns} IS NOT NULL LIMIT 1)");
             Assert.True(state == PostgresErrorCodes.ForeignKeyViolation, $"{fk.Table}.{fk.Columns} → {fk.Principal}: expected 23503, got {state ?? "success"}");
+            if (coveredBy.TryGetValue($"{fk.Table}.{fk.Columns}", out var hop))
+            {
+                // Exactly the first hop of the coverage chain, or the one composite pinned below that PostgreSQL checks first for this column.
+                var expectedConstraint = FirstCheckedComposite.GetValueOrDefault($"{fk.Table}.{fk.Columns}", hop);
+                Assert.Contains(expectedConstraint, compositesByColumn[$"{fk.Table}.{fk.Columns}"]);
+                if (violated != expectedConstraint)
+                    coverageMismatches.Add($"{fk.Table}.{fk.Columns}: expected rejection by {expectedConstraint} (coverage starts with {hop}), got {violated}");
+                enforcedByCoverage++;
+            }
             enforced++;
         }
-        output.WriteLine($"Foreign keys violated and rejected: {enforced}; not exercised (no rows in the scenario): {string.Join(", ", skippedEmpty)}");
+        Assert.True(coverageMismatches.Count == 0, string.Join("\n", coverageMismatches));
+        output.WriteLine($"Foreign keys violated and rejected: {enforced} (of which by a covering composite chain: {enforcedByCoverage}); not exercised (no rows in the scenario): {string.Join(", ", skippedEmpty)}");
         // The Installation Flow + knowledge-base graph is fully populated by the scenario, so every one of its foreign keys
         // must be exercised. Tables outside that scenario (identity, catalog, zones, RAG settings, ...) are covered
         // by the catalog test, which proves each foreign key exists with its exact columns, principal and delete rule.

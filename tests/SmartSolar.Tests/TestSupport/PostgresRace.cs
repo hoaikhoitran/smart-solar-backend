@@ -19,9 +19,10 @@ public static class PostgresRace
         return await Task.WhenAll(tasks);
     }
 
-    public static async Task<(PostgresTestDatabase Database, InstallationWorkflowTestContext Ctx)> WorldAsync()
+    public static async Task<(PostgresTestDatabase Database, InstallationWorkflowTestContext Ctx)> WorldAsync(string? upToMigration = null)
     {
-        var database = await PostgresTestDatabase.CreateAsync(withPendingSchema: true);
+        // upToMigration: stop at an older version (migration Down tests start below the irreversible LegacySchemaCleanup).
+        var database = await PostgresTestDatabase.CreateAsync(withPendingSchema: true, upToMigration: upToMigration);
         return (database, InstallationWorkflowTestContext.CreateOn(database.NewContext()));
     }
 }

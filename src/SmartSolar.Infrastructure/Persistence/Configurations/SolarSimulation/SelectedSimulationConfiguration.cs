@@ -66,9 +66,10 @@ public sealed class SelectedSimulationConfiguration : IEntityTypeConfiguration<S
             .OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_selected_simulation_product");
 
-        builder.HasOne<UserAccount>()
+        builder.HasOne<global::Customer>()
             .WithMany()
             .HasForeignKey(x => x.SelectedByUserId)
+            .HasPrincipalKey(c => c.UserId)   // the pre-survey owner, who always has a customer row; name kept
             .OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_selected_simulation_user_account");
 

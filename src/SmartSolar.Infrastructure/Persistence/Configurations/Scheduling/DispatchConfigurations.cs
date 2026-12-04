@@ -77,7 +77,8 @@ public sealed class DispatchRequestConfiguration : IEntityTypeConfiguration<Disp
 
         builder.HasOne<SurveyRequest>().WithMany().HasForeignKey(x => x.SurveyRequestId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<PropertySite>().WithMany().HasForeignKey(x => x.PropertySiteId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_dispatch_request_user_account_customer_user_id");   // customer(user_id), name kept
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ResolvedByUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<OperationalZone>().WithMany().HasForeignKey(x => x.OperationalZoneId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_dispatch_request_operational_zone");
@@ -151,7 +152,8 @@ public sealed class DispatchProposalConfiguration : IEntityTypeConfiguration<Dis
         builder.HasIndex(x => new { x.DispatchRequestId, x.CreatedAt }).HasDatabaseName("ix_dispatch_proposal_request_created_at");
 
         builder.HasOne<DispatchRequest>().WithMany().HasForeignKey(x => x.DispatchRequestId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_dispatch_proposal_user_account_technician_user_id");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ProposedByUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<CrossZoneAuthorization>().WithMany().HasForeignKey(x => x.CrossZoneAuthorizationId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_dispatch_proposal_cross_zone_authorization");
@@ -183,7 +185,8 @@ public sealed class CrossZoneAuthorizationConfiguration : IEntityTypeConfigurati
         builder.HasOne<DispatchRequest>().WithMany().HasForeignKey(x => x.DispatchRequestId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<SmartSolar.Modules.Installations.InstallationProject>().WithMany().HasForeignKey(x => x.InstallationProjectId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_cross_zone_authorization_installation_project");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_cross_zone_authorization_user_account_technician_user_id");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AuthorizedByUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<OperationalZone>().WithMany().HasForeignKey(x => x.TargetZoneId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_cross_zone_authorization_target_zone");

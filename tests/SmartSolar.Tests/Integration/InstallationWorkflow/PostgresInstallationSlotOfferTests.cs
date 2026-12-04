@@ -81,7 +81,7 @@ public sealed class PostgresInstallationSlotOfferTests
     [PostgresFact]
     public async Task MIGRATION_Down_and_Up_round_trip_on_an_empty_table()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>("SELECT to_regclass('public.installation_slot_offer') IS NOT NULL AS \"Value\"").SingleAsync());

@@ -38,6 +38,15 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
     public string ConnectionString { get; }
     public string Name { get; }
 
+    /// <summary>
+    /// The last migration whose Down is supported. <c>20261203185505_LegacySchemaCleanup</c> after it is irreversible (its Down throws): a test that
+    /// steps down to an older migration starts from a database migrated FORWARD to this version, never through that Down.
+    /// </summary>
+    public const string LastReversibleMigration = "20261203164330_DatabaseIntegrityHardening";
+
+    /// <summary>The irreversible migration right after <see cref="LastReversibleMigration"/>.</summary>
+    public const string IrreversibleMigration = "20261203185505_LegacySchemaCleanup";
+
     /// <param name="withPendingSchema">Asserts the Installation Flow + knowledge base tables exist (they are created by the migrations).</param>
     /// <param name="upToMigration">Stops after this migration (for migration Down tests); null applies every migration.</param>
     public static async Task<PostgresTestDatabase> CreateAsync(bool withPendingSchema = false, string? upToMigration = null)

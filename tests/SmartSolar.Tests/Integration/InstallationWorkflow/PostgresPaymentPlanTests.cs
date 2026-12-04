@@ -24,7 +24,7 @@ public sealed class PostgresPaymentPlanTests
     private const string Previous = "20261118102011_TechnicianLedOnSiteSales";
     private const string Migration = "20261118202100_PaymentPlan3070PaperSignatureCollection";
     /// <summary>The latest migration (a clean database is fully migrated).</summary>
-    private const string Latest = "20261203164330_DatabaseIntegrityHardening";
+    private const string Latest = "20261204044819_CustomerDomainForeignKeyNormalization";
     private static readonly CancellationToken None = CancellationToken.None;
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)
@@ -219,7 +219,7 @@ public sealed class PostgresPaymentPlanTests
     [PostgresFact]
     public async Task MIGRATION_Down_refuses_while_30_70_data_exists_and_round_trips_without_it()
     {
-        var (database, ctx) = await WorldAsync();
+        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
         await using (database)
         await using (ctx)
         {
@@ -232,9 +232,9 @@ public sealed class PostgresPaymentPlanTests
             Assert.Equal(1, await after.CustomerContracts.CountAsync(c => c.PaymentPlan != null));
         }
 
-        await using var empty = await PostgresTestDatabase.CreateAsync();
+        await using var empty = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var clean = empty.NewContext();
-        Assert.Equal(Latest, (await clean.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Equal(PostgresTestDatabase.LastReversibleMigration, (await clean.Database.GetAppliedMigrationsAsync()).Last());
         await clean.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await clean.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'contract_installment') AS \"Value\"").SingleAsync());
