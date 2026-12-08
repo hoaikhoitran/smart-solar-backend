@@ -63,6 +63,37 @@ public sealed class InstallationAssetCorrectionTests
         return registered.Value!;
     }
 
+    /// <summary>
+    /// Registrations beyond the authorized quantity made before the owner's quantity rule (2026-12-08), which the API now refuses: stored directly, the way such
+    /// legacy rows exist in a database, so the corrections that fix them stay tested. The registration API's refusal of the same entries is asserted first.
+    /// </summary>
+    internal static async Task<InstallationTechnicianView> LegacyOverRegisteredAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
+        params AssetInput[] assets)
+    {
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await ctx.Installations().RegisterAssetsAsync(technician, projectId, assets, None)).ErrorCode);
+        var products = await ctx.Db.Products.AsNoTracking().ToDictionaryAsync(p => p.Id, p => p.WarrantyMonth);
+        foreach (var a in assets)
+        {
+            var months = a.ProductId is { } id ? products[id] : null;
+            ctx.Db.InstalledAssets.Add(new InstalledAsset
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, AssetType = a.AssetType.Trim().ToUpperInvariant(), ProductId = a.ProductId,
+                Manufacturer = a.Manufacturer.Trim().ToUpperInvariant(), Model = a.Model.Trim(), SerialNumber = a.IsLot ? null : a.SerialNumber!.Trim().ToUpperInvariant(),
+                Quantity = a.Units, PositionCode = a.PositionCode, RegisteredByUserId = technician, RegisteredAt = ctx.Clock.GetUtcNow(),
+                WarrantyMonths = months, WarrantySource = months is null ? null : EquipmentWarrantySources.CatalogProduct,
+            });
+        }
+        // The legacy registration was audited like any registration.
+        ctx.Db.InstallationEvents.Add(new InstallationEvent
+        {
+            Id = Guid.NewGuid(), ProjectId = projectId, EventType = InstallationEventTypes.AssetsRegistered, ActorUserId = technician,
+            Detail = $"{assets.Sum(a => a.Units)} units in {assets.Length} entries (registered before the 2026-12-08 quantity rule)", CreatedAt = ctx.Clock.GetUtcNow(),
+        });
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
+        return (await ctx.Installations().GetForTechnicianAsync(technician, projectId, None)).Value!;
+    }
+
     private static Guid PanelLot(InstallationTechnicianView view, int quantity) => view.Assets.Single(a => a.AssetType == "PANEL" && a.Quantity == quantity && a.SerialNumber is null).AssetId;
 
     internal static async Task<Product> ProductAsync(InstallationWorkflowTestContext ctx, string type, string brand, string unit = "pcs", int? warranty = 60, bool deleted = false)
@@ -197,7 +228,7 @@ public sealed class InstallationAssetCorrectionTests
     public async Task Correcting_15_registered_panels_to_12_leaves_one_12_unit_lot_matches_the_contract_and_audits_old_and_new_values()
     {
         await using var s = await StartedAsync();
-        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 15, "Roof A"), Serialised(s.Inverter, "INVERTER", "FIX-INV-01"));
+        var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(s.Panel, "PANEL", 15, "Roof A"), Serialised(s.Inverter, "INVERTER", "FIX-INV-01"));
         Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
         Assert.Equal(3m, (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.Items.Single(i => i.ProductId == s.Panel.Id).ExcessQuantity);
         var lotId = PanelLot(registered, 15);
@@ -223,7 +254,7 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.NoSubstitution,
             (await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "not needed", None)).ErrorCode);
         Assert.Equal(money, await MoneySnapshotAsync(s.Ctx, s.Paid.ContractId));
-        Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "12 panels and the inverter installed.", null, None)).Succeeded);
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "12 panels and the inverter installed.");   // owner serial rule 2026-12-08
     }
 
     [Fact]
@@ -383,7 +414,8 @@ public sealed class InstallationAssetCorrectionTests
     public async Task Removing_a_lot_registered_twice_recounts_the_units_keeps_the_before_image_and_a_second_removal_is_refused()
     {
         await using var s = await StartedAsync();
-        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 12, "Roof A"), Serialised(s.Inverter, "INVERTER", "RM-INV-01"), Lot(s.Panel, "PANEL", 3, "Roof B"));
+        var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(s.Panel, "PANEL", 12, "Roof A"), Serialised(s.Inverter, "INVERTER", "RM-INV-01"),
+            Lot(s.Panel, "PANEL", 3, "Roof B"));
         Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
         var extra = PanelLot(registered, 3);
         var revision = await RevisionAsync(s.Ctx, s.ProjectId);
@@ -409,7 +441,7 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.StaleRevision, (await RemoveAsync(s, extra, revision: revision)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.AssetNotFound, (await RemoveAsync(s, extra)).ErrorCode);
         Assert.Single(await s.Ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == s.ProjectId && e.EventType == InstallationEventTypes.AssetRemoved).ToListAsync());
-        Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done.", null, None)).Succeeded);
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Done.");   // owner serial rule 2026-12-08
     }
 
     [Fact]
@@ -466,8 +498,9 @@ public sealed class InstallationAssetCorrectionTests
 
         // A fresh approval of the new comparison lets the completion through.
         Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Two panels broke", None)).Succeeded);
-        Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done with 10 panels", null, None)).Succeeded);
-        Assert.Equal(2, (await s.Installs.GetForManagerAsync(s.ProjectId, None)).Value!.Equipment!.History!.Count);
+        // Owner serial rule 2026-12-08: the lot is replaced by serials before the completion, which supersedes that approval once more and is renewed.
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Done with 10 panels");
+        Assert.Equal(3, (await s.Installs.GetForManagerAsync(s.ProjectId, None)).Value!.Equipment!.History!.Count);
     }
 
     [Fact]
@@ -475,7 +508,7 @@ public sealed class InstallationAssetCorrectionTests
     {
         await using var s = await StartedAsync();
         var productB = await ProductAsync(s.Ctx, "SOLAR_PANEL", "Trina", warranty: 120);
-        var registered = await RegisterAsync(s, Lot(productB, "PANEL", 13), Serialised(s.Inverter, "INVERTER", "SUB-INV"));
+        var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(productB, "PANEL", 13), Serialised(s.Inverter, "INVERTER", "SUB-INV"));
         var lines = JsonSerializer.Serialize(await s.Ctx.Db.QuotationLines.AsNoTracking().OrderBy(l => l.LineNumber).ToListAsync());
 
         // Corrected to 12 of product B: still product B, not the contracted A → approval required, completion blocked.
@@ -490,7 +523,7 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(12m, view.Items.Single(i => i.ProductId == s.Panel.Id).RemainingQuantity);
         Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done", null, None)).ErrorCode);
         Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Product A out of stock", None)).Succeeded);
-        Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Installed product B", null, None)).Succeeded);
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Installed product B");   // owner serial rule 2026-12-08
         Assert.Equal(lines, JsonSerializer.Serialize(await s.Ctx.Db.QuotationLines.AsNoTracking().OrderBy(l => l.LineNumber).ToListAsync()));
     }
 
@@ -498,8 +531,11 @@ public sealed class InstallationAssetCorrectionTests
     public async Task Completion_freezes_the_assets_rework_reopens_them_with_a_new_approval_and_round_and_the_handover_locks_them_for_good()
     {
         await using var s = await StartedAsync();
-        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 11), Serialised(s.Inverter, "INVERTER", "RW-INV"));
-        var lot = PanelLot(registered, 11);
+        // Owner serial rule 2026-12-08: the 11 installed panels are registered with their serials (a lot can no longer be completed).
+        Assert.True((await s.Installs.RegisterSerialBatchAsync(s.Tech, s.ProjectId,
+            new SerialBatchInput("PANEL", s.Panel.Id, s.Panel.Brand, s.Panel.Model ?? "Model", null, new SerialRangeInput("RW-PNL-", "01", "11")), None)).Succeeded);
+        var registered = await RegisterAsync(s, Serialised(s.Inverter, "INVERTER", "RW-INV"));
+        var lot = registered.Assets.Where(a => a.AssetType == "PANEL").OrderBy(a => a.SerialNumber).First().AssetId;   // one installed panel
         Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Shortage", None)).Succeeded);
         Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Round 1", null, None)).Succeeded);
 
@@ -514,7 +550,9 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.ReworkScheduleRequired,
             (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.ModifyBlockedReason);
         await ReworkScheduledAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId);
-        var corrected = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12), "Installed the 12th panel");
+        // Corrections reopen; the 12th panel is registered with its serial.
+        Assert.True((await CorrectAsync(s, lot, Serialised(s.Panel, "PANEL", "RW-PNL-01") with { PositionCode = "Row 1" }, "Position label")).Succeeded);
+        var corrected = await s.Installs.RegisterAssetsAsync(s.Tech, s.ProjectId, [Serialised(s.Panel, "PANEL", "RW-PNL-12")], None);
         Assert.True(corrected.Succeeded, corrected.Message);
         Assert.Equal(EquipmentComparisonStatuses.Matches, corrected.Value!.Equipment!.Status);
         Assert.Equal(EquipmentSubstitutionStatuses.Superseded, (await s.Ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.ProjectId == s.ProjectId)).Status);
@@ -596,9 +634,8 @@ public sealed class InstallationAssetCorrectionTests
         Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
         await AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         var panel = w.Cart.Catalog.Panel.Id;
-        var registered = (await ctx.Installations().RegisterAssetsAsync(flow.TechnicianId, projectId,
-            [new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", null, "ROOF", null, 13), new AssetInput("INVERTER", w.Cart.Catalog.Inverter.Id, "Huawei", "SUN2000", "PKG-INV-1", null, null)],
-            None)).Value!;
+        var registered = await LegacyOverRegisteredAsync(ctx, projectId, flow.TechnicianId,
+            new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", null, "ROOF", null, 13), new AssetInput("INVERTER", w.Cart.Catalog.Inverter.Id, "Huawei", "SUN2000", "PKG-INV-1", null, null));
         Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
         var money = await MoneySnapshotAsync(ctx, flow.ContractId);
         var lot = registered.Assets.Single(a => a.AssetType == "PANEL").AssetId;
@@ -610,7 +647,8 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(EquipmentComparisonStatuses.Matches, corrected.Value!.Equipment!.Status);
         Assert.Equal(money, await MoneySnapshotAsync(ctx, flow.ContractId));                  // no payment, refund or amount changed by the correction
 
-        Assert.True((await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "10 panels and the inverter.", null, None)).Succeeded);
+        // Owner serial rule 2026-12-08: the corrected lot of 10 is replaced by the 10 panels' serials before the completion.
+        await CompleteWithSerialsAsync(ctx, projectId, flow.TechnicianId, flow.Manager.Id, "10 panels and the inverter.");
         await PaymentPlanFlow.AcceptAsync(ctx, flow, projectId);
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 2);
         ctx.Db.ChangeTracker.Clear();
@@ -622,12 +660,13 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal((17_100_000m, 39_900_000m), (installments[0].PaidAmount!.Value, installments[1].PaidAmount!.Value));
         var commitment = await ctx.Db.ContractServicePackages.AsNoTracking().SingleAsync(c => c.ContractId == flow.ContractId);
         Assert.Equal(ContractServicePackageStatuses.Provisioned, commitment.Status);
-        var allocation = await ctx.Db.ServiceCoverageAllocations.AsNoTracking().SingleAsync();
-        Assert.Equal((lot, 10), (allocation.InstalledAssetId, allocation.UnitCount));          // coverage = the corrected 10 units, never the 13 typed
+        var allocations = await ctx.Db.ServiceCoverageAllocations.AsNoTracking().ToListAsync();
+        Assert.Equal((10, 10), (allocations.Count, allocations.Sum(a => a.UnitCount)));          // coverage = the corrected 10 units (one per serial panel), never the 13 typed
 
-        // The covered lot is history of the package now: the handover closed the technician's assignment (404) and its allocation protects it.
+        // The covered panels are history of the package now: the handover closed the technician's assignment (404) and their allocations protect them.
         var final = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Revision;
-        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await ctx.Installations().RemoveAssetAsync(flow.TechnicianId, projectId, lot, final, "x", None)).ErrorCode);
-        Assert.Equal(10, (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == lot)).Quantity);
+        var coveredPanel = allocations[0].InstalledAssetId;
+        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await ctx.Installations().RemoveAssetAsync(flow.TechnicianId, projectId, coveredPanel, final, "x", None)).ErrorCode);
+        Assert.Equal(10, await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == "PANEL").SumAsync(a => a.Quantity));
     }
 }

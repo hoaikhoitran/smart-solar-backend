@@ -77,7 +77,7 @@ public sealed class PostgresUnifiedCashReceiptTests
     [PostgresFact]
     public async Task UC28_existing_installment_receipts_survive_up_down_up_and_down_is_refused_once_after_sales_receipts_exist()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         // An installment receipt (the only kind before this migration), then back to the previous schema with the row in place.
         await using (var installation = InstallationWorkflowTestContext.CreateOn(database.NewContext()))
         {
@@ -97,7 +97,7 @@ public sealed class PostgresUnifiedCashReceiptTests
         Assert.Equal(1L, await ScalarAsync("SELECT count(*) FROM cash_receipt_submission WHERE receipt_number = 'PT-LEGACY-1' AND contract_id IS NOT NULL AND contract_installment_id IS NOT NULL"));
 
         // Up again: the stored row becomes an INSTALLMENT receipt, unchanged otherwise, and satisfies the new context constraint.
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: a later Down must not cross LegacySchemaCleanup
         Assert.Equal("INSTALLMENT", await ScalarAsync("SELECT kind FROM cash_receipt_submission WHERE receipt_number = 'PT-LEGACY-1'"));
         Assert.Equal(1L, await ScalarAsync("SELECT count(*) FROM pg_constraint WHERE conname = 'ck_cash_receipt_submission_context'"));
         await using (var read = database.NewContext())

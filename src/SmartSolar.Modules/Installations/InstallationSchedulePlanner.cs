@@ -19,6 +19,9 @@ public sealed class InstallationSchedulePlanner(TechnicianEligibility eligibilit
 {
     public WorkingCalendar Calendar => calendar;
 
+    /// <summary>The shared eligibility rules (after-sales visits use it for a Manager-authorized after-hours interval).</summary>
+    public TechnicianEligibility Eligibility => eligibility;
+
     /// <summary>The shared survey-hold re-home planner (detach/attach inside the caller's transaction).</summary>
     public AppointmentAssignmentService Rehoming => rehoming;
 

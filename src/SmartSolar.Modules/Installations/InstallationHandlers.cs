@@ -604,6 +604,8 @@ public sealed partial class InstallationHandlers(
     /// </summary>
     /// <param name="idempotencyKey">Optional client key (header <c>Idempotency-Key</c>): the same key with an equivalent request replays (no new asset, the current
     /// technician view is returned); with a different request it is 409 INSTALLATION_IDEMPOTENCY_KEY_REUSED. Without a key the behaviour is unchanged.</param>
+    /// <remarks>Every registration (single, list, range, lot) is refused beyond the authorized quantity per equipment type (<see cref="AuthorizedQuantityProblemAsync"/>),
+    /// checked inside the transaction: the project revision serialises concurrent registrations.</remarks>
     public async Task<OperationResult<InstallationTechnicianView>> RegisterAssetsAsync(Guid technicianUserId, Guid projectId, IReadOnlyList<AssetInput> assets, CancellationToken cancellationToken,
         string? idempotencyKey = null)
     {
@@ -639,9 +641,11 @@ public sealed partial class InstallationHandlers(
                 return used.RequestHash == hash ? OperationResult<bool>.Fail(Noop, "replay") : KeyReused();
             if (!InstallationStatuses.IsStarted(p.Status))
                 return Fail(InstallationErrorCodes.InvalidState, "Assets are registered while the installation is in progress or in rework.");
-            foreach (var (manufacturer, serial) in keys)
-                if (await unitOfWork.SerialExistsAsync(manufacturer, serial, token))
-                    return OperationResult<bool>.Fail(InstallationErrorCodes.DuplicateSerial, $"Serial {serial} from {manufacturer} is already registered.");
+            // One query per manufacturer (a 500-serial batch does not issue 500 lookups); the first clash in request order is reported.
+            var registered = await unitOfWork.FindRegisteredSerialsAsync(keys, token);
+            if (keys.FirstOrDefault(registered.Contains) is { Item1: not null } clash)
+                return OperationResult<bool>.Fail(InstallationErrorCodes.DuplicateSerial, $"Serial {clash.Item2} from {clash.Item1} is already registered.");
+            if (await AuthorizedQuantityProblemAsync(p, assets, token) is { } exceeded) return exceeded;
             foreach (var a in assets)
                 unitOfWork.Add(new InstalledAsset
                 {
@@ -791,6 +795,16 @@ public sealed partial class InstallationHandlers(
             if (await EquipmentComparisonAsync(p, token) is { Status: EquipmentComparisonStatuses.ApprovalRequired } comparison)
                 return OperationResult<bool>.Fail(InstallationErrorCodes.SubstitutionApprovalRequired,
                     "The installed panels / inverters differ from the contract. A Manager must approve the substitution first.", new { differences = comparison.Differences });
+            // Re-checked at completion (corrections of lots could otherwise raise the count after registration).
+            if (await AuthorizedQuantityProblemAsync(p, [], token) is { } exceeded) return exceeded;
+            // Owner rule 2026-12-08: a count-only lot is temporary; every installed panel and inverter is completed with its own actual serial
+            // (installations completed before the rule keep their lots and identify devices later, when needed).
+            var unidentified = assets.Where(a => a.ServiceRequestId is null && a.SerialNumber is null && a.AssetType is AssetTypes.Panel or AssetTypes.Inverter)
+                .Select(a => new { assetId = a.Id, a.AssetType, a.Quantity }).ToList();
+            if (unidentified.Count > 0)
+                return OperationResult<bool>.Fail(InstallationErrorCodes.SerialsRequired,
+                    "Register the actual serial of every installed panel and inverter (individually, as a list or as a range) and remove the count-only entries "
+                    + "before reporting completion.", new { unidentified });
 
             var from = p.Status;
             p.AcceptanceRound = round;

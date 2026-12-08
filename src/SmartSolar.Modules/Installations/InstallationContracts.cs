@@ -106,10 +106,17 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<IReadOnlyList<InstallationEvidence>> GetEvidenceAsync(Guid projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationAcceptance>> GetAcceptancesAsync(Guid projectId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstalledAsset>> GetAssetsAsync(Guid projectId, CancellationToken cancellationToken);
+
+    /// <summary>The installation's own assets (after-sales replacements excluded) whose catalog warranty has no start yet, tracked for update.</summary>
+    Task<IReadOnlyList<InstalledAsset>> ListAssetsWithoutWarrantyStartAsync(Guid projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationChecklistItem>> GetChecklistAsync(Guid projectId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationEvent>> GetEventsAsync(Guid projectId, CancellationToken cancellationToken);
     Task<bool> IsEvidenceFileUsedAsync(Guid fileId, CancellationToken cancellationToken);
     Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken);
+
+    /// <summary>The (manufacturer, serial) pairs of <paramref name="keys"/> already carried by an asset (any project, any status); one query per manufacturer.</summary>
+    Task<IReadOnlySet<(string Manufacturer, string SerialNumber)>> FindRegisteredSerialsAsync(IReadOnlyCollection<(string Manufacturer, string SerialNumber)> keys,
+        CancellationToken cancellationToken);
 
     /// <summary>True when another asset (any project, any status) already carries this manufacturer + serial.</summary>
     Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, Guid exceptAssetId, CancellationToken cancellationToken);

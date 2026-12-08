@@ -341,7 +341,7 @@ public sealed class ServiceItemConfiguration : IEntityTypeConfiguration<ServiceI
             .HasConstraintName("fk_service_item_asset");
         builder.HasOne<ServiceQuotation>().WithMany().HasForeignKey(x => x.QuotationId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_item_quotation");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ReportedByUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.ReportedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_item_reported_by");
     }
 }
@@ -379,7 +379,7 @@ public sealed class ServiceVisitConfiguration : IEntityTypeConfiguration<Service
         builder.HasIndex(x => new { x.TechnicianUserId, x.StartsAt }).HasDatabaseName("ix_service_visit_technician_starts_at");
         builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.RequestId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_visit_request");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_visit_technician");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AssignedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_visit_assigned_by");
@@ -555,7 +555,7 @@ public sealed class SalesTaskConfiguration : IEntityTypeConfiguration<SalesTask>
             .HasConstraintName("fk_sales_task_request");
         builder.HasOne<MaintenanceEntitlement>().WithMany().HasForeignKey(x => x.EntitlementId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_entitlement");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_customer");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AssignedSalesUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_assignee");
@@ -595,7 +595,7 @@ public sealed class RefundRecordConfiguration : IEntityTypeConfiguration<RefundR
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
         builder.HasIndex(x => new { x.Status, x.CreatedAt }).HasDatabaseName("ix_refund_record_status_created_at");
         builder.HasIndex(x => x.RefundedAt).HasDatabaseName("ix_refund_record_refunded_at");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_refund_record_customer");
         builder.HasOne<SmartSolar.Modules.Payments.PaymentAttempt>().WithMany().HasForeignKey(x => x.PaymentAttemptId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_refund_record_payment_attempt");

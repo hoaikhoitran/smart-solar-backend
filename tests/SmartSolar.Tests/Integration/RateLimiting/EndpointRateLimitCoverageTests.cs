@@ -120,7 +120,7 @@ public sealed class EndpointRateLimitCoverageTests
     [Fact]
     public async Task An_exhausted_portal_budget_does_not_block_other_policies()
     {
-        using var factory = new AuthApiFactory(new Dictionary<string, string?> { ["RateLimiting:PortalWrite:PermitLimit"] = "1" });
+        using var factory = new AuthApiFactory(new Dictionary<string, string?> { ["RateLimiting:PortalWrite:PermitLimit"] = "1", ["RateLimiting:PortalWrite:WindowMinutes"] = "60" });   // a fixed window long enough that its periodic replenishment never falls between the requests (timing-independent)
         var customer = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer);
 
         await customer.PostAsync("/api/pre-surveys", JsonContent.Create(new { }));

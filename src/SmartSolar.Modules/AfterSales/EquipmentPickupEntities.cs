@@ -1,0 +1,182 @@
+namespace SmartSolar.Modules.AfterSales;
+
+// ------------------------------------------------------------------------------------------------ off-site warranty and repair (2026-12-08)
+
+/// <summary>
+/// Electronic equipment pickup receipt: a technician takes registered, serialised devices of a FAULT request away from the customer's site for
+/// repair or warranty processing at the company workshop, the manufacturer or a service center. It lists ONLY the affected devices (their
+/// original identity and serial are snapshotted on <see cref="EquipmentPickupItem"/>), the destination, the technician's and the customer's
+/// acknowledgments. Pickup never transfers ownership and the receipt is never deleted: after the customer's acknowledgment its pickup facts are
+/// read-only; only the off-site progress (reference, expected return) is added, with an audit event.
+/// </summary>
+public sealed class EquipmentPickupReceipt
+{
+    public Guid Id { get; set; }
+    public string ReceiptNumber { get; set; } = null!;
+    public Guid RequestId { get; set; }
+
+    /// <summary>The repair (or rework) visit during which the equipment was taken: its technician took it. Customer, installation and site are the
+    /// request's (not copied: no redundant foreign keys).</summary>
+    public Guid VisitId { get; set; }
+
+    /// <summary>WARRANTY when every item is covered by a warranty, otherwise REPAIR (derived from the Manager's coverage decisions, never typed).</summary>
+    public string Purpose { get; set; } = null!;
+
+    public string DestinationType { get; set; } = null!;
+    public string DestinationName { get; set; } = null!;
+    public string? ManufacturerReference { get; set; }
+    public DateTimeOffset? ExpectedReturnAt { get; set; }
+    public string? Notes { get; set; }
+
+    public string Status { get; set; } = null!;
+
+    /// <summary>Server time of the pickup, also the technician's acknowledgment.</summary>
+    public DateTimeOffset PickedUpAt { get; set; }
+
+    public DateTimeOffset TechnicianAcknowledgedAt { get; set; }
+    public DateTimeOffset? CustomerAcknowledgedAt { get; set; }
+    public string? CustomerAcknowledgementNote { get; set; }
+    public DateTimeOffset? CancelledAt { get; set; }
+    public string? CancellationReason { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+    public int Revision { get; set; }
+}
+
+/// <summary>
+/// One device on a pickup receipt. <see cref="OriginalSerialNumber"/> (with manufacturer and model) is a snapshot taken from the registered asset at
+/// pickup and is never changed: the returned device is verified against it, or against the Manager-approved manufacturer replacement. At most one
+/// UNDER_REPAIR item per asset (partial unique index): the same physical device cannot be in two active off-site repairs.
+/// </summary>
+public sealed class EquipmentPickupItem
+{
+    public Guid Id { get; set; }
+    public Guid ReceiptId { get; set; }
+    public Guid AssetId { get; set; }
+
+    /// <summary>The authorized diagnosed item this device is repaired for (its coverage decides warranty vs chargeable; location never does).</summary>
+    public Guid ServiceItemId { get; set; }
+
+    public string OriginalManufacturer { get; set; } = null!;
+    public string OriginalModel { get; set; } = null!;
+    public string OriginalSerialNumber { get; set; } = null!;
+    public string PhysicalCondition { get; set; } = null!;
+    public string ReportedFault { get; set; } = null!;
+    public Guid EquipmentPhotoEvidenceId { get; set; }
+    public Guid SerialLabelEvidenceId { get; set; }
+
+    /// <summary>UNDER_REPAIR (off site, the single additional business state), RETURNED, REPLACED or CANCELLED (receipt cancelled before acknowledgment).</summary>
+    public string Status { get; set; } = null!;
+
+    // ---- off-site progress (Manager): details, not workflow states
+    public string? RepairOutcome { get; set; }
+    public DateTimeOffset? ReceivedBackAt { get; set; }
+    public string? ProgressNote { get; set; }
+
+    // ---- unsuccessful repair (owner rule 2026-12-08): SmartSolar starts the replacement itself, the customer chooses nothing
+    /// <summary>When NOT_REPAIRED was recorded and the internal replacement handling started (kept after the replacement is approved).</summary>
+    public DateTimeOffset? ReplacementRequiredAt { get; set; }
+
+    /// <summary>The manufacturer's / workshop's evidence that the repair failed (a SERVICE_EVIDENCE row of the request).</summary>
+    public Guid? OutcomeEvidenceId { get; set; }
+
+    /// <summary>What happened to the original device (e.g. retained by the manufacturer under RMA …), as recorded with the evidence.</summary>
+    public string? OriginalDisposition { get; set; }
+
+    // ---- manufacturer replacement approved by a Manager (all set together)
+    public string? ReplacementManufacturer { get; set; }
+    public string? ReplacementModel { get; set; }
+    public string? ReplacementSerialNumber { get; set; }
+    public string? ReplacementSpecifications { get; set; }
+    public string? ReplacementReason { get; set; }
+    public Guid? ReplacementEvidenceId { get; set; }
+    public Guid? ReplacementApprovedByUserId { get; set; }
+    public DateTimeOffset? ReplacementApprovedAt { get; set; }
+
+    // ---- return verified on site by the technician (reinstallation)
+    public string? ReturnedSerialNumber { get; set; }
+    public Guid? ReturnVisitId { get; set; }
+    public Guid? ReturnPhotoEvidenceId { get; set; }
+    public Guid? ReturnSerialLabelEvidenceId { get; set; }
+    public Guid? ReturnedByUserId { get; set; }
+    public DateTimeOffset? ReinstalledAt { get; set; }
+
+    /// <summary>The new asset registered for a verified manufacturer replacement (PENDING_ACCEPTANCE until the customer accepts the request).</summary>
+    public Guid? ReplacementAssetId { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public static class PickupReceiptStatuses
+{
+    /// <summary>Created by the technician; the equipment leaves only after the customer's acknowledgment.</summary>
+    public const string PendingAcknowledgement = "PENDING_ACKNOWLEDGEMENT";
+    public const string Confirmed = "CONFIRMED";
+    /// <summary>Withdrawn before the customer's acknowledgment (nothing left the site).</summary>
+    public const string Cancelled = "CANCELLED";
+    public static readonly IReadOnlyList<string> All = [PendingAcknowledgement, Confirmed, Cancelled];
+}
+
+public static class PickupItemStatuses
+{
+    /// <summary>Off site for repair or warranty processing (customer label Đang bảo hành / Đang sửa chữa from the item's coverage).</summary>
+    public const string UnderRepair = "UNDER_REPAIR";
+    /// <summary>The original device came back (serial verified) and was reinstalled.</summary>
+    public const string Returned = "RETURNED";
+    /// <summary>The Manager-approved manufacturer replacement was verified and installed; the original asset stays as history.</summary>
+    public const string Replaced = "REPLACED";
+    public const string Cancelled = "CANCELLED";
+    public static readonly IReadOnlyList<string> All = [UnderRepair, Returned, Replaced, Cancelled];
+}
+
+public static class PickupPurposes
+{
+    public const string Warranty = "WARRANTY";
+    public const string Repair = "REPAIR";
+    public static readonly IReadOnlyList<string> All = [Warranty, Repair];
+}
+
+public static class RepairDestinations
+{
+    public const string CompanyWorkshop = "COMPANY_WORKSHOP";
+    public const string Manufacturer = "MANUFACTURER";
+    public const string ServiceCenter = "SERVICE_CENTER";
+    public static readonly IReadOnlyList<string> All = [CompanyWorkshop, Manufacturer, ServiceCenter];
+}
+
+public static class OffSiteRepairOutcomes
+{
+    public const string Repaired = "REPAIRED";
+    /// <summary>Set only by the Manager's replacement approval.</summary>
+    public const string ReplacedByManufacturer = "REPLACED_BY_MANUFACTURER";
+    /// <summary>
+    /// The repair failed: SmartSolar starts the replacement handling at once (no customer decision); the device is not returned unrepaired. A Manager then
+    /// approves the actual replacement device (outcome becomes <see cref="ReplacedByManufacturer"/>).
+    /// </summary>
+    public const string NotRepaired = "NOT_REPAIRED";
+    public static readonly IReadOnlyList<string> All = [Repaired, ReplacedByManufacturer, NotRepaired];
+}
+
+public static class OffSiteLabels
+{
+    /// <summary>The device is off site and its item is covered by a warranty.</summary>
+    public const string UnderWarranty = "Đang bảo hành";
+    /// <summary>The device is off site for a repair that is not a warranty case.</summary>
+    public const string UnderRepair = "Đang sửa chữa";
+
+    public static bool IsWarranty(string coverage) => coverage is ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.ManufacturerWarranty;
+}
+
+/// <summary>Why a started replacement is not approved yet (derived, not stored).</summary>
+public static class ReplacementBlockers
+{
+    /// <summary>Warranty-covered: waiting for the Manager to record and approve the actual replacement device.</summary>
+    public const string AwaitingReplacementDevice = "AWAITING_REPLACEMENT_DEVICE";
+    /// <summary>Not warranty-covered (chargeable / disaster support): who pays for a replacement is not defined; a Manager must resolve it outside this flow.</summary>
+    public const string FinancialEligibilityUnresolved = "FINANCIAL_ELIGIBILITY_UNRESOLVED";
+}
+
+public static class EquipmentPickupLimits
+{
+    public const int MaxItemsPerReceipt = 50;
+}

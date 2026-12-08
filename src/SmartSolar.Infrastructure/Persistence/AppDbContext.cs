@@ -187,6 +187,10 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceEvidence> ServiceEvidence => Set<SmartSolar.Modules.AfterSales.ServiceEvidence>();
 
+    public DbSet<SmartSolar.Modules.AfterSales.EquipmentPickupReceipt> EquipmentPickupReceipts => Set<SmartSolar.Modules.AfterSales.EquipmentPickupReceipt>();
+
+    public DbSet<SmartSolar.Modules.AfterSales.EquipmentPickupItem> EquipmentPickupItems => Set<SmartSolar.Modules.AfterSales.EquipmentPickupItem>();
+
     public DbSet<SmartSolar.Modules.AfterSales.ServiceQuotation> ServiceQuotations => Set<SmartSolar.Modules.AfterSales.ServiceQuotation>();
 
     public DbSet<SmartSolar.Modules.AfterSales.DisasterClaim> DisasterClaims => Set<SmartSolar.Modules.AfterSales.DisasterClaim>();
@@ -212,5 +216,21 @@ public sealed class AppDbContext : DbContext
 
         modelBuilder.ApplyConfigurationsFromAssembly(
             typeof(AppDbContext).Assembly);
+
+        // Redundant single-column FKs keep their EF relationship but have no PostgreSQL constraint (ForeignKeyNormalizationCatalog).
+        modelBuilder.ApplyDatabaseConstraintPolicy();
+    }
+
+    /// <summary>
+    /// PostgreSQL only: the migrations SQL generator that honours <see cref="ForeignKeyNormalizationCatalog.NoDatabaseConstraint"/>. Set here rather
+    /// than in DependencyInjection so that every Npgsql context (DI, CLI, tests, design time) gets it; the replacement is part of the options, so EF
+    /// keeps one cached internal service provider per configuration. SQLite contexts keep EF's generator and every FK.
+    /// </summary>
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+#pragma warning disable EF1001 // NpgsqlOptionsExtension identifies the provider; no public equivalent before the context is built.
+        if (optionsBuilder.Options.FindExtension<Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure.Internal.NpgsqlOptionsExtension>() is not null)
+#pragma warning restore EF1001
+            optionsBuilder.ReplaceService<Microsoft.EntityFrameworkCore.Migrations.IMigrationsSqlGenerator, SmartSolarNpgsqlMigrationsSqlGenerator>();
     }
 }

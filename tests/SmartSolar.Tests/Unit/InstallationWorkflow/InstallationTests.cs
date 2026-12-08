@@ -656,6 +656,11 @@ public sealed class InstallationTests
         Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, [new AssetInput("PANEL", contractedPanel, "Jinko", "Tiger Neo", "ONLY-PANEL", null, null)], None)).Succeeded);
         Assert.Equal(InstallationErrorCodes.AssetsRequired, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
 
+        // Owner rule 2026-12-08: 1 + 12 panels would exceed the 12 authorized; the single panel is removed first (existing correction), then the set fits.
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await RegisterPanelAndInverterAsync(ctx, project.ProjectId, tech)).ErrorCode);
+        var single = (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.ProjectId == project.ProjectId)).Id;
+        var beforeRemoval = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).Revision;
+        Assert.True((await installs.RemoveAssetAsync(tech, project.ProjectId, single, beforeRemoval, "Registered before the full set", None)).Succeeded);
         Assert.True((await RegisterPanelAndInverterAsync(ctx, project.ProjectId, tech)).Succeeded);
         Assert.Equal(InstallationErrorCodes.DuplicateSerial, (await RegisterPanelAndInverterAsync(ctx, project.ProjectId, tech)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.DuplicateSerial, (await installs.RegisterAssetsAsync(tech, project.ProjectId,
@@ -663,16 +668,11 @@ public sealed class InstallationTests
         Assert.Equal(CommonErrorCodes.ValidationFailed, (await installs.RegisterAssetsAsync(tech, project.ProjectId,
             [new AssetInput("ROOF", null, "X", "Y", "Z", null, 12)], None)).ErrorCode);
 
-        // D-05: the extra panel makes the installation differ from the contract (13 panels for 12): a Manager approves it with a reason.
-        var differs = await installs.ReportCompletionAsync(tech, project.ProjectId, "All panels installed and commissioned.", null, None);
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, differs.ErrorCode);
-        Assert.Contains("\"InstalledQuantity\":13", JsonSerializer.Serialize(differs.Details));
+        // D-05 (owner rule 2026-12-08): an extra panel can no longer be registered, so the installation matches the contract and needs no substitution approval.
         var manager = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).ManagerUserId!.Value;
         var revision = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Revision;
         Assert.Equal(InstallationErrorCodes.ReasonRequired, (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, revision, " ", None)).ErrorCode);
-        var approved = (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, revision, "One spare panel to fill the roof row", None)).Value!;
-        Assert.Equal(EquipmentComparisonStatuses.Approved, approved.Equipment!.Status);   // internal decision, no customer step
-        Assert.Equal(InstallationErrorCodes.InvalidState, (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, approved.Revision, "again", None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.NoSubstitution, (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, revision, "One spare panel", None)).ErrorCode);
 
         var reported = (await installs.ReportCompletionAsync(tech, project.ProjectId, "All panels installed and commissioned.", null, None)).Value!;
         Assert.Equal(InstallationStatuses.PendingCustomerAcceptance, reported.Status);

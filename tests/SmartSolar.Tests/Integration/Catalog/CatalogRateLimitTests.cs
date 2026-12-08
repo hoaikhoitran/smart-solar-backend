@@ -54,7 +54,8 @@ public class CatalogRateLimitTests
     {
         using var factory = new AuthApiFactory(new Dictionary<string, string?>
         {
-            ["RateLimiting:CatalogWrite:PermitLimit"] = "2"
+            ["RateLimiting:CatalogWrite:PermitLimit"] = "2",
+            ["RateLimiting:CatalogWrite:WindowMinutes"] = "60"  // a fixed window long enough that its periodic replenishment never falls between the requests (timing-independent)
         });
 
         // Both clients share one IP, so only a per-user partition keeps them apart.
@@ -80,7 +81,8 @@ public class CatalogRateLimitTests
     {
         using var factory = new AuthApiFactory(new Dictionary<string, string?>
         {
-            ["RateLimiting:CatalogRead:PermitLimit"] = "1"
+            ["RateLimiting:CatalogRead:PermitLimit"] = "1",
+            ["RateLimiting:CatalogRead:WindowMinutes"] = "60"  // a fixed window long enough that its periodic replenishment never falls between the requests (timing-independent)
         });
         var client = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin);
 

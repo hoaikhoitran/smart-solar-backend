@@ -36,6 +36,12 @@ public sealed class PostgresCustomerToInstallationTests
     private const string CashReceipts = "20261127021802_TechnicianCashReceipts";
     private const string UnifiedCashReceipts = "20261127124918_UnifiedCashReceipts";
     private const string MaterialUsage = "20261130175622_InstallationMaterialUsageAndRequestKeys";
+    private const string Hardening = "20261203164330_DatabaseIntegrityHardening";
+    private const string FkReduction = "20261204032225_RedundantForeignKeyReduction";
+    private const string FkTechnicianDomain = "20261204035417_TechnicianDomainForeignKeyNormalization";
+    private const string FkTechnicianActor = "20261204044736_TechnicianActorForeignKeyNormalization";
+    private const string FkCustomerDomain = "20261204044819_CustomerDomainForeignKeyNormalization";
+    private const string SerialOffSite = "20261208152909_AssetSerialAndOffSiteRepair";
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)
     {
@@ -168,16 +174,16 @@ public sealed class PostgresCustomerToInstallationTests
     public async Task The_migration_backfills_existing_requests_and_Down_is_refused_while_new_flow_data_exists()
     {
         // Existing data: an Option A request on the schema BEFORE this migration (written by the current model, then this migration goes down).
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var seeded = await ctx.Scheduling.SeedSurveyRequestAsync(BinhTan, "Legacy customer");
         await using var db = database.NewContext();
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'survey_request' AND column_name = 'property_site_id') AS \"Value\"").SingleAsync());
-        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening, PostgresTestDatabase.IrreversibleMigration, FkReduction, FkTechnicianDomain, FkTechnicianActor, FkCustomerDomain, SerialOffSite], await db.Database.GetPendingMigrationsAsync());
 
-        await db.Database.MigrateAsync();
+        await db.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
         await using (var check = database.NewContext())
         {
             var row = await check.SurveyRequests.AsNoTracking().SingleAsync(r => r.Id == seeded.Request.Id);

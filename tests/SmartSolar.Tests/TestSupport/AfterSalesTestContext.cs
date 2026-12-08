@@ -78,6 +78,15 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
 
     public TechnicianServiceHandlers Technician(AppDbContext? db = null) => new(Data(db), Installation.Files(db), Installation.Scheduling.Calendar, Clock);
 
+    public EquipmentLookupHandlers Equipment(AppDbContext? db = null) => new(Data(db), Installation.Scheduling.Calendar);
+
+    /// <summary>Off-site warranty and repair: pickup receipts, return verification and manufacturer replacements (2026-12-08).</summary>
+    public EquipmentPickupHandlers Pickups(AppDbContext? db = null)
+    {
+        var data = Data(db);
+        return new(data, Installation.Files(db), Views(data), Installation.Scheduling.Calendar, Clock);
+    }
+
     public ServiceQuotationHandlers Quotations(AppDbContext? db = null)
     {
         var data = Data(db);

@@ -20,6 +20,15 @@ public sealed record ContractFacts(Guid ContractId, Guid CustomerUserId, string 
 public sealed record RequestFilter(Guid? CustomerUserId = null, Guid? ProjectId = null, string? Status = null, string? Kind = null);
 
 /// <summary>Persistence of Flow 3 (implemented in Infrastructure). Writes happen inside <see cref="ITransactionalUnitOfWork.ExecuteInTransactionAsync{T}"/>.</summary>
+/// <summary>Staff equipment lookup filter: at least one criterion (never an unrestricted export). <see cref="Serial"/> matches part of a serial, case-insensitive.</summary>
+public sealed record EquipmentFilter(string? Serial, Guid? CustomerUserId, Guid? ContractId, Guid? ProjectId, Guid? PropertySiteId, Guid? RequestId, string? AssetType)
+{
+    public bool IsEmpty => Serial is null && CustomerUserId is null && ContractId is null && ProjectId is null && PropertySiteId is null && RequestId is null;
+}
+
+public sealed record EquipmentRow(InstalledAsset Asset, Guid ContractId, string ContractNumber, Guid CustomerUserId, string? CustomerName, Guid PropertySiteId,
+    DateTimeOffset? HandoverAt, string? ProductName);
+
 public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 {
     // ---- installations and assets
@@ -48,6 +57,39 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<InstallationAssignment?> FindCurrentAssignmentAsync(Guid visitId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceEvidence>> ListEvidenceAsync(Guid requestId, CancellationToken cancellationToken);
     Task<bool> IsEvidenceFileUsedAsync(Guid fileId, CancellationToken cancellationToken);
+
+    // ---- off-site warranty and repair (2026-12-08)
+    Task<IReadOnlyList<EquipmentPickupReceipt>> ListPickupReceiptsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
+    Task<EquipmentPickupReceipt?> FindPickupReceiptAsync(Guid receiptId, bool track, CancellationToken cancellationToken);
+    Task<IReadOnlyList<EquipmentPickupItem>> ListPickupItemsAsync(IReadOnlyCollection<Guid> receiptIds, bool track, CancellationToken cancellationToken);
+    Task<EquipmentPickupItem?> FindPickupItemAsync(Guid itemId, bool track, CancellationToken cancellationToken);
+
+    /// <summary>UNDER_REPAIR pickup items of the given assets (at most one per asset).</summary>
+    Task<IReadOnlyList<EquipmentPickupItem>> ListActivePickupItemsForAssetsAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);
+
+    /// <summary>True when a device of the request is off site (UNDER_REPAIR) or picked up without the customer's acknowledgment yet.</summary>
+    Task<bool> HasEquipmentOffSiteAsync(Guid requestId, CancellationToken cancellationToken);
+
+    // ---- equipment identity and lookup (2026-12-08)
+    /// <summary>Takes one unit off a count-based lot atomically (only while it still holds <paramref name="expectedQuantity"/> &gt; 1 units); rows changed (0 = raced).</summary>
+    Task<int> TakeUnitFromLotAsync(Guid lotAssetId, int expectedQuantity, CancellationToken cancellationToken);
+
+    /// <summary>Gives the serial to a single-unit lot atomically (only while it has none); rows changed (0 = raced).</summary>
+    Task<int> IdentifySingleUnitLotAsync(Guid lotAssetId, string serialNumber, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<ServiceCoverageAllocation>> ListCoverageAllocationsForAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken);
+
+    /// <summary>Assets of any installation carrying this serial (case-insensitive), optionally of one manufacturer.</summary>
+    Task<IReadOnlyList<InstalledAsset>> FindAssetsBySerialAsync(string serialNumber, string? manufacturer, CancellationToken cancellationToken);
+
+    /// <summary>One page of installed equipment matching the filter (staff lookup), with its installation, contract, customer and product context.</summary>
+    Task<(IReadOnlyList<EquipmentRow> Rows, int Total)> PageEquipmentAsync(EquipmentFilter filter, int skip, int take, CancellationToken cancellationToken);
+
+    /// <summary>Ids of the assets that replace any of <paramref name="assetIds"/> (lineage, newest relation per original).</summary>
+    Task<IReadOnlyDictionary<Guid, Guid>> GetReplacedByAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);
+
+    /// <summary>True when another pickup item already carries this approved replacement serial.</summary>
+    Task<bool> IsReplacementSerialApprovedAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken);
 
     // ---- quotations and disaster claims
     Task<IReadOnlyList<ServiceQuotation>> ListQuotationsAsync(Guid requestId, bool track, CancellationToken cancellationToken);

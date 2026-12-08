@@ -61,6 +61,8 @@ public sealed partial class InstallationHandlers
             if (comparison.Status is EquipmentComparisonStatuses.Matches or EquipmentComparisonStatuses.NotComparable)
                 return Fail(InstallationErrorCodes.NoSubstitution, "The installed equipment does not differ from the contract.");
             if (comparison.ManagerApproval is not null) return Fail(InstallationErrorCodes.InvalidState, "These differences are already approved.");
+            // A substitution replaces contracted units; it never raises the authorized quantity (owner rule 2026-12-08).
+            if (await AuthorizedQuantityProblemAsync(p, [], token) is { } exceeded) return exceeded;
             // An approval of an earlier comparison no longer describes the installation: it ends (kept), then the new record is written.
             if (await unitOfWork.GetActiveSubstitutionAsync(projectId, true, token) is { } stale)
             {

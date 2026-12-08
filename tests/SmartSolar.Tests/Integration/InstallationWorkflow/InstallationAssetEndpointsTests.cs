@@ -70,12 +70,16 @@ public sealed class InstallationAssetEndpointsTests
         Assert.Equal(0, panelItem.GetProperty("installedQuantity").GetInt32());
         Assert.Contains(contracted.GetProperty("excludedLines").EnumerateArray(), e => e.GetProperty("reason").GetString() == ExcludedLineReasons.Service);
 
-        // POST assets (unchanged contract): one lot with 3 panels too many + the inverter.
+        // POST assets (owner rule 2026-12-08): 3 panels too many are refused (409) and nothing is stored; a lot typed 1 short is accepted (pending difference).
+        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/assets", new
+        {
+            assets = new object[] { new { assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", quantity = panels + 3, positionCode = "ROOF" } },
+        }), HttpStatusCode.Conflict, InstallationErrorCodes.AssetQuantityExceeded);
         var registered = await DataOf(await technician.PostAsJsonAsync($"{route}/assets", new
         {
             assets = new object[]
             {
-                new { assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", quantity = panels + 3, positionCode = "ROOF" },
+                new { assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", quantity = panels - 1, positionCode = "ROOF" },
                 new { assetType = "INVERTER", productId = inverterId, manufacturer = "Huawei", model = "SUN2000", serialNumber = "HTTP-INV-0001" },
             },
         }));
@@ -110,10 +114,12 @@ public sealed class InstallationAssetEndpointsTests
         Assert.Equal((panels, 0m, 0m), (panelAfter.GetProperty("installedQuantity").GetInt32(), panelAfter.GetProperty("remainingQuantity").GetDecimal(),
             panelAfter.GetProperty("excessQuantity").GetDecimal()));
 
-        // DELETE with query metadata: an extra lot is removed; repeating it is 404; customers / staff are 403.
+        // DELETE with query metadata: an extra lot (here of non-contracted mounting material, which the quantity rule does not limit) is removed;
+        // repeating it is 404; customers / staff are 403.
+        var rail = await InstallationAssetCorrectionTests.ProductAsync(ctx, "CABLE", "Cadivi", unit: "m", warranty: null);
         var extra = await DataOf(await technician.PostAsJsonAsync($"{route}/assets", new
         {
-            assets = new object[] { new { assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", quantity = 2, positionCode = "DUP" } },
+            assets = new object[] { new { assetType = "OTHER", productId = rail.Id, manufacturer = "Cadivi", model = "CV-4", quantity = 2, positionCode = "DUP" } },
         }));
         var extraId = extra.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("positionCode").GetString() == "DUP").GetProperty("assetId").GetGuid();
         var current = extra.GetProperty("revision").GetInt32();
@@ -134,10 +140,22 @@ public sealed class InstallationAssetEndpointsTests
         var events = staff.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("eventType").GetString()).ToList();
         Assert.Contains(InstallationEventTypes.AssetCorrected, events);
         Assert.Contains(InstallationEventTypes.AssetRemoved, events);
+        // Final serial rule (2026-12-09): the count-only panel lot blocks the completion (409, listed in details.unidentified); the technician replaces it by
+        // the actual serials (delete the lot, register the range) and then reports.
+        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/completion-report", new { completionReport = "Array and inverter commissioned." }),
+            HttpStatusCode.Conflict, InstallationErrorCodes.SerialsRequired);
+        var beforeSerials = (await DataOf(await technician.GetAsync(route))).GetProperty("revision").GetInt32();
+        await DataOf(await technician.DeleteAsync($"{route}/assets/{lotId}?revision={beforeSerials}&reason={Uri.EscapeDataString("Replaced by the actual serials")}"));
+        var serialised = await DataOf(await technician.PostAsJsonAsync($"{route}/assets/serial-batch", new
+        {
+            assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", positionCode = "ROOF",
+            range = new { prefix = $"HTTP{Guid.NewGuid():N}"[..12], start = "001", end = panels.ToString("000") },
+        }));
+        var serialAssetId = serialised.GetProperty("assets").EnumerateArray().First(a => a.GetProperty("assetType").GetString() == "PANEL").GetProperty("assetId").GetGuid();
         var reported = await DataOf(await technician.PostAsJsonAsync($"{route}/completion-report", new { completionReport = "Array and inverter commissioned." }));
         var frozen = reported.GetProperty("revision").GetInt32();
-        await AssertFailureAsync(await technician.PutAsJsonAsync(assetRoute, Body(frozen, panels - 1)), HttpStatusCode.Conflict, InstallationErrorCodes.InvalidState);
-        await AssertFailureAsync(await technician.DeleteAsync($"{route}/assets/{lotId}?revision={frozen}&reason=x"), HttpStatusCode.Conflict, InstallationErrorCodes.InvalidState);
+        await AssertFailureAsync(await technician.PutAsJsonAsync($"{route}/assets/{serialAssetId}", Body(frozen, 1)), HttpStatusCode.Conflict, InstallationErrorCodes.InvalidState);
+        await AssertFailureAsync(await technician.DeleteAsync($"{route}/assets/{serialAssetId}?revision={frozen}&reason=x"), HttpStatusCode.Conflict, InstallationErrorCodes.InvalidState);
         Assert.False((await DataOf(await technician.GetAsync($"{route}/contracted-equipment"))).GetProperty("canModifyAssets").GetBoolean());
     }
 
@@ -231,6 +249,17 @@ public sealed class InstallationAssetEndpointsTests
         await DataOf(await technician.PostAsJsonAsync($"{route}/assets", new
         {
             assets = new object[] { new { assetType = "INVERTER", productId = inverterId, manufacturer = "Huawei", model = "SUN2000", serialNumber = "HTTP-MAT-INV" } },
+        }));
+        // The keyed panel lot was count-only: the completion needs the actual serials (2026-12-09), so the lot is replaced by a serial range first.
+        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/completion-report", new { completionReport = "Done." }), HttpStatusCode.Conflict,
+            InstallationErrorCodes.SerialsRequired);
+        var lotId = first.GetProperty("assets")[0].GetProperty("assetId").GetGuid();
+        var beforeSerials = (await DataOf(await technician.GetAsync(route))).GetProperty("revision").GetInt32();
+        await DataOf(await technician.DeleteAsync($"{route}/assets/{lotId}?revision={beforeSerials}&reason={Uri.EscapeDataString("Replaced by the actual serials")}"));
+        await DataOf(await technician.PostAsJsonAsync($"{route}/assets/serial-batch", new
+        {
+            assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo",
+            range = new { prefix = $"MAT{Guid.NewGuid():N}"[..12], start = "001", end = panels.ToString("000") },
         }));
         var reported = await DataOf(await technician.PostAsJsonAsync($"{route}/completion-report", new { completionReport = "Done." }));
         await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/materials", Material(reported.GetProperty("revision").GetInt32(), 1m)), HttpStatusCode.Conflict,

@@ -72,7 +72,7 @@ public sealed class PostgresTechnicianLedSalesMigrationTests
     [PostgresFact]
     public async Task MIGRATION_Down_and_Up_round_trip_without_new_flow_data()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>(

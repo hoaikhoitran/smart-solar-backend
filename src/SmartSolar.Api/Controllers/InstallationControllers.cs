@@ -243,6 +243,21 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
             : UnauthorizedFailure();
 
     /// <summary>
+    /// Bulk registration of serialised devices of one product (2026-12-08): an explicit list of serials or a continuous range (prefix + zero-padded
+    /// start/end + optional suffix), at most 500 serials per request. Each serial becomes its own asset; all or nothing; same Idempotency-Key semantics
+    /// as <c>POST assets</c>. Contracted PANEL / INVERTER units may not exceed the authorized quantity (409 INSTALLATION_ASSET_QUANTITY_EXCEEDED).
+    /// </summary>
+    [HttpPost("{projectId:guid}/assets/serial-batch")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> SerialBatch(Guid projectId, [FromBody] SerialBatchRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.RegisterSerialBatchAsync(user, projectId, new SerialBatchInput(request.AssetType ?? "", request.ProductId, request.Manufacturer ?? "",
+                request.Model ?? "", request.SerialNumbers, request.Range is { } r ? new SerialRangeInput(r.Prefix, r.Start, r.End, r.Suffix) : null, request.PositionCode),
+                cancellationToken, idempotencyKey))
+            : UnauthorizedFailure();
+
+    /// <summary>
     /// Records the actual consumption of one physical material (contracted or an additional catalog material). Decimal (≤ 3 decimals) and 0 allowed;
     /// fixed-price contract: no approval, charge or refund follows. Returns the contracted equipment and material view.
     /// </summary>

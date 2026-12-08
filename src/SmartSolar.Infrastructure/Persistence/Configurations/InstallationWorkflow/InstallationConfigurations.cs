@@ -75,7 +75,7 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ManagerUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<OperationalZone>().WithMany().HasForeignKey(x => x.OperationalZoneId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_project_operational_zone");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ResponsibleTechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.ResponsibleTechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_project_responsible_technician");
     }
 }
@@ -152,7 +152,7 @@ public sealed class InstallationEvidenceConfiguration : IEntityTypeConfiguration
             .HasConstraintName("fk_installation_evidence_project");
         builder.HasOne<StoredFile>().WithMany().HasForeignKey(x => x.FileId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_evidence_file_reference");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AddedByUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.AddedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_evidence_added_by");
     }
 }
@@ -183,7 +183,8 @@ public sealed class InstallationAcceptanceConfiguration : IEntityTypeConfigurati
         builder.HasIndex(x => new { x.ProjectId, x.Round }).IsUnique().HasDatabaseName("ux_installation_acceptance_project_round");
         builder.HasIndex(x => new { x.ProjectId, x.Decision }).IsUnique().HasFilter($"decision = '{AcceptanceDecisions.Pending}'").HasDatabaseName("ux_installation_acceptance_one_pending");
         builder.HasOne<InstallationProject>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_installation_acceptance_user_account_requested_by_user_id");   // technician actor: technician_profile(user_id), name kept
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.DecidedByUserId).OnDelete(DeleteBehavior.Restrict);
     }
 }
@@ -238,7 +239,8 @@ public sealed class InstalledAssetConfiguration : IEntityTypeConfiguration<Insta
         builder.HasIndex(x => x.ProjectId).HasDatabaseName("ix_installed_asset_project");
         builder.HasOne<InstallationProject>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.RegisteredByUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.RegisteredByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("FK_installed_asset_user_account_registered_by_user_id");   // technician actor: technician_profile(user_id), name kept
     }
 }
 
@@ -267,9 +269,9 @@ public sealed class InstallationMaterialUsageConfiguration : IEntityTypeConfigur
             .HasConstraintName("fk_installation_material_usage_project");
         builder.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_material_usage_product");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.RecordedByUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.RecordedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_material_usage_recorded_by");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.UpdatedByUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<SmartSolar.Modules.Scheduling.Entities.TechnicianProfile>().WithMany().HasForeignKey(x => x.UpdatedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_material_usage_updated_by");
     }
 }
@@ -394,7 +396,7 @@ public sealed class EquipmentSubstitutionConfiguration : IEntityTypeConfiguratio
             .HasConstraintName("fk_installation_equipment_substitution_quotation");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ManagerUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_equipment_substitution_manager");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_equipment_substitution_customer");
     }
 }
@@ -481,7 +483,7 @@ public sealed class InstallationScheduleProposalConfiguration : IEntityTypeConfi
             .HasConstraintName("fk_installation_schedule_proposal_property_site");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_schedule_proposal_customer");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_schedule_proposal_technician");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_schedule_proposal_created_by");
@@ -534,7 +536,7 @@ public sealed class InstallationSlotOfferConfiguration : IEntityTypeConfiguratio
             .HasFilter("selected_schedule_id IS NOT NULL");
         builder.HasOne<CustomerContract>().WithMany().HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_slot_offer_contract");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
+        builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_slot_offer_technician");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_slot_offer_created_by");

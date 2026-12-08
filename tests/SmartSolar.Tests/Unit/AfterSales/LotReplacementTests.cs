@@ -18,7 +18,7 @@ public sealed class LotReplacementTests
     private static readonly CancellationToken None = CancellationToken.None;
 
     /// <summary>Like <see cref="AfterSalesTestContext.HandOverAsync"/>, but the technician confirms the 12 panels as one lot and only the inverter by serial.</summary>
-    private static async Task<(HandedOver H, Guid LotId)> HandedOverWithLotAsync(AfterSalesTestContext ctx)
+    internal static async Task<(HandedOver H, Guid LotId)> HandedOverWithLotAsync(AfterSalesTestContext ctx)
     {
         var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
         Assert.True((await ctx.Packages().SaveWarrantyOptionAsync(admin.Id, WarrantyOptionKinds.Installation, InstallationWarrantyMonths, true, true, None)).Succeeded);
@@ -38,12 +38,26 @@ public sealed class LotReplacementTests
         catalogPanel.WarrantyMonth = 144;
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
+        // A HISTORICAL count-only installation (handed over before the 2026-12-08 serial rule): since a new installation can only be completed with
+        // serials, it is completed with them and its 12 panel rows are then stored as one lot of 12, the shape such installations have in the database.
         var registered = await installs.RegisterAssetsAsync(technician.Id, project.ProjectId,
-            [InstallationLotRegistrationTests.Lot(panel, "PANEL", 12), InstallationLotRegistrationTests.Serialised(inverter, "INVERTER", "HW-LOT-INV")], None);
+            [.. Enumerable.Range(1, 12).Select(i => InstallationLotRegistrationTests.Serialised(panel, "PANEL", $"HIST-{Guid.NewGuid():N}"[..16])),
+             InstallationLotRegistrationTests.Serialised(inverter, "INVERTER", "HW-LOT-INV")], None);
         Assert.True(registered.Succeeded, registered.Message);
         Assert.True((await installs.ReportCompletionAsync(technician.Id, project.ProjectId, "Done", null, None)).Succeeded);
         var accepted = await InternalAcceptance.AcceptAsync(ctx.Installation, project.ProjectId, paid.ManagerId);
         Assert.True(accepted.Succeeded, accepted.Message);
+        var panels = await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == project.ProjectId && a.AssetType == "PANEL").ToListAsync();
+        var first = panels[0];
+        ctx.Db.InstalledAssets.RemoveRange(panels.Select(p => new InstalledAsset { Id = p.Id }));
+        ctx.Db.InstalledAssets.Add(new InstalledAsset
+        {
+            Id = Guid.NewGuid(), ProjectId = project.ProjectId, AssetType = "PANEL", ProductId = first.ProductId, Manufacturer = first.Manufacturer, Model = first.Model,
+            SerialNumber = null, Quantity = 12, RegisteredByUserId = first.RegisteredByUserId, RegisteredAt = first.RegisteredAt, WarrantyMonths = first.WarrantyMonths,
+            WarrantySource = first.WarrantySource, WarrantyStartsAt = first.WarrantyStartsAt, WarrantyEndsAt = first.WarrantyEndsAt,
+        });
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
         var sales = await ctx.Installation.Scheduling.SeedSalesAsync("After-sales Sales");
         var assets = await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == project.ProjectId).ToListAsync();
         ctx.Db.ChangeTracker.Clear();
@@ -101,11 +115,12 @@ public sealed class LotReplacementTests
         Assert.True(moved.Succeeded, moved.Message);
         Assert.Equal((12, (string?)null, "Roof B"), (moved.Value!.Quantity, moved.Value.SerialNumber, moved.Value.PositionCode));
 
-        // One activation date covers the whole lot (the panels were installed together).
+        // One warranty start covers the whole lot (owner policy 2026-12-08: the customer's acceptance), so no separate activation date is recorded.
+        var lot = await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == lotId);
+        Assert.Equal((144, 12, (DateTimeOffset?)h.HandoverAt.ToUniversalTime()), (lot.WarrantyMonths!.Value, lot.Quantity, lot.WarrantyStartsAt));
+        Assert.Equal(AfterSalesRules.AddMonths(h.HandoverAt, 144, ctx.Installation.Scheduling.Calendar.TimeZone), lot.WarrantyEndsAt);
         var document = await ctx.Installation.VerifiedFileAsync(h.ManagerId, SmartSolar.Modules.Files.FilePurposes.ProjectDocument, "pdf");
-        var activated = await ctx.Manager().RecordWarrantyActivationAsync(h.ManagerId, lotId, h.HandoverAt, document, "Manufacturer confirmation", None);
-        Assert.True(activated.Succeeded, activated.Message);
-        Assert.Equal((144, 12), (activated.Value!.WarrantyMonths, activated.Value.Quantity));
-        Assert.NotNull(activated.Value.WarrantyEndsAt);
+        Assert.Equal(AfterSalesErrorCodes.WarrantyActivationRecorded,
+            (await ctx.Manager().RecordWarrantyActivationAsync(h.ManagerId, lotId, h.HandoverAt, document, "Manufacturer confirmation", None)).ErrorCode);
     }
 }

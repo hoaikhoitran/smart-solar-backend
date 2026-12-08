@@ -33,7 +33,8 @@ public sealed class ServiceCustomerHandlers(
         if (installation is null || installation.CustomerUserId != customerUserId)
             return OperationResult<WarrantyView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
         var endsAt = WarrantyEnd(installation);
-        var assets = (await data.ListAssetsAsync(projectId, false, cancellationToken)).Select(AfterSalesViews.Asset).ToList();
+        // Each device with its serial; a device away for off-site repair shows UNDER_REPAIR and its label (Đang bảo hành / Đang sửa chữa).
+        var assets = await views.AssetsWithOffSiteAsync(await data.ListAssetsAsync(projectId, false, cancellationToken), cancellationToken);
         var subscriptions = new List<SubscriptionView>();
         foreach (var s in await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
             subscriptions.Add(await views.SubscriptionAsync(s, cancellationToken));
@@ -194,6 +195,8 @@ public sealed class ServiceCustomerHandlers(
                 var now = time.GetUtcNow();
                 if (ServiceRequestStatuses.IsFinal(request.Status)) return (Bad("The request is already closed."), false);
                 if (request.CancellationRequestedAt is not null) return (Bad("A cancellation request is already waiting for a Manager."), false);
+                if (await data.HasEquipmentOffSiteAsync(requestId, token))
+                    return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "Your devices are with us for repair; please contact us to cancel."), false);
                 if (await data.HasCashReceiptUnderReviewAsync(requestId, token))
                     return (OperationResult<bool>.Fail(Payments.CashReceiptErrorCodes.UnderReview,
                         "The technician sent the receipt of the cash you paid; it is being checked. Please contact us to cancel."), false);
@@ -261,6 +264,8 @@ public sealed class ServiceCustomerHandlers(
             {
                 var request = (await data.FindRequestAsync(requestId, true, token))!;
                 if (request.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("Nothing is waiting for your acceptance."), false);
+                if (accept && await data.HasEquipmentOffSiteAsync(requestId, token))
+                    return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
                 var now = time.GetUtcNow();
                 request.CustomerDecisionReason = why;
                 foreach (var fileId in evidence.Value!)
@@ -312,6 +317,8 @@ public sealed class ServiceCustomerHandlers(
             {
                 var tracked = (await data.FindRequestAsync(requestId, true, token))!;
                 if (tracked.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("The work is not waiting for the customer's confirmation."), false);
+                if (await data.HasEquipmentOffSiteAsync(requestId, token))
+                    return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
                 var now = time.GetUtcNow();
                 foreach (var fileId in evidence.Value!)
                     data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = requestId, FileId = fileId, Caption = "on-site confirmation", AddedByUserId = technicianUserId, AddedAt = now });

@@ -39,7 +39,7 @@ public sealed class PostgresAfterSalesMigrationTests
     {
         // Arrange: one database that never had the migration, one with every migration.
         await using var before = await PostgresTestDatabase.CreateAsync(upToMigration: Previous);
-        await using var full = await PostgresTestDatabase.CreateAsync();
+        await using var full = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var expectedDb = before.NewContext();
         var expected = await SchemaAsync(expectedDb);
         await using var db = full.NewContext();
@@ -60,7 +60,7 @@ public sealed class PostgresAfterSalesMigrationTests
     public async Task Down_refuses_while_service_only_payments_exist_and_changes_nothing()
     {
         // Arrange: a package paid in a service-only checkout (payment_attempt.contract_id is NULL).
-        await using var database = await PostgresTestDatabase.CreateAsync();
+        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
         await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var h = await ctx.HandedOverAsync();
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));

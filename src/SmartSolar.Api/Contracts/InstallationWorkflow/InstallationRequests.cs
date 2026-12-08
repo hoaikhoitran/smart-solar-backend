@@ -35,6 +35,13 @@ public sealed record AssetRequest(string? AssetType, Guid? ProductId, string? Ma
 
 public sealed record AssetsRequest(IReadOnlyList<AssetRequest>? Assets);
 
+/// <summary>A continuous serial range: prefix + zero-padded numbers from start to end (same number of digits) + optional suffix.</summary>
+public sealed record SerialRangeRequest(string? Prefix, string? Start, string? End, string? Suffix);
+
+/// <summary>Bulk registration of serialised devices of one product: <c>serialNumbers</c> (explicit list) or <c>range</c>, not both.</summary>
+public sealed record SerialBatchRequest(string? AssetType, Guid? ProductId, string? Manufacturer, string? Model, IReadOnlyList<string>? SerialNumbers,
+    SerialRangeRequest? Range, string? PositionCode);
+
 /// <summary>
 /// Correction of one registered installation asset: the asset's full new values with the same rules as one registration entry, the project
 /// <c>revision</c> the client read (required; 409 INSTALLATION_STALE_REVISION when it changed) and the <c>reason</c> (required, ≤ 300).

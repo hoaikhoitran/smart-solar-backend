@@ -115,7 +115,8 @@ public static partial class FilePolicies
     {
         [FilePurposes.OnSiteSurveyEvidence] = [RoleCodes.Technician],
         [FilePurposes.InstallationEvidence] = [RoleCodes.Technician],
-        [FilePurposes.ServiceEvidence] = [RoleCodes.Technician, RoleCodes.Customer],
+        // Manager/Admin (2026-12-08): the manufacturer's evidence of an approved off-site replacement (attaching checks the off-site device and the approver).
+        [FilePurposes.ServiceEvidence] = [RoleCodes.Technician, RoleCodes.Customer, RoleCodes.Manager, RoleCodes.Admin],
         [FilePurposes.QuotationDocument] = [RoleCodes.Sales],
         // Manager/Admin prepare and publish contracts since 2026-11-17 (Sales is consult-only).
         [FilePurposes.ContractDocument] = [RoleCodes.Manager, RoleCodes.Admin],

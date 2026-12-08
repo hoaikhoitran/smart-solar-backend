@@ -21,8 +21,10 @@ public sealed class CustomerConfiguration
             .IsRequired();
 
 
-        builder.HasIndex(x => x.UserId)
-            .IsUnique();
+        // The principal key of the customer FKs (CustomerDomainForeignKeyNormalization): the former unique index IX_customer_user_id, now a unique
+        // constraint of the same name backed by the same index (one customer row per user, as before).
+        builder.HasAlternateKey(x => x.UserId)
+            .HasName(SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.CustomerUserKey);
 
         builder.Property(x => x.CustomerType)
             .HasColumnName("customer_type")

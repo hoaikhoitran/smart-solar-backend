@@ -17,8 +17,17 @@ namespace SmartSolar.Modules.AfterSales;
 public sealed record UnappliedMoneyView(Guid RecordId, string Status, decimal Amount, string Reason, Guid CustomerUserId, Guid? PaymentAttemptId, Guid? SubscriptionId,
     Guid? QuotationId, Guid? RequestId, DateTimeOffset CreatedAt, decimal? ApprovedAmount, DateTimeOffset? RefundedAt);
 
+/// <param name="AfterHoursAuthorized">Manager exception (2026-12-08): the visit may lie outside the technician's configured working hours (night, weekend,
+/// across midnight). A reason is required; every other rule (account, scheduling flag, zone, leave, other commitments and buffer) and the existing interval rule
+/// (installation.maxAssignmentDays, planning horizon) still apply, the technician still accepts or declines, and nothing is priced differently.</param>
 public sealed record ScheduleVisitInput(Guid TechnicianUserId, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string? Reason, int ExpectedRevision,
-    bool CrossZoneAuthorized = false, bool CompanyCaused = false);
+    bool CrossZoneAuthorized = false, bool CompanyCaused = false, bool AfterHoursAuthorized = false);
+
+public static class AfterHoursRules
+{
+    /// <summary>Request history event of a Manager-authorized after-hours visit; detail "{visitId} {reason}".</summary>
+    public const string EventType = "VISIT_AFTER_HOURS_AUTHORIZED";
+}
 
 public sealed record CoverageDecision(Guid ItemId, string Coverage, string? Reason);
 
@@ -91,6 +100,8 @@ public sealed class ServiceManagerHandlers(
         var reason = Text.Trim(input.Reason, 500);
         if (openVisit is not null && reason is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A reason is required to move a scheduled visit.");
         if (input.CompanyCaused && reason is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "Record why SmartSolar has to reschedule.");
+        if (input.AfterHoursAuthorized && reason is null)
+            return Fail(AfterSalesErrorCodes.ReasonRequired, "Record why this visit is authorized outside working hours.");
 
         var now = time.GetUtcNow();
         var policy = await policies.GetAsync(cancellationToken);
@@ -98,6 +109,10 @@ public sealed class ServiceManagerHandlers(
         var defaultMinutes = purpose == VisitPurposes.Inspection ? policy.Get(AfterSalesSettingKeys.InspectionDurationMinutes) : 120;
         var endsAt = input.EndsAt?.ToUniversalTime() ?? startsAt.AddMinutes(defaultMinutes);
         if (startsAt <= now || endsAt <= startsAt) return Fail(AfterSalesErrorCodes.ValidationFailed, "The visit must start in the future and end after it starts.");
+        // Without working hours to bound it, an after-hours visit follows the existing scheduling interval rule (local days spanned ≤ installation.maxAssignmentDays,
+        // planning horizon): no separate night-time duration policy.
+        if (input.AfterHoursAuthorized && await planner.ValidateIntervalAsync(startsAt, endsAt, now, cancellationToken) is { } invalidInterval)
+            return Fail(AfterSalesErrorCodes.ValidationFailed, invalidInterval);
 
         // A maintenance visit stays inside its term (or the extension window when SmartSolar moved a valid booking).
         DateTimeOffset? extendedUntil = null;
@@ -120,8 +135,11 @@ public sealed class ServiceManagerHandlers(
                 "The technician is not a member of the site's operational zone: set crossZoneAuthorized = true and give a reason.");
         var current = openVisit is null ? null : await data.FindCurrentAssignmentAsync(openVisit.Id, false, cancellationToken);
         var ignore = current is null ? null : new HashSet<Guid> { current.Id };
-        if (await TechnicianProblemAsync(input.TechnicianUserId, startsAt, endsAt, member ? site.ZoneIds : null, ignore, cancellationToken) is { } problem)
-            return Fail(AfterSalesErrorCodes.TechnicianConflict, problem.Message, new { reason = problem.Code });
+        // Inside working hours the normal rules decide; the after-hours authorization only replaces the working-hours rule when the interval needs it.
+        var problem = await TechnicianProblemAsync(input.TechnicianUserId, startsAt, endsAt, member ? site.ZoneIds : null, ignore, cancellationToken);
+        var afterHours = input.AfterHoursAuthorized && problem?.Code == EligibilityReasons.OutsideWorkingHours;
+        if (afterHours) problem = await TechnicianProblemAsync(input.TechnicianUserId, startsAt, endsAt, member ? site.ZoneIds : null, ignore, cancellationToken, afterHours: true);
+        if (problem is not null) return Fail(AfterSalesErrorCodes.TechnicianConflict, problem.Message, new { reason = problem.Code });
 
         try
         {
@@ -131,7 +149,7 @@ public sealed class ServiceManagerHandlers(
                 if (current is not null) locks.Add(current.TechnicianUserId);
                 await data.LockTechniciansAsync(locks, token);
                 // Re-check under the technician lock (survey bookings and installation assignments take the same lock).
-                if (await TechnicianProblemAsync(input.TechnicianUserId, startsAt, endsAt, member ? site.ZoneIds : null, ignore, token) is { } again)
+                if (await TechnicianProblemAsync(input.TechnicianUserId, startsAt, endsAt, member ? site.ZoneIds : null, ignore, token, afterHours) is { } again)
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.TechnicianConflict, again.Message, new { reason = again.Code }), false);
                 var tracked = (await data.FindRequestAsync(requestId, true, token))!;
                 if (tracked.Revision != input.ExpectedRevision) return (Stale<bool>(tracked.Revision), false);
@@ -173,6 +191,12 @@ public sealed class ServiceManagerHandlers(
                 }
                 var detail = $"{purpose} visit, technician {input.TechnicianUserId}, {startsAt:O} – {endsAt:O}";
                 if (!member) detail += $"; cross-zone: {reason}";
+                if (afterHours)
+                {
+                    detail += $"; after-hours authorized: {reason}";
+                    // The exception is kept in the request history (no column on service_visit): "{visitId} {reason}".
+                    AfterSalesHistory.Record(data, EventSubjects.Request, requestId, AfterHoursRules.EventType, managerUserId, $"{visit.Id:D} {reason}", now);
+                }
                 if (input.CompanyCaused) detail += $"; rescheduled by SmartSolar: {reason}";
                 else if (openVisit is not null) detail += $"; moved: {reason}";
                 AfterSalesHistory.Record(data, EventSubjects.Request, requestId, openVisit is null ? "VISIT_SCHEDULED" : "VISIT_RESCHEDULED", managerUserId, detail, now);
@@ -213,14 +237,36 @@ public sealed class ServiceManagerHandlers(
     private sealed record TechnicianProblem(string Code, string Message);
 
     private async Task<TechnicianProblem?> TechnicianProblemAsync(Guid technicianUserId, DateTimeOffset startsAt, DateTimeOffset endsAt,
-        IReadOnlyCollection<Guid>? zoneIds, IReadOnlySet<Guid>? ignore, CancellationToken token)
+        IReadOnlyCollection<Guid>? zoneIds, IReadOnlySet<Guid>? ignore, CancellationToken token, bool afterHours = false)
     {
+        if (afterHours) return await AfterHoursProblemAsync(technicianUserId, startsAt, endsAt, zoneIds, ignore, token);
         var (_, reason, plan) = await planner.CheckAsync(technicianUserId, startsAt, endsAt, zoneIds, ignore, token);
         if (reason is not null) return new TechnicianProblem(reason, $"The technician cannot take this interval ({reason}).");
         // Survey capacity holds are not moved automatically for after-sales visits: pick another time or technician.
         if (plan is { } p && p.HoldIds.Count > 0)
             return new TechnicianProblem("SURVEY_HOLD_CONFLICT", "The technician has a pending survey appointment in this interval.");
         return null;
+    }
+
+    /// <summary>
+    /// The shared rules without the working-hours rule (Manager-authorized after-hours visit): active TECHNICIAN account, scheduling enabled, zone
+    /// membership, no leave overlapping the interval, and every other commitment — survey holds included — kept at the configured buffer. Each local
+    /// date the interval touches is loaded, so an interval across midnight is checked on both days.
+    /// </summary>
+    private async Task<TechnicianProblem?> AfterHoursProblemAsync(Guid technicianUserId, DateTimeOffset startsAt, DateTimeOffset endsAt,
+        IReadOnlyCollection<Guid>? zoneIds, IReadOnlySet<Guid>? ignore, CancellationToken token)
+    {
+        var eligibility = planner.Eligibility;
+        var days = new List<TechnicianDayState>();
+        var last = calendar.LocalDateOf(endsAt.AddTicks(-1));
+        for (var date = calendar.LocalDateOf(startsAt); date <= last; date = date.AddDays(1))
+            days.AddRange(await eligibility.LoadDaysAsync(date, new TechnicianScope([technicianUserId], SchedulableOnly: false), token));
+        if (days.Count == 0) return new TechnicianProblem(EligibilityReasons.TechnicianInactive, $"The technician cannot take this interval ({EligibilityReasons.TechnicianInactive}).");
+        if (days.Any(d => d.Blocked.Any(b => b.StartsAtUtc < endsAt && startsAt < b.EndsAtUtc)))
+            return new TechnicianProblem(EligibilityReasons.OnLeave, $"The technician cannot take this interval ({EligibilityReasons.OnLeave}).");
+        var unrestricted = days.Select(d => d with { WorkingIntervals = null }).ToList();
+        var reason = EligibilityRules.CheckSpan(unrestricted, new EligibilityRequest(startsAt, endsAt, zoneIds, ignore, CountsTowardDailyLimit: false), eligibility.Buffer);
+        return reason is null ? null : new TechnicianProblem(reason, $"The technician cannot take this interval ({reason}).");
     }
 
     // ================================================================== coverage and claims
@@ -256,11 +302,16 @@ public sealed class ServiceManagerHandlers(
                     _ => "Unknown coverage.",
                 };
                 if (problem is not null) return Bad(problem);
-                // Manufacturer warranty is its own category, but not decidable yet: when it starts and who handles / pays the claim are undecided.
-                if (decision.Coverage == ItemCoverages.ManufacturerWarranty)
-                    return OperationResult<bool>.Fail(AfterSalesErrorCodes.ManufacturerWarrantyPolicyPending,
-                        "Manufacturer-warranty coverage cannot be decided yet: its start rule and claim handling are not approved. Record the facts and decide another category or wait.");
                 var asset = item.AssetId is { } linked ? await data.FindAssetAsync(linked, false, token) : null;
+                // Manufacturer warranty (owner policy 2026-12-08): free for the customer when the item's device has a dated catalog warranty (it starts at the
+                // customer's acceptance of the installation) that covered the fault's report time. Unknown or unverified warranties are never assumed.
+                if (decision.Coverage == ItemCoverages.ManufacturerWarranty)
+                {
+                    if (asset is not { WarrantySource: EquipmentWarrantySources.CatalogProduct, WarrantyEndsAt: { } warrantyEnd })
+                        return OperationResult<bool>.Fail(AfterSalesErrorCodes.WarrantySourceUnverified,
+                            "The item's device has no dated, verified manufacturer warranty (it starts at the customer's acceptance of the installation, for the catalog duration).");
+                    if (request.CreatedAt >= warrantyEnd) return Bad("The manufacturer warranty had ended when the fault was reported.");
+                }
                 // Snapshot of the equipment-warranty facts the decision was made with (later catalog or asset changes do not rewrite it).
                 item.EquipmentWarrantyMonths = asset?.WarrantyMonths;
                 item.EquipmentWarrantySource = asset?.WarrantySource;
@@ -273,7 +324,9 @@ public sealed class ServiceManagerHandlers(
                 // ended installation warranty is never mistaken for an ended equipment warranty. Who handles a manufacturer claim is not defined yet.
                 var equipment = asset is null ? "no installed asset linked"
                     : asset.WarrantyMonths is { } months
-                        ? $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), start not determined, asset registered {asset.RegisteredAt:yyyy-MM-dd} UTC"
+                        ? asset.WarrantyEndsAt is { } ends
+                            ? $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), {asset.WarrantyStartsAt:yyyy-MM-dd} → {ends:yyyy-MM-dd} UTC"
+                            : $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), start not determined, asset registered {asset.RegisteredAt:yyyy-MM-dd} UTC"
                         : "equipment warranty unknown (no catalog warranty)";
                 AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "COVERAGE_DECIDED", managerUserId,
                     $"item {item.Id}: {item.Coverage}; {item.CoverageReason}; considered: {equipment}", now);
@@ -330,6 +383,7 @@ public sealed class ServiceManagerHandlers(
         {
             if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is already closed.");
             if (request.ProjectId != original.ProjectId) return Bad("A duplicate must belong to the same installation.");
+            if (await data.HasEquipmentOffSiteAsync(request.Id, token)) return EquipmentOffSite();
             if ((await data.ListQuotationsAsync(requestId, false, token)).Any(q => q.Status == QuotationStatuses.Paid))
                 return Bad("A request with a paid quotation cannot be closed as a duplicate.");
             if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
@@ -383,6 +437,7 @@ public sealed class ServiceManagerHandlers(
             }
             if ((await data.ListVisitsAsync(requestId, false, token)).Any(v => v.Status is VisitStatuses.InProgress))
                 return Bad("Work has started: use the exceptional stop instead.");
+            if (await data.HasEquipmentOffSiteAsync(request.Id, token)) return EquipmentOffSite();
             var paid = await PaidAmountAsync(requestId, token);
             if (paid > 0)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
@@ -407,6 +462,7 @@ public sealed class ServiceManagerHandlers(
         {
             if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is already closed.");
             if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
+            if (await data.HasEquipmentOffSiteAsync(request.Id, token)) return EquipmentOffSite();
             await CloseEverythingAsync(request, managerUserId, "work stopped", now, token);
             request.CancelledAt = now;
             request.CancellationReason ??= why;
@@ -458,6 +514,9 @@ public sealed class ServiceManagerHandlers(
         if (reason is null) return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.ReasonRequired, "A reason for the correction is required.");
         var asset = await data.FindAssetAsync(assetId, false, cancellationToken);
         if (asset is null) return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.AssetNotFound, "Asset was not found.");
+        // A device away for off-site repair keeps the identity it was picked up with: its return is verified against that serial (2026-12-08).
+        if ((await data.ListActivePickupItemsForAssetsAsync([assetId], cancellationToken)).Count > 0)
+            return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "The device is in an off-site repair; its data cannot be corrected until it is returned.");
         var manufacturer = Text.Trim(input.Manufacturer, 100) ?? asset.Manufacturer;
         var serial = Text.Trim(input.SerialNumber, 100) ?? asset.SerialNumber;
         // A lot confirmed by count has no single serial number: devices of a lot are identified when they are replaced, never retyped here.
@@ -591,6 +650,10 @@ public sealed class ServiceManagerHandlers(
 
     private static OperationResult<bool> Bad(string message) => OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, message);
     /// <summary>A technician cash receipt of this request waits for review (2026-11-27): review it first, the collected cash must not be lost.</summary>
+    private static OperationResult<bool> EquipmentOffSite()
+        => OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite,
+            "Devices of this request are off site (or their pickup is waiting for the customer's acknowledgment): return and reinstall them first.");
+
     private static OperationResult<bool> CashUnderReview() => OperationResult<bool>.Fail(Payments.CashReceiptErrorCodes.UnderReview,
         "A technician cash receipt of this request waits for review: accept or reject it in the cash receipt queue first.");
     private static OperationResult<T> Stale<T>(int revision)

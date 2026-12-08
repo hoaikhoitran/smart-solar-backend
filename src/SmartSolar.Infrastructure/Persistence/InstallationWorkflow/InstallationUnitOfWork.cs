@@ -175,6 +175,10 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
     public async Task<IReadOnlyList<InstalledAsset>> GetAssetsAsync(Guid projectId, CancellationToken cancellationToken)
         => await Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId).OrderBy(a => a.AssetType).ThenBy(a => a.SerialNumber).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<InstalledAsset>> ListAssetsWithoutWarrantyStartAsync(Guid projectId, CancellationToken cancellationToken)
+        => await Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.ServiceRequestId == null && a.WarrantyStartsAt == null && a.WarrantyMonths > 0
+                                               && a.WarrantySource == EquipmentWarrantySources.CatalogProduct).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<InstallationChecklistItem>> GetChecklistAsync(Guid projectId, bool track, CancellationToken cancellationToken)
         => await (track ? Db.InstallationChecklistItems : Db.InstallationChecklistItems.AsNoTracking()).Where(i => i.ProjectId == projectId).OrderBy(i => i.Code).ToListAsync(cancellationToken);
 
@@ -186,6 +190,20 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
 
     public Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken)
         => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber, cancellationToken);
+
+    public async Task<IReadOnlySet<(string Manufacturer, string SerialNumber)>> FindRegisteredSerialsAsync(
+        IReadOnlyCollection<(string Manufacturer, string SerialNumber)> keys, CancellationToken cancellationToken)
+    {
+        var found = new HashSet<(string, string)>();
+        foreach (var group in keys.GroupBy(k => k.Manufacturer, StringComparer.Ordinal))
+        {
+            var serials = group.Select(k => k.SerialNumber).Distinct(StringComparer.Ordinal).ToList();
+            foreach (var serial in await Db.InstalledAssets.AsNoTracking().Where(a => a.Manufacturer == group.Key && serials.Contains(a.SerialNumber!))
+                         .Select(a => a.SerialNumber!).ToListAsync(cancellationToken))
+                found.Add((group.Key, serial));
+        }
+        return found;
+    }
 
     public Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, Guid exceptAssetId, CancellationToken cancellationToken)
         => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber && a.Id != exceptAssetId, cancellationToken);
