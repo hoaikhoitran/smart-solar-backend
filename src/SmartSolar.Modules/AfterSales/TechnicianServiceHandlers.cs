@@ -258,6 +258,16 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
         {
             if (visit.Purpose == VisitPurposes.Inspection || visit.Status != VisitStatuses.InProgress) return Bad("Start the work first.");
             if (!await HasEvidenceAsync(request.Id, visit.Id, token)) return OperationResult<bool>.Fail(AfterSalesErrorCodes.EvidenceRequired, "Add at least one photo.");
+            // Off-site repair (2026-12-08): a pickup of this visit must be acknowledged (or withdrawn) first, and an item whose device is still off site
+            // is not done: it is reported once the device is returned and reinstalled.
+            var receipts = await data.ListPickupReceiptsAsync(request.Id, false, token);
+            if (receipts.Any(r => r.VisitId == visit.Id && r.Status == PickupReceiptStatuses.PendingAcknowledgement))
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.PickupAcknowledgementRequired,
+                    "The customer has not acknowledged the pickup receipt of this visit yet: ask them to acknowledge it, or withdraw it.");
+            var offSiteItems = (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token))
+                .Where(i => i.Status == PickupItemStatuses.UnderRepair).Select(i => i.ServiceItemId).ToHashSet();
+            if (results.FirstOrDefault(r => offSiteItems.Contains(r.ItemId)) is { } offSite)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, $"Item {offSite.ItemId}: its device is off site; report it once the device is returned and reinstalled.");
             var items = await data.ListItemsAsync(request.Id, true, token);
             var repairedPaidWork = false;
             foreach (var result in results)
@@ -357,6 +367,9 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             var old = await data.FindAssetAsync(input.ReplacedAssetId, false, token);
             if (old is null || old.ProjectId != request.ProjectId || old.Status != InstalledAssetStatuses.Active)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.AssetNotFound, "The replaced asset is not an active asset of this installation.");
+            // A device that is off site is replaced only through its verified return (Manager-approved manufacturer replacement), never here.
+            if ((await data.ListActivePickupItemsForAssetsAsync([old.Id], token)).Count > 0)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "This device is in an off-site repair: its replacement is verified when it is returned.");
             var manufacturer = Text.Trim(input.Manufacturer, 100);
             var model = Text.Trim(input.Model, 100);
             var serial = Text.Trim(input.SerialNumber, 100);
@@ -371,6 +384,8 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                 SerialNumber = serial, PositionCode = old.PositionCode, Status = InstalledAssetStatuses.PendingAcceptance, ReplacesAssetId = old.Id,
                 // The replacement is registered by the technician who installed it, not by the original installer.
                 ServiceRequestId = request.Id, Specifications = specifications, RegisteredByUserId = technicianUserId, RegisteredAt = now,
+                // Owner rule 2026-12-08: a replacement continues the original's remaining warranty (same end); unknown stays unknown.
+                WarrantyMonths = old.WarrantyMonths, WarrantySource = old.WarrantySource, WarrantyStartsAt = old.WarrantyStartsAt, WarrantyEndsAt = old.WarrantyEndsAt,
             });
             AfterSalesHistory.Record(data, EventSubjects.Asset, old.Id, "ASSET_REPLACEMENT_RECORDED", technicianUserId,
                 $"{old.SerialNumber ?? $"one of {old.Quantity} {old.AssetType} units without serial"} → {serial} ({request.RequestNumber})", now);

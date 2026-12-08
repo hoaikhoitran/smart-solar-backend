@@ -42,7 +42,10 @@ public sealed class InstallationMaterialConsumptionTests
         var (panel, inverter) = await ContractedAsync(ctx, project.ContractId);
         var w = await WithMaterialLinesAsync(ctx, paid, project.ProjectId, project.ContractId, tech, other, panel, inverter);
         if (registerEquipment)
-            Assert.True((await ctx.Installations().RegisterAssetsAsync(tech, project.ProjectId, [Lot(panel, "PANEL", 12), Serialised(inverter, "INVERTER", $"MAT-INV-{Guid.NewGuid():N}"[..20])], None)).Succeeded);
+            // Owner rule 2026-12-08: the installed panels are registered with their serials (a count-only lot cannot be completed); one range of 12.
+            Assert.True((await ctx.Installations().RegisterSerialBatchAsync(tech, project.ProjectId, new SerialBatchInput("PANEL", panel.Id, panel.Brand, panel.Model ?? "Model",
+                null, new SerialRangeInput($"MAT{Guid.NewGuid():N}"[..12], "01", "12")), None)).Succeeded
+                && (await ctx.Installations().RegisterAssetsAsync(tech, project.ProjectId, [Serialised(inverter, "INVERTER", $"MAT-INV-{Guid.NewGuid():N}"[..20])], None)).Succeeded);
         return w;
     }
 
@@ -340,24 +343,27 @@ public sealed class InstallationMaterialConsumptionTests
         Assert.Equal(409, OperationResultControllerBase.StatusFor(different.ErrorCode!));
         Assert.Equal(2, await m.Ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == m.ProjectId));
 
-        // A replay still answers after the report froze the assets (the original registration did succeed).
+        // A replay still answers after the report froze the assets (the original registration did succeed). Owner serial rule 2026-12-08: the lot is
+        // replaced by the 12 panels' serials before the report (12 serialised panels + the inverter).
+        await SerialiseLotsAsync(m.Ctx, m.ProjectId, m.Tech);
         Assert.True((await m.Installs.ReportCompletionAsync(m.Tech, m.ProjectId, "Done", null, None)).Succeeded);
         var late = await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, entries, None, key);
         Assert.True(late.Succeeded, late.Message);
         Assert.Equal(InstallationStatuses.PendingCustomerAcceptance, late.Value!.Status);
-        Assert.Equal(2, await m.Ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == m.ProjectId));
+        Assert.Equal(13, await m.Ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == m.ProjectId));
     }
 
     [Fact]
     public async Task Different_keys_and_requests_without_a_key_keep_registering_legitimate_identical_lots()
     {
         await using var m = await StartedAsync(registerEquipment: false);
-        Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 6)], None, "key-roof-a-0001")).Succeeded);
-        Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 6)], None, "key-roof-b-0002")).Succeeded);
+        // 5 + 5 + 1 + 1 = the 12 contracted panels (the authorized quantity, owner rule 2026-12-08), in identical legitimate lots.
+        Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 5)], None, "key-roof-a-0001")).Succeeded);
+        Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 5)], None, "key-roof-b-0002")).Succeeded);
         Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Serialised(m.Inverter, "INVERTER", "NOKEY-INV")], None)).Succeeded);
         Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 1)], None)).Succeeded);
         Assert.True((await m.Installs.RegisterAssetsAsync(m.Tech, m.ProjectId, [Lot(m.Panel, "PANEL", 1)], None)).Succeeded);   // no key: unchanged behaviour
-        Assert.Equal(14, await m.Ctx.Db.InstalledAssets.Where(a => a.ProjectId == m.ProjectId && a.AssetType == "PANEL").SumAsync(a => a.Quantity));
+        Assert.Equal(12, await m.Ctx.Db.InstalledAssets.Where(a => a.ProjectId == m.ProjectId && a.AssetType == "PANEL").SumAsync(a => a.Quantity));
         Assert.Equal(2, await m.Ctx.Db.InstallationRequestKeys.CountAsync());
     }
 
@@ -447,7 +453,7 @@ public sealed class InstallationMaterialConsumptionTests
         Assert.Equal(((decimal?)actual, (decimal?)difference), (Item(recorded.Value!, cable).ActualQuantity, Item(recorded.Value!, cable).QuantityDifference));
         Assert.Equal(EquipmentComparisonStatuses.Matches, recorded.Value!.Comparison.Status);
 
-        Assert.True((await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "Installed.", null, None)).Succeeded);
+        await CompleteWithSerialsAsync(ctx, projectId, flow.TechnicianId, flow.Manager.Id, "Installed.");   // owner serial rule 2026-12-08
         await PaymentPlanFlow.AcceptAsync(ctx, flow, projectId);
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 2);
         ctx.Db.ChangeTracker.Clear();

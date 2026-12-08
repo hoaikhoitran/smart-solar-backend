@@ -41,7 +41,15 @@ public sealed class PostgresInstallationAssetCorrectionTests
         var (panel, inverter) = await ContractedAsync(ctx, project.ContractId);
         var world = new World(database, ctx, paid, project.ProjectId, tech, panel, inverter);
         if (assets.Length > 0)
-            Assert.True((await ctx.Installations().RegisterAssetsAsync(tech, project.ProjectId, assets.Select(a => a(world)).ToList(), None)).Succeeded);
+        {
+            var entries = assets.Select(a => a(world)).ToArray();
+            var registered = await ctx.Installations().RegisterAssetsAsync(tech, project.ProjectId, entries, None);
+            // Over-counts (15 or 12 + 3 panels) can no longer be registered (owner rule 2026-12-08): they are seeded as legacy rows, which is what
+            // the corrections tested here exist for (the helper asserts the API refusal first).
+            if (registered.ErrorCode == InstallationErrorCodes.AssetQuantityExceeded)
+                await SmartSolar.Tests.Unit.InstallationWorkflow.InstallationAssetCorrectionTests.LegacyOverRegisteredAsync(ctx, project.ProjectId, tech, entries);
+            else Assert.True(registered.Succeeded, registered.Message);
+        }
         return world;
     }
 
@@ -101,14 +109,23 @@ public sealed class PostgresInstallationAssetCorrectionTests
     [PostgresFact]
     public async Task A_removal_racing_the_completion_report_never_changes_equipment_under_a_submitted_report()
     {
-        await using var w = await StartedAsync(x => Lot(x.Panel, "PANEL", 12), x => Lot(x.Panel, "PANEL", 3), x => Serialised(x.Inverter, "INVERTER", "PGC-INV-3"));
-        Assert.True((await w.Ctx.Installations().ApproveSubstitutionAsync(w.Paid.ManagerId, w.ProjectId, await w.RevisionAsync(), "Customer wanted 3 more", None)).Succeeded);
-        var extra = await LotAsync(w, 3);
+        // Owner rule 2026-12-08: an approved substitution replaces contracted units within the authorized total (9 contracted + 3 of another product),
+        // it no longer adds panels. Final serial rule (2026-12-09): every panel is registered with its serial (a count-only lot would refuse the completion
+        // for a reason unrelated to the race), and the raced removal targets one serialised Trina panel.
+        await using var w = await StartedAsync();
+        var other = await SmartSolar.Tests.Unit.InstallationWorkflow.InstallationAssetCorrectionTests.ProductAsync(w.Ctx, "SOLAR_PANEL", "Trina", warranty: 120);
+        Assert.True((await w.Ctx.Installations().RegisterAssetsAsync(w.Tech, w.ProjectId,
+            [.. Enumerable.Range(1, 9).Select(i => Serialised(w.Panel, "PANEL", $"PGC-JK-{i:00}")), .. Enumerable.Range(1, 3).Select(i => Serialised(other, "PANEL", $"PGC-TR-{i:00}")),
+             Serialised(w.Inverter, "INVERTER", "PGC-INV-3")], None)).Succeeded);
+        Assert.True((await w.Ctx.Installations().ApproveSubstitutionAsync(w.Paid.ManagerId, w.ProjectId, await w.RevisionAsync(), "Three Trina panels replace three Jinko", None)).Succeeded);
+        Guid extra;
+        await using (var lookup = w.Database.NewContext())
+            extra = await lookup.InstalledAssets.Where(a => a.ProjectId == w.ProjectId && a.SerialNumber == "PGC-TR-01").Select(a => a.Id).SingleAsync();
         var revision = await w.RevisionAsync();
 
         var results = await PostgresRace.RaceAsync(w.Database, 2, (db, i) => i == 0
             ? w.Ctx.Installations(db).RemoveAssetAsync(w.Tech, w.ProjectId, extra, revision, "not installed after all", None)
-            : w.Ctx.Installations(db).ReportCompletionAsync(w.Tech, w.ProjectId, "15 panels installed", revision, None));
+            : w.Ctx.Installations(db).ReportCompletionAsync(w.Tech, w.ProjectId, "12 panels installed", revision, None));
 
         Assert.Single(results, r => r.Succeeded);
         Assert.Equal(InstallationErrorCodes.StaleRevision, Assert.Single(results, r => !r.Succeeded).ErrorCode);
@@ -163,17 +180,15 @@ public sealed class PostgresInstallationAssetCorrectionTests
         await using (var db = w.Database.NewContext())
             Assert.Equal(1, await db.InstalledAssets.CountAsync(a => a.ProjectId == w.ProjectId && a.SerialNumber == "PGC-RETRY-INV"));
 
-        // A lot has no natural key and POST /assets has no idempotency key (unchanged contract): a retried lot is a second lot. The comparison shows
-        // the excess and the removal endpoint corrects it.
+        // A lot has no natural key and POST /assets has no idempotency key (unchanged contract). Since the owner's quantity rule (2026-12-08) a retried
+        // 12-panel lot can no longer become a second lot: exactly one is stored, the retry is refused (quantity) or loses the race (stale revision).
         var lotRace = await PostgresRace.RaceAsync(w.Database, 2, (db, _) =>
             w.Ctx.Installations(db).RegisterAssetsAsync(w.Tech, w.ProjectId, [Lot(w.Panel, "PANEL", 12)], None));
-        Assert.All(lotRace, r => Assert.True(r.Succeeded, r.Message));
+        Assert.Single(lotRace, r => r.Succeeded);
+        Assert.Contains(Assert.Single(lotRace, r => !r.Succeeded).ErrorCode, new[] { InstallationErrorCodes.AssetQuantityExceeded, InstallationErrorCodes.StaleRevision });
         var view = (await w.Ctx.Installations(w.Database.NewContext()).GetForTechnicianAsync(w.Tech, w.ProjectId, None)).Value!;
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, view.Equipment!.Status);
-        var duplicate = view.Assets.Where(a => a.AssetType == "PANEL").OrderBy(a => a.AssetId).First().AssetId;
-        var removed = await w.Ctx.Installations(w.Database.NewContext()).RemoveAssetAsync(w.Tech, w.ProjectId, duplicate, view.Revision, "client retried the registration", None);
-        Assert.True(removed.Succeeded, removed.Message);
-        Assert.Equal(EquipmentComparisonStatuses.Matches, removed.Value!.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Matches, view.Equipment!.Status);
+        Assert.Single(view.Assets, a => a.AssetType == "PANEL" && a.Quantity == 12);
     }
 
     [PostgresFact]

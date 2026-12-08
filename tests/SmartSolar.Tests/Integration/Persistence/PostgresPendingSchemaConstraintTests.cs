@@ -350,9 +350,13 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, leader);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, leader)).Succeeded);
         var catalogPanel = await ctx.ProductAsync("PG-ASSET-PNL", 2_000_000m);
+        // Owner rule 2026-12-08: a substitute replaces a contracted unit, never adds one — one contracted panel is removed first (existing correction).
+        var contractedPanel = (await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == "PANEL").OrderBy(a => a.SerialNumber).FirstAsync()).Id;
+        var beforeRemoval = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Revision;
+        Assert.True((await installs.RemoveAssetAsync(leader, projectId, contractedPanel, beforeRemoval, "Replaced on site by another catalog panel", None)).Succeeded);
         Assert.True((await installs.RegisterAssetsAsync(leader, projectId,
             [new AssetInput("PANEL", catalogPanel.Id, "Jinko", "Tiger Neo 550", "JK-CATALOG-001", "R2-C1", null)], None)).Succeeded);
-        // The extra, uncontracted panel is a substitution: the Manager's internal approval before the report, then the internal acceptance.
+        // The different, uncontracted panel is a substitution: the Manager's internal approval before the report, then the internal acceptance.
         var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
         Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Extra panel agreed on site", None)).Succeeded);
         Assert.True((await installs.ReportCompletionAsync(leader, projectId, "All panels installed.", null, None)).Succeeded);

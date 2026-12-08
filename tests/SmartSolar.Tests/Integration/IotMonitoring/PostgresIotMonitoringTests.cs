@@ -39,6 +39,7 @@ public sealed class PostgresIotMonitoringTests
     private const string FkTechnicianDomainMigration = "20261204035417_TechnicianDomainForeignKeyNormalization";
     private const string FkTechnicianActorMigration = "20261204044736_TechnicianActorForeignKeyNormalization";
     private const string FkCustomerDomainMigration = "20261204044819_CustomerDomainForeignKeyNormalization";
+    private const string SerialOffSiteMigration = "20261208152909_AssetSerialAndOffSiteRepair";
 
     /// <summary>Two real handed-over-style journeys (paid contract + project) for two different customers.</summary>
     private static async Task<(Guid ProjectA, Guid CustomerA, Guid ProjectB, Guid CustomerB, Guid Manager)> TwoProjectsAsync(InstallationWorkflowTestContext w)
@@ -133,13 +134,13 @@ public sealed class PostgresIotMonitoringTests
         Assert.False(await TableExistsAsync(database, "iot_device_binding"));
         Assert.False(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.False(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration, HardeningMigration, PostgresTestDatabase.IrreversibleMigration, FkReductionMigration, FkTechnicianDomainMigration, FkTechnicianActorMigration, FkCustomerDomainMigration], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration, HardeningMigration, PostgresTestDatabase.IrreversibleMigration, FkReductionMigration, FkTechnicianDomainMigration, FkTechnicianActorMigration, FkCustomerDomainMigration, SerialOffSiteMigration], await db.Database.GetPendingMigrationsAsync());
 
         await db.Database.MigrateAsync();
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.True(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.True(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal(FkCustomerDomainMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Equal(SerialOffSiteMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
     }
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)

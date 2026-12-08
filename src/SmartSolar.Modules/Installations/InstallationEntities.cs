@@ -520,6 +520,12 @@ public static class InstallationErrorCodes
     public const string DuplicateSerial = "INSTALLATION_DUPLICATE_SERIAL";
     /// <summary>A quantity confirmation (no serial) is invalid: no catalog product, quantity outside 1–<see cref="InstallationLimits.MaxLotQuantity"/>, or a quantity other than 1 together with a serial (400).</summary>
     public const string AssetQuantityInvalid = "INSTALLATION_ASSET_QUANTITY_VALIDATION_FAILED";
+    /// <summary>Bulk serial registration: no or both of list / range, a malformed, reversed or too long range, empty or repeated serials (400).</summary>
+    public const string SerialRangeInvalid = "INSTALLATION_SERIAL_BATCH_VALIDATION_FAILED";
+    /// <summary>Bulk serial registration would exceed the authorized units of a PANEL / INVERTER product (contract or approved substitution) (409).</summary>
+    public const string AssetQuantityExceeded = "INSTALLATION_ASSET_QUANTITY_EXCEEDED";
+    /// <summary>A completion report while PANEL / INVERTER units are still registered by count only: every device needs its own serial first (409).</summary>
+    public const string SerialsRequired = "INSTALLATION_SERIALS_REQUIRED";
     /// <summary>Waiving a prerequisite (not required / not applicable) needs a reason in the note (400).</summary>
     public const string WaiverReasonRequired = "INSTALLATION_CHECKLIST_WAIVER_REASON_REQUIRED";
     /// <summary>An asset names an unknown/deleted catalog product, or a product of another kind (e.g. a PANEL that is an inverter) (400).</summary>

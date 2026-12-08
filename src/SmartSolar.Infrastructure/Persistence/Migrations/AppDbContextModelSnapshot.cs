@@ -599,6 +599,364 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.EquipmentPickupItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("asset_id");
+
+                    b.Property<Guid>("EquipmentPhotoEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("equipment_photo_evidence_id");
+
+                    b.Property<string>("OriginalDisposition")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("original_disposition");
+
+                    b.Property<string>("OriginalManufacturer")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("original_manufacturer");
+
+                    b.Property<string>("OriginalModel")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("original_model");
+
+                    b.Property<string>("OriginalSerialNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("original_serial_number");
+
+                    b.Property<Guid?>("OutcomeEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("outcome_evidence_id");
+
+                    b.Property<string>("PhysicalCondition")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("physical_condition");
+
+                    b.Property<string>("ProgressNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("progress_note");
+
+                    b.Property<Guid>("ReceiptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("receipt_id");
+
+                    b.Property<DateTimeOffset?>("ReceivedBackAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_back_at");
+
+                    b.Property<DateTimeOffset?>("ReinstalledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reinstalled_at");
+
+                    b.Property<string>("RepairOutcome")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("repair_outcome");
+
+                    b.Property<DateTimeOffset?>("ReplacementApprovedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("replacement_approved_at");
+
+                    b.Property<Guid?>("ReplacementApprovedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replacement_approved_by_user_id");
+
+                    b.Property<Guid?>("ReplacementAssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replacement_asset_id");
+
+                    b.Property<Guid?>("ReplacementEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replacement_evidence_id");
+
+                    b.Property<string>("ReplacementManufacturer")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("replacement_manufacturer");
+
+                    b.Property<string>("ReplacementModel")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("replacement_model");
+
+                    b.Property<string>("ReplacementReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("replacement_reason");
+
+                    b.Property<DateTimeOffset?>("ReplacementRequiredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("replacement_required_at");
+
+                    b.Property<string>("ReplacementSerialNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("replacement_serial_number");
+
+                    b.Property<string>("ReplacementSpecifications")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("replacement_specifications");
+
+                    b.Property<string>("ReportedFault")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reported_fault");
+
+                    b.Property<Guid?>("ReturnPhotoEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("return_photo_evidence_id");
+
+                    b.Property<Guid?>("ReturnSerialLabelEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("return_serial_label_evidence_id");
+
+                    b.Property<Guid?>("ReturnVisitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("return_visit_id");
+
+                    b.Property<Guid?>("ReturnedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("returned_by_user_id");
+
+                    b.Property<string>("ReturnedSerialNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("returned_serial_number");
+
+                    b.Property<Guid>("SerialLabelEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("serial_label_evidence_id");
+
+                    b.Property<Guid>("ServiceItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_item_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssetId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_active_asset")
+                        .HasFilter("status = 'UNDER_REPAIR'");
+
+                    b.HasIndex("EquipmentPhotoEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_equipment_photo");
+
+                    b.HasIndex("OutcomeEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_outcome_evidence")
+                        .HasFilter("outcome_evidence_id IS NOT NULL");
+
+                    b.HasIndex("ReceiptId")
+                        .HasDatabaseName("ix_equipment_pickup_item_receipt");
+
+                    b.HasIndex("ReplacementApprovedByUserId");
+
+                    b.HasIndex("ReplacementAssetId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_replacement_asset")
+                        .HasFilter("replacement_asset_id IS NOT NULL");
+
+                    b.HasIndex("ReplacementEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_replacement_evidence")
+                        .HasFilter("replacement_evidence_id IS NOT NULL");
+
+                    b.HasIndex("ReturnPhotoEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_return_photo")
+                        .HasFilter("return_photo_evidence_id IS NOT NULL");
+
+                    b.HasIndex("ReturnSerialLabelEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_return_serial_photo")
+                        .HasFilter("return_serial_label_evidence_id IS NOT NULL");
+
+                    b.HasIndex("ReturnVisitId");
+
+                    b.HasIndex("ReturnedByUserId");
+
+                    b.HasIndex("SerialLabelEvidenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_serial_photo");
+
+                    b.HasIndex("ServiceItemId")
+                        .HasDatabaseName("ix_equipment_pickup_item_service_item");
+
+                    b.HasIndex("ReplacementManufacturer", "ReplacementSerialNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_item_replacement_serial")
+                        .HasFilter("replacement_serial_number IS NOT NULL");
+
+                    b.ToTable("equipment_pickup_item", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_equipment_pickup_item_not_repaired", "repair_outcome IS NULL OR repair_outcome <> 'NOT_REPAIRED' OR (replacement_required_at IS NOT NULL AND outcome_evidence_id IS NOT NULL AND original_disposition IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_original_serial", "length(trim(original_serial_number)) > 0");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_outcome", "repair_outcome IS NULL OR repair_outcome IN ('REPAIRED', 'REPLACED_BY_MANUFACTURER', 'NOT_REPAIRED')");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_replaced", "(status = 'REPLACED') = (replacement_asset_id IS NOT NULL) AND (status <> 'REPLACED' OR repair_outcome = 'REPLACED_BY_MANUFACTURER')");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_replacement", "(replacement_serial_number IS NULL) = (replacement_approved_at IS NULL) AND (replacement_serial_number IS NULL) = (replacement_evidence_id IS NULL) AND (replacement_serial_number IS NULL) = (replacement_approved_by_user_id IS NULL) AND (replacement_serial_number IS NULL) = (replacement_reason IS NULL) AND (replacement_serial_number IS NULL) = (replacement_manufacturer IS NULL) AND (replacement_serial_number IS NULL) = (replacement_model IS NULL) AND (replacement_serial_number IS NULL) = (repair_outcome IS NULL OR repair_outcome <> 'REPLACED_BY_MANUFACTURER')");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_returned", "status NOT IN ('RETURNED', 'REPLACED') OR (returned_serial_number IS NOT NULL AND return_visit_id IS NOT NULL AND return_photo_evidence_id IS NOT NULL AND return_serial_label_evidence_id IS NOT NULL AND returned_by_user_id IS NOT NULL AND reinstalled_at IS NOT NULL AND repair_outcome IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_status", "status IN ('UNDER_REPAIR', 'RETURNED', 'REPLACED', 'CANCELLED')");
+                        });
+                });
+
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.EquipmentPickupReceipt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("cancellation_reason");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("CustomerAcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("customer_acknowledged_at");
+
+                    b.Property<string>("CustomerAcknowledgementNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("customer_acknowledgement_note");
+
+                    b.Property<string>("DestinationName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("destination_name");
+
+                    b.Property<string>("DestinationType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("destination_type");
+
+                    b.Property<DateTimeOffset?>("ExpectedReturnAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expected_return_at");
+
+                    b.Property<string>("ManufacturerReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("manufacturer_reference");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("notes");
+
+                    b.Property<DateTimeOffset>("PickedUpAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("picked_up_at");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("purpose");
+
+                    b.Property<string>("ReceiptNumber")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("receipt_number");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTimeOffset>("TechnicianAcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("technician_acknowledged_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("VisitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("visit_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReceiptNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_equipment_pickup_receipt_number");
+
+                    b.HasIndex("RequestId")
+                        .HasDatabaseName("ix_equipment_pickup_receipt_request");
+
+                    b.HasIndex("VisitId");
+
+                    b.ToTable("equipment_pickup_receipt", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_equipment_pickup_receipt_acknowledged", "status <> 'CONFIRMED' OR customer_acknowledged_at IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_receipt_cancelled", "(status = 'CANCELLED') = (cancelled_at IS NOT NULL) AND (cancelled_at IS NULL OR customer_acknowledged_at IS NULL)");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_receipt_destination", "destination_type IN ('COMPANY_WORKSHOP', 'MANUFACTURER', 'SERVICE_CENTER')");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_receipt_purpose", "purpose IN ('WARRANTY', 'REPAIR')");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_receipt_status", "status IN ('PENDING_ACKNOWLEDGEMENT', 'CONFIRMED', 'CANCELLED')");
+                        });
+                });
+
             modelBuilder.Entity("SmartSolar.Modules.AfterSales.MaintenanceEntitlement", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9388,6 +9746,109 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("SubscriptionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_disaster_claim_subscription");
+                });
+
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.EquipmentPickupItem", b =>
+                {
+                    b.HasOne("SmartSolar.Modules.Installations.InstalledAsset", null)
+                        .WithMany()
+                        .HasForeignKey("AssetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_item_asset");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("EquipmentPhotoEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_item_equipment_photo");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("OutcomeEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_outcome_evidence");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.EquipmentPickupReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("ReceiptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_item_receipt");
+
+                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ReplacementApprovedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_replacement_approved_by");
+
+                    b.HasOne("SmartSolar.Modules.Installations.InstalledAsset", null)
+                        .WithMany()
+                        .HasForeignKey("ReplacementAssetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_replacement_asset");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("ReplacementEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_replacement_evidence");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnPhotoEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_return_photo");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnSerialLabelEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_return_serial_photo");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceVisit", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnVisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_return_visit");
+
+                    b.HasOne("SmartSolar.Modules.Scheduling.Entities.TechnicianProfile", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_equipment_pickup_item_returned_by");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("SerialLabelEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_item_serial_photo");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceItem", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_item_service_item");
+                });
+
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.EquipmentPickupReceipt", b =>
+                {
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_receipt_request");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceVisit", null)
+                        .WithMany()
+                        .HasForeignKey("VisitId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_equipment_pickup_receipt_visit");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.AfterSales.MaintenanceEntitlement", b =>

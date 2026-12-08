@@ -214,6 +214,8 @@ public sealed partial class InstallationHandlers
             Track("warrantyMonths", asset.WarrantyMonths, warranty);
             Track("warrantySource", asset.WarrantySource, warrantySource);
             if (changes.Count == 0) return OperationResult<bool>.Fail(InstallationErrorCodes.AssetUnchanged, "The correction repeats the asset's current values; nothing was changed.");
+            // Owner rule 2026-12-08: a correction may not raise a PANEL / INVERTER total above the authorized quantity (reducing an over-count stays allowed).
+            if (await CorrectionQuantityProblemAsync(p, asset, type, a.Units, token) is { } exceeded) return exceeded;
 
             var before = (await EquipmentComparisonAsync(p, token)).Fingerprint;
             asset.AssetType = type;

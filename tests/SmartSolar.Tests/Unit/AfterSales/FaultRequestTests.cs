@@ -97,10 +97,12 @@ public sealed class FaultRequestTests
         // D-06: the decision names the category it used and records the item's equipment (manufacturer) warranty as a separate fact.
         var decided = await ctx.Db.AfterSalesEvents.AsNoTracking().SingleAsync(e => e.SubjectId == request.RequestId && e.EventType == "COVERAGE_DECIDED");
         Assert.Contains($": {ItemCoverages.InstallationWarranty};", decided.Detail);
-        Assert.Contains("considered: equipment warranty 120 months (CATALOG_PRODUCT), start not determined", decided.Detail);
-        // M-4: the facts are also snapshotted on the item; no end date is invented while the start rule is undecided.
+        // Owner policy 2026-12-08: the equipment warranty started at the customer's acceptance (handover) for the catalog months.
+        var warrantyEnd = AfterSalesRules.AddMonths(h.HandoverAt, 120, ctx.Installation.Scheduling.Calendar.TimeZone);
+        Assert.Contains($"considered: equipment warranty 120 months (CATALOG_PRODUCT), {h.HandoverAt.ToUniversalTime():yyyy-MM-dd} → {warrantyEnd:yyyy-MM-dd} UTC", decided.Detail);
+        // M-4: the facts are also snapshotted on the item (the dated end now that the start rule is decided).
         var decidedItem = await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.Id == items[0]);
-        Assert.Equal(((int?)120, SmartSolar.Modules.Installations.EquipmentWarrantySources.CatalogProduct, (DateTimeOffset?)null),
+        Assert.Equal(((int?)120, SmartSolar.Modules.Installations.EquipmentWarrantySources.CatalogProduct, (DateTimeOffset?)warrantyEnd),
             (decidedItem.EquipmentWarrantyMonths, decidedItem.EquipmentWarrantySource, decidedItem.EquipmentWarrantyEndsAt));
         // D-10: the visit notification states the time in Vietnam with its offset, never a raw UTC timestamp.
         var assigned = await ctx.Db.AfterSalesNotifications.AsNoTracking().FirstAsync(n => n.RecipientUserId == h.TechnicianId && n.Type == "VISIT_ASSIGNED");

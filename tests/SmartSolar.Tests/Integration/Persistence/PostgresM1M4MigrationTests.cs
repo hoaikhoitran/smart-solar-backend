@@ -63,8 +63,8 @@ public sealed class PostgresM1M4MigrationTests
         // Down to the schema before M-1 (disposable database only).
         await db.GetService<IMigrator>().MigrateAsync(BeforeM1);
         // Readiness reports exactly the missing migrations: M-1..M-4 and the later M-7.
-        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30), await db.Database.GetPendingMigrationsAsync());
-        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30), await ProbeAsync(database));
+        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31), await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31), await ProbeAsync(database));
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'knowledge_document' AND column_name = 'audience') AS \"Value\"").SingleAsync());
 
@@ -185,6 +185,7 @@ public sealed class PostgresM1M4MigrationTests
     private const string M28 = "20261204035417_TechnicianDomainForeignKeyNormalization";
     private const string M29 = "20261204044736_TechnicianActorForeignKeyNormalization";
     private const string M30 = "20261204044819_CustomerDomainForeignKeyNormalization";
+    private const string M31 = "20261208152909_AssetSerialAndOffSiteRepair";
 
     [PostgresFact]
     public async Task M7_goes_down_and_up_over_draft_issued_signed_and_paid_contracts_without_changing_them()
@@ -212,10 +213,10 @@ public sealed class PostgresM1M4MigrationTests
 
         // Down to M-4: the readiness probe reports exactly M-7; Up restores it; history lists all seven pending-era migrations in order.
         await db.GetService<IMigrator>().MigrateAsync(M1ToM4[^1]);
-        Assert.Equal([M7, M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30], await ProbeAsync(database));
+        Assert.Equal([M7, M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
         // Up to the last reversible migration only: the M-7 Down below must not cross the irreversible LegacySchemaCleanup.
         await db.GetService<IMigrator>().MigrateAsync(M26);
-        Assert.Equal([M26L, M27, M28, M29, M30], await ProbeAsync(database));
+        Assert.Equal([M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
         var applied = (await db.Database.GetAppliedMigrationsAsync()).ToList();
         Assert.Equal(M26, applied[^1]);
         Assert.Equal(new[] { "20261021164225_AddCommuneReferencePoints", "20261030122441_AutomatedInstallationQuotation" }.Concat(M1ToM4).Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26),
@@ -244,7 +245,7 @@ public sealed class PostgresM1M4MigrationTests
         await using var check = database.NewContext();
         // M-10, M-9 and M-8 (no lots yet) went down first; M-7 refused, so the schema stays at M-7 and M-8..M-10 are pending again.
         Assert.Equal(M7, (await check.Database.GetAppliedMigrationsAsync()).Last());
-        Assert.Equal([M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30], await ProbeAsync(database));
+        Assert.Equal([M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
         Assert.Equal("DISCARDED", await check.Database.SqlQuery<string>($"SELECT status AS \"Value\" FROM customer_contract WHERE id = {draftId}").SingleAsync());
     }
 }

@@ -26,8 +26,26 @@ public sealed class CustomerAfterSalesController(
     ServicePackageHandlers packages,
     PaymentService payments,
     AfterSalesEvidenceUrlHandlers evidenceUrls,
-    PanelCoverageService coverage) : OperationResultControllerBase
+    PanelCoverageService coverage,
+    EquipmentPickupHandlers pickups) : OperationResultControllerBase
 {
+    /// <summary>Equipment pickup receipts of an owned request (off-site warranty / repair), with each device's original serial, state and return.</summary>
+    [HttpGet("requests/{requestId:guid}/pickup-receipts")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PickupReceipts(Guid requestId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.ListForCustomerAsync(user, requestId, cancellationToken)) : UnauthorizedFailure();
+
+    [HttpGet("pickup-receipts/{receiptId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PickupReceipt(Guid receiptId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.GetForCustomerAsync(user, receiptId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>The customer acknowledges handing over the listed devices (only a PENDING_ACKNOWLEDGEMENT receipt of their own request). Ownership is not transferred.</summary>
+    [HttpPost("pickup-receipts/{receiptId:guid}/acknowledge")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> AcknowledgePickup(Guid receiptId, [FromBody] PickupAcknowledgementRequest? body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.AcknowledgeAsync(user, receiptId, body?.Note, cancellationToken)) : UnauthorizedFailure();
+
     [HttpGet("installations/{projectId:guid}/warranty")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> Warranty(Guid projectId, CancellationToken cancellationToken)
@@ -320,8 +338,66 @@ public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandler
 [Route("api/technicians/me/after-sales/visits")]
 [Authorize(Roles = RoleCodes.Technician)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers visits, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
+public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers visits, AfterSalesEvidenceUrlHandlers evidenceUrls, EquipmentPickupHandlers pickups)
+    : OperationResultControllerBase
 {
+    /// <summary>Pickup receipts of the visit's request.</summary>
+    [HttpGet("{visitId:guid}/pickup-receipts")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PickupReceipts(Guid visitId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.ListForTechnicianAsync(user, visitId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// Takes affected devices off site during your started repair visit: authorized items only, registered serialised devices of the installation, two
+    /// verified SERVICE_EVIDENCE photos per device (device, serial label). 201 with the receipt (PENDING_ACKNOWLEDGEMENT until the customer acknowledges).
+    /// </summary>
+    [HttpPost("{visitId:guid}/pickup-receipts")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> CreatePickup(Guid visitId, [FromBody] CreatePickupRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.CreateAsync(user, visitId, new CreatePickupInput(body.DestinationType, body.DestinationName, body.ExpectedReturnAt, body.Notes,
+                body.TechnicianAcknowledged, (body.Items ?? []).Select(i => new PickupItemInput(i.AssetId, i.ServiceItemId, i.PhysicalCondition, i.ReportedFault,
+                    i.EquipmentPhotoFileId, i.SerialLabelPhotoFileId)).ToList()), cancellationToken), StatusCodes.Status201Created)
+            : UnauthorizedFailure();
+
+    /// <summary>
+    /// Identifies one actual device of a count-based lot of the installation on site (your started visit): real serial + device photo + serial-label photo.
+    /// The lot keeps the other units; the installed quantity never changes. Then the device can be picked up like any registered device.
+    /// </summary>
+    [HttpPost("{visitId:guid}/device-identifications")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> IdentifyDevice(Guid visitId, [FromBody] DeviceIdentificationRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.IdentifyDeviceAsync(user, visitId, new DeviceIdentificationInput(body.LotAssetId, body.SerialNumber, body.DevicePhotoFileId,
+                body.SerialLabelPhotoFileId), cancellationToken), StatusCodes.Status201Created)
+            : UnauthorizedFailure();
+
+    /// <summary>Compares the serial read on a device with the visit's installation: MATCH (with the device), OTHER_INSTALLATION or NOT_REGISTERED (both audited).</summary>
+    [HttpPost("{visitId:guid}/serial-checks")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> CheckSerial(Guid visitId, [FromBody] SerialCheckRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.CheckSerialAsync(user, visitId, new SerialCheckInput(body.SerialNumber, body.Manufacturer), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>Withdraws a receipt the customer has not acknowledged (reason required; kept as CANCELLED).</summary>
+    [HttpPost("{visitId:guid}/pickup-receipts/{receiptId:guid}/cancel")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> CancelPickup(Guid visitId, Guid receiptId, [FromBody] ReasonRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.CancelAsync(user, visitId, receiptId, body.Reason, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// Verifies and reinstalls a returned device during your started repair visit: the serial read on it must be the original one, or exactly the
+    /// Manager-approved replacement (409 AFTER_SALES_SERIAL_MISMATCH otherwise, recorded in the history). Two verified photos (device, serial label).
+    /// </summary>
+    [HttpPost("{visitId:guid}/pickup-items/{pickupItemId:guid}/return")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> VerifyReturn(Guid visitId, Guid pickupItemId, [FromBody] ReturnVerificationRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.VerifyReturnAsync(user, visitId, pickupItemId, new ReturnVerificationInput(body.ReturnedSerialNumber, body.ReturnPhotoFileId,
+                body.SerialLabelPhotoFileId, body.Note), cancellationToken))
+            : UnauthorizedFailure();
+
     [HttpGet]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> List([FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken cancellationToken)
@@ -485,8 +561,41 @@ public sealed class SalesAfterSalesController(SalesTaskHandlers tasks, ServiceQu
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
 public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests, ServicePackageHandlers packages, SalesTaskHandlers tasks,
-    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage) : OperationResultControllerBase
+    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage, EquipmentPickupHandlers pickups) : OperationResultControllerBase
 {
+    /// <summary>Equipment pickup receipts of a request (staff view: approving actor of a replacement included).</summary>
+    [HttpGet("requests/{requestId:guid}/pickup-receipts")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PickupReceipts(Guid requestId, CancellationToken cancellationToken)
+        => Respond(await pickups.ListForStaffAsync(requestId, cancellationToken));
+
+    /// <summary>Off-site tracking of an acknowledged receipt: the destination's reference number and the expected return (audited).</summary>
+    [HttpPut("pickup-receipts/{receiptId:guid}/tracking")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> PickupTracking(Guid receiptId, [FromBody] OffSiteTrackingRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.UpdateTrackingAsync(user, receiptId, new OffSiteTrackingInput(body.ManufacturerReference, body.ExpectedReturnAt, body.ExpectedRevision),
+                cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>The device is back at the company: REPAIRED or NOT_REPAIRED (nothing is charged automatically).</summary>
+    [HttpPost("pickup-items/{pickupItemId:guid}/outcome")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> PickupOutcome(Guid pickupItemId, [FromBody] OffSiteOutcomeRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.RecordOutcomeAsync(user, pickupItemId, new OffSiteOutcomeInput(body.RepairOutcome, body.ReceivedBackAt, body.Note, body.EvidenceFileId,
+                body.OriginalDisposition), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>Approves a manufacturer replacement of an off-site device, with the manufacturer's evidence (verified SERVICE_EVIDENCE file uploaded by the approver).</summary>
+    [HttpPost("pickup-items/{pickupItemId:guid}/replacement")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> PickupReplacement(Guid pickupItemId, [FromBody] ReplacementApprovalRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.ApproveReplacementAsync(user, pickupItemId, new ReplacementApprovalInput(body.Manufacturer, body.Model, body.SerialNumber,
+                body.Specifications, body.Reason, body.EvidenceFileId), cancellationToken))
+            : UnauthorizedFailure();
+
     /// <summary>Per-panel packages bundled into installation contracts and their state (COMMITTED, PROVISIONED, RECONCILIATION_REQUIRED, DISCARDED). Paged.</summary>
     [HttpGet("bundled-packages")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
@@ -537,7 +646,7 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
     public async Task<IActionResult> Schedule(Guid requestId, [FromBody] ScheduleVisitRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await requests.ScheduleVisitAsync(user, requestId, new ScheduleVisitInput(body.TechnicianUserId, body.StartsAt, body.EndsAt, body.Reason,
-                body.ExpectedRevision, body.CrossZoneAuthorized, body.CompanyCaused), cancellationToken))
+                body.ExpectedRevision, body.CrossZoneAuthorized, body.CompanyCaused, body.AfterHoursAuthorized), cancellationToken))
             : UnauthorizedFailure();
 
     [HttpPost("requests/{requestId:guid}/coverage")]
@@ -735,4 +844,29 @@ public sealed class DashboardQueryRequest
     public string? Status { get; set; }
 
     public DashboardQuery ToQuery() => new(From, To, CompareFrom, CompareTo, ZoneId, ServiceType, Status);
+}
+
+/// <summary>
+/// Staff equipment lookup (2026-12-08), read-only: Technician, Sales, Manager and Admin find registered devices and serials by customer, contract,
+/// installation, site, after-sales request or part of a serial (at least one criterion), paged. No write operation is exposed here: technical changes stay
+/// on the assignment-scoped technician endpoints and the existing Manager / Admin endpoints.
+/// </summary>
+[ApiController]
+[Route("api/staff/equipment")]
+[Authorize(Roles = $"{RoleCodes.Technician},{RoleCodes.Sales},{RoleCodes.Manager},{RoleCodes.Admin}")]
+[RequireFeature(FeatureOptions.InstallationWorkflow)]
+public sealed class StaffEquipmentController(EquipmentLookupHandlers equipment) : OperationResultControllerBase
+{
+    [HttpGet]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Page([FromQuery] string? serial, [FromQuery] Guid? customerUserId, [FromQuery] Guid? contractId, [FromQuery] Guid? projectId,
+        [FromQuery] Guid? propertySiteId, [FromQuery] Guid? requestId, [FromQuery] string? assetType, [FromQuery] int? page, [FromQuery] int? pageSize,
+        CancellationToken cancellationToken)
+    {
+        // Always paged (default 20, at most 100 per page).
+        var paging = SmartSolar.Modules.Common.Paging.PageRequest.Parse(page ?? 1, pageSize ?? SmartSolar.Modules.Common.Paging.PageRequest.DefaultPageSize);
+        if (!paging.Succeeded) return Respond(paging);
+        return Respond(await equipment.PageAsync(new EquipmentFilter(serial, customerUserId, contractId, projectId, propertySiteId, requestId, assetType),
+            paging.Value!, cancellationToken));
+    }
 }

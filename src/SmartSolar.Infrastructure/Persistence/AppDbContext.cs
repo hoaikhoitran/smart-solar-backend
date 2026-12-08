@@ -187,6 +187,10 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceEvidence> ServiceEvidence => Set<SmartSolar.Modules.AfterSales.ServiceEvidence>();
 
+    public DbSet<SmartSolar.Modules.AfterSales.EquipmentPickupReceipt> EquipmentPickupReceipts => Set<SmartSolar.Modules.AfterSales.EquipmentPickupReceipt>();
+
+    public DbSet<SmartSolar.Modules.AfterSales.EquipmentPickupItem> EquipmentPickupItems => Set<SmartSolar.Modules.AfterSales.EquipmentPickupItem>();
+
     public DbSet<SmartSolar.Modules.AfterSales.ServiceQuotation> ServiceQuotations => Set<SmartSolar.Modules.AfterSales.ServiceQuotation>();
 
     public DbSet<SmartSolar.Modules.AfterSales.DisasterClaim> DisasterClaims => Set<SmartSolar.Modules.AfterSales.DisasterClaim>();

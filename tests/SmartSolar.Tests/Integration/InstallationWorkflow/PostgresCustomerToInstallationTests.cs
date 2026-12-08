@@ -41,6 +41,7 @@ public sealed class PostgresCustomerToInstallationTests
     private const string FkTechnicianDomain = "20261204035417_TechnicianDomainForeignKeyNormalization";
     private const string FkTechnicianActor = "20261204044736_TechnicianActorForeignKeyNormalization";
     private const string FkCustomerDomain = "20261204044819_CustomerDomainForeignKeyNormalization";
+    private const string SerialOffSite = "20261208152909_AssetSerialAndOffSiteRepair";
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)
     {
@@ -180,7 +181,7 @@ public sealed class PostgresCustomerToInstallationTests
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'survey_request' AND column_name = 'property_site_id') AS \"Value\"").SingleAsync());
-        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening, PostgresTestDatabase.IrreversibleMigration, FkReduction, FkTechnicianDomain, FkTechnicianActor, FkCustomerDomain], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening, PostgresTestDatabase.IrreversibleMigration, FkReduction, FkTechnicianDomain, FkTechnicianActor, FkCustomerDomain, SerialOffSite], await db.Database.GetPendingMigrationsAsync());
 
         await db.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
         await using (var check = database.NewContext())

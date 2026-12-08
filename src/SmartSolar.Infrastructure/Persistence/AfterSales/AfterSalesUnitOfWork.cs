@@ -52,6 +52,98 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber
             && (exceptAssetId == null || a.Id != exceptAssetId), cancellationToken);
 
+    // ------------------------------------------------------------------ off-site warranty and repair (2026-12-08)
+
+    public async Task<IReadOnlyList<EquipmentPickupReceipt>> ListPickupReceiptsAsync(Guid requestId, bool track, CancellationToken cancellationToken)
+        => await (track ? Db.EquipmentPickupReceipts : Db.EquipmentPickupReceipts.AsNoTracking()).Where(r => r.RequestId == requestId)
+            .OrderBy(r => r.CreatedAt).ThenBy(r => r.ReceiptNumber).ToListAsync(cancellationToken);
+
+    public Task<EquipmentPickupReceipt?> FindPickupReceiptAsync(Guid receiptId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.EquipmentPickupReceipts : Db.EquipmentPickupReceipts.AsNoTracking()).FirstOrDefaultAsync(r => r.Id == receiptId, cancellationToken);
+
+    public async Task<IReadOnlyList<EquipmentPickupItem>> ListPickupItemsAsync(IReadOnlyCollection<Guid> receiptIds, bool track, CancellationToken cancellationToken)
+    {
+        var ids = receiptIds.Distinct().ToList();
+        return await (track ? Db.EquipmentPickupItems : Db.EquipmentPickupItems.AsNoTracking()).Where(i => ids.Contains(i.ReceiptId))
+            .OrderBy(i => i.OriginalSerialNumber).ThenBy(i => i.Id).ToListAsync(cancellationToken);
+    }
+
+    public Task<EquipmentPickupItem?> FindPickupItemAsync(Guid itemId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.EquipmentPickupItems : Db.EquipmentPickupItems.AsNoTracking()).FirstOrDefaultAsync(i => i.Id == itemId, cancellationToken);
+
+    public async Task<IReadOnlyList<EquipmentPickupItem>> ListActivePickupItemsForAssetsAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
+    {
+        var ids = assetIds.Distinct().ToList();
+        return await Db.EquipmentPickupItems.AsNoTracking().Where(i => ids.Contains(i.AssetId) && i.Status == PickupItemStatuses.UnderRepair)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<bool> HasEquipmentOffSiteAsync(Guid requestId, CancellationToken cancellationToken)
+        => Db.EquipmentPickupItems.AsNoTracking().Join(Db.EquipmentPickupReceipts.AsNoTracking().Where(r => r.RequestId == requestId), i => i.ReceiptId, r => r.Id, (i, _) => i)
+            .AnyAsync(i => i.Status == PickupItemStatuses.UnderRepair, cancellationToken);
+
+    public Task<int> TakeUnitFromLotAsync(Guid lotAssetId, int expectedQuantity, CancellationToken cancellationToken)
+        => Db.InstalledAssets.Where(a => a.Id == lotAssetId && a.SerialNumber == null && a.Quantity == expectedQuantity && expectedQuantity > 1)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Quantity, a => a.Quantity - 1), cancellationToken);
+
+    public Task<int> IdentifySingleUnitLotAsync(Guid lotAssetId, string serialNumber, CancellationToken cancellationToken)
+        => Db.InstalledAssets.Where(a => a.Id == lotAssetId && a.SerialNumber == null && a.Quantity == 1)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.SerialNumber, serialNumber), cancellationToken);
+
+    public async Task<IReadOnlyList<ServiceCoverageAllocation>> ListCoverageAllocationsForAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken)
+        => await (track ? Db.ServiceCoverageAllocations : Db.ServiceCoverageAllocations.AsNoTracking()).Where(a => a.InstalledAssetId == assetId)
+            .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<InstalledAsset>> FindAssetsBySerialAsync(string serialNumber, string? manufacturer, CancellationToken cancellationToken)
+    {
+        var serial = serialNumber.Trim().ToUpper();
+        var maker = manufacturer?.Trim().ToUpper();
+        return await Db.InstalledAssets.AsNoTracking()
+            .Where(a => a.SerialNumber != null && a.SerialNumber.ToUpper() == serial && (maker == null || a.Manufacturer.ToUpper() == maker))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<(IReadOnlyList<EquipmentRow> Rows, int Total)> PageEquipmentAsync(EquipmentFilter filter, int skip, int take, CancellationToken cancellationToken)
+    {
+        Guid? requestProject = filter.RequestId is { } requestId
+            ? await Db.ServiceRequests.AsNoTracking().Where(r => r.Id == requestId).Select(r => (Guid?)r.ProjectId).FirstOrDefaultAsync(cancellationToken) ?? Guid.Empty
+            : null;
+        var serial = filter.Serial?.Trim().ToUpper();
+        var type = filter.AssetType?.Trim().ToUpper();
+        var query =
+            from a in Db.InstalledAssets.AsNoTracking()
+            join p in Db.InstallationProjects.AsNoTracking() on a.ProjectId equals p.Id
+            join c in Db.CustomerContracts.AsNoTracking() on p.ContractId equals c.Id
+            where (filter.ProjectId == null || a.ProjectId == filter.ProjectId)
+                  && (requestProject == null || a.ProjectId == requestProject)
+                  && (filter.ContractId == null || p.ContractId == filter.ContractId)
+                  && (filter.CustomerUserId == null || p.CustomerUserId == filter.CustomerUserId)
+                  && (filter.PropertySiteId == null || p.PropertySiteId == filter.PropertySiteId)
+                  && (type == null || a.AssetType == type)
+                  && (serial == null || (a.SerialNumber != null && a.SerialNumber.ToUpper().Contains(serial)))
+            select new { Asset = a, p.ContractId, c.ContractNumber, p.CustomerUserId, p.PropertySiteId, p.HandoverAt };
+        var total = await query.CountAsync(cancellationToken);
+        var page = await query.OrderBy(x => x.Asset.ProjectId).ThenBy(x => x.Asset.AssetType).ThenBy(x => x.Asset.SerialNumber).ThenBy(x => x.Asset.Id)
+            .Skip(skip).Take(take).ToListAsync(cancellationToken);
+        var productIds = page.Where(x => x.Asset.ProductId != null).Select(x => x.Asset.ProductId!.Value).Distinct().ToList();
+        var products = await Db.Products.AsNoTracking().Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, p => p.Name, cancellationToken);
+        var customerIds = page.Select(x => x.CustomerUserId).Distinct().ToList();
+        var customers = await Db.UserAccounts.AsNoTracking().Where(u => customerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+        return (page.Select(x => new EquipmentRow(x.Asset, x.ContractId, x.ContractNumber, x.CustomerUserId, customers.GetValueOrDefault(x.CustomerUserId),
+            x.PropertySiteId, x.HandoverAt, x.Asset.ProductId is { } id ? products.GetValueOrDefault(id) : null)).ToList(), total);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, Guid>> GetReplacedByAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
+    {
+        var ids = assetIds.Distinct().ToList();
+        return (await Db.InstalledAssets.AsNoTracking().Where(a => a.ReplacesAssetId != null && ids.Contains(a.ReplacesAssetId.Value))
+                .Select(a => new { Original = a.ReplacesAssetId!.Value, a.Id, a.RegisteredAt }).ToListAsync(cancellationToken))
+            .GroupBy(a => a.Original).ToDictionary(g => g.Key, g => g.OrderBy(a => a.RegisteredAt).Last().Id);
+    }
+
+    public Task<bool> IsReplacementSerialApprovedAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken)
+        => Db.EquipmentPickupItems.AsNoTracking().AnyAsync(i => i.ReplacementManufacturer == manufacturer && i.ReplacementSerialNumber == serialNumber, cancellationToken);
+
     // ------------------------------------------------------------------ requests, items, visits, evidence
 
     public Task<ServiceRequest?> FindRequestAsync(Guid requestId, bool track, CancellationToken cancellationToken)

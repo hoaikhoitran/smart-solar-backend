@@ -107,8 +107,9 @@ public sealed class PostgresIntegrityHardeningTests
         // Existing single-column FKs are all kept by this migration: 358 FKs right after it (database migrated forward to it only).
         await using (var atHardening = await PostgresTestDatabase.CreateAsync(upToMigration: Migrations(database.NewContext()).Hardening))
             Assert.Equal(["358"], await RowsAsync(atHardening, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
-        // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction) = 289.
-        Assert.Equal(["289"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction)
+        // + 15 (AssetSerialAndOffSiteRepair: equipment_pickup_receipt 2, equipment_pickup_item 13) = 304.
+        Assert.Equal(["304"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
         // Ownership evidence: every object the migration created carries the marker; no build index is left behind.
         Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));

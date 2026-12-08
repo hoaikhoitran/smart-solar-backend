@@ -865,4 +865,22 @@ public static class AfterSalesErrorCodes
     public const string EvidenceRequired = "AFTER_SALES_EVIDENCE_REQUIRED";
     public const string RepairTimeInsufficient = "AFTER_SALES_REPAIR_TIME_INSUFFICIENT";
     public const string PartsUnavailable = "AFTER_SALES_PARTS_UNAVAILABLE";
+
+    // ---- off-site warranty and repair, after-hours visits (2026-12-08)
+    public const string PickupReceiptNotFound = "EQUIPMENT_PICKUP_RECEIPT_NOT_FOUND";
+    public const string PickupItemNotFound = "EQUIPMENT_PICKUP_ITEM_NOT_FOUND";
+    /// <summary>The device is already in an active off-site repair (409).</summary>
+    public const string EquipmentAlreadyOffSite = "AFTER_SALES_EQUIPMENT_ALREADY_OFF_SITE";
+    /// <summary>A device of the request (or this asset) is still off site, or its pickup is not acknowledged: the step must wait (409).</summary>
+    public const string EquipmentOffSite = "AFTER_SALES_EQUIPMENT_OFF_SITE";
+    /// <summary>Only a registered serialised device (one asset = one serial) can be picked up (409).</summary>
+    public const string AssetNotSerialised = "AFTER_SALES_ASSET_NOT_SERIALISED";
+    /// <summary>The returned device's serial is neither the original nor the Manager-approved replacement (409, recorded in the history).</summary>
+    public const string SerialMismatch = "AFTER_SALES_SERIAL_MISMATCH";
+    /// <summary>The customer has not acknowledged the pickup receipt yet (409).</summary>
+    public const string PickupAcknowledgementRequired = "AFTER_SALES_PICKUP_ACKNOWLEDGEMENT_REQUIRED";
+    /// <summary>A replacement of a device whose item is not warranty-covered: the funding is not defined, nothing is approved or charged (409).</summary>
+    public const string ReplacementFundingUnresolved = "AFTER_SALES_REPLACEMENT_FUNDING_UNRESOLVED";
+    /// <summary>The unit cannot be identified from that lot: not a count-based row of this installation, or no unidentified unit left (409).</summary>
+    public const string LotIdentificationInvalid = "AFTER_SALES_LOT_IDENTIFICATION_INVALID";
 }

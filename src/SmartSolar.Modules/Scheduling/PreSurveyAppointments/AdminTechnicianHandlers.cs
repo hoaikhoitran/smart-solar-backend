@@ -264,13 +264,21 @@ public sealed class AdminTechnicianHandlers(
             return !intervals.Any(w => w.StartsAtUtc <= a.StartsAt && a.EndsAt <= w.EndsAtUtc);
         }
 
+        // The schedule in force now: a commitment already outside it was authorized as such (a Manager-approved after-hours visit, 2026-12-08) and is not
+        // made invalid by the new schedule either; only commitments the change would push out of working hours block it.
+        var currentWeek = technician.Profile.HasCustomWorkingSchedule
+            ? (await unitOfWork.GetWorkingPeriodsAsync(command.TechnicianUserId, cancellationToken)).Select(p => new WeeklyPeriod((DayOfWeek)p.DayOfWeek, p.StartTime, p.EndTime)).ToList()
+            : null;
+        var current = new TechnicianDayState(command.TechnicianUserId, technician.FullName, [], [], CustomWeeklySchedule: currentWeek);
+
         // A (multi-day) installation assignment must still fall on working days with start/end inside working hours.
-        bool InstallationOutside(UpcomingAppointment a)
+        bool SpanOutside(TechnicianDayState state, UpcomingAppointment a)
         {
             var days = new List<TechnicianDayState>();
-            for (var d = calendar.LocalDateOf(a.StartsAt); d <= calendar.LocalDateOf(a.EndsAt.AddTicks(-1)); d = d.AddDays(1)) days.Add(calendar.Resolve(probe, d));
+            for (var d = calendar.LocalDateOf(a.StartsAt); d <= calendar.LocalDateOf(a.EndsAt.AddTicks(-1)); d = d.AddDays(1)) days.Add(calendar.Resolve(state, d));
             return EligibilityRules.CheckSpan(days, new EligibilityRequest(a.StartsAt, a.EndsAt, null, CountsTowardDailyLimit: false), TimeSpan.Zero) is not null;
         }
+        bool InstallationOutside(UpcomingAppointment a) => SpanOutside(probe, a) && !SpanOutside(current, a);
 
         var outcome = await WithHoldsAsync<bool>(command.TechnicianUserId, async (upcoming, now, token) =>
         {

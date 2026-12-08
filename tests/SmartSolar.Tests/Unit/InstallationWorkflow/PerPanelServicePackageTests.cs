@@ -621,8 +621,12 @@ public sealed class PerPanelServicePackageTests
         var (w, flow) = await AgreedBundleAsync();
         await using var _ = w.After;
         var ctx = w.Ctx;
+        // Owner serial rule 2026-12-08: a new installation is completed with serials, so the unserialised lot is the HISTORICAL case — a completion reported
+        // by count before the rule and accepted afterwards. The lot is refused at completion today, then the reported state is reproduced in the database.
         var projectId = await CompletedWithAssetsAsync(w, flow, (panel, inverter) =>
-            [new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", null, "ROOF-A", null, 10), new AssetInput("INVERTER", inverter, "Huawei", "SUN2000", "LOT-INV-0001", null, null)]);
+            [.. Enumerable.Range(1, 10).Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"TC20-{i:00}", "ROOF-A", null)),
+             new AssetInput("INVERTER", inverter, "Huawei", "SUN2000", "LOT-INV-0001", null, null)]);
+        await InstallationLotRegistrationTests.ToHistoricalPanelLotAsync(ctx.Db, projectId);
         await AcceptAsync(ctx, flow, projectId);
         await PayCashAsync(ctx, flow, 2);
         ctx.Db.ChangeTracker.Clear();

@@ -85,6 +85,13 @@ public sealed partial class InstallationHandlers
                 p.Status = InstallationStatuses.Completed;
                 p.CompletedAt = now;
                 p.HandoverAt = now;
+                // Owner policy 2026-12-08: SmartSolar-managed equipment warranties start at the customer's acceptance (this persisted time), for the
+                // catalog durations copied at registration; an unknown or unverified duration stays unknown (no date is invented).
+                foreach (var asset in await unitOfWork.ListAssetsWithoutWarrantyStartAsync(projectId, token))
+                {
+                    asset.WarrantyStartsAt = now;
+                    asset.WarrantyEndsAt = AfterSales.AfterSalesRules.AddMonths(now, asset.WarrantyMonths!.Value, calendar.TimeZone);
+                }
                 if (await unitOfWork.GetCurrentAssignmentAsync(projectId, true, token) is { } current)
                 {
                     current.Status = AssignmentStatuses.Completed;

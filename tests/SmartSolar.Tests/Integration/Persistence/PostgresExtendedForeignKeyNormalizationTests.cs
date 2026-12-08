@@ -81,10 +81,10 @@ public sealed class PostgresExtendedForeignKeyNormalizationTests
         var before = await RowsAsync(database, CatalogSql);
         var b = (await RowsAsync(database, Counts)).Single().Split(" | ").Select(int.Parse).ToArray();
 
-        await MigrateAsync(database);
+        await MigrateAsync(database, CustomerDomain);
         await using (var db = database.NewContext())
         {
-            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            Assert.Equal(["20261208152909_AssetSerialAndOffSiteRepair"], await db.Database.GetPendingMigrationsAsync());   // later migrations are not this test's subject
             Assert.Equal(CustomerDomain, (await db.Database.GetAppliedMigrationsAsync()).Last());
         }
         // 16 constraints moved off user_account (9 to technician_profile, 7 to customer); the total, validation and every index are unchanged.
@@ -125,7 +125,7 @@ public sealed class PostgresExtendedForeignKeyNormalizationTests
         await MigrateAsync(database, TechnicianDomain);
         Assert.Equal(before, await RowsAsync(database, CatalogSql));
 
-        await MigrateAsync(database);
+        await MigrateAsync(database, CustomerDomain);
         Assert.Equal(after, await RowsAsync(database, CatalogSql));
     }
 
@@ -157,14 +157,14 @@ public sealed class PostgresExtendedForeignKeyNormalizationTests
             INSERT INTO public.sales_task (id, task_type, status, customer_user_id, created_at, updated_at, revision)
             VALUES ('00000000-0000-0000-0000-0000000000e3', 'REPAIR_QUOTATION', 'OPEN', '00000000-0000-0000-0000-0000000000e1', now(), now(), 1)
             """);
-        var customer = await Assert.ThrowsAnyAsync<Exception>(() => MigrateAsync(database));
+        var customer = await Assert.ThrowsAnyAsync<Exception>(() => MigrateAsync(database, CustomerDomain));
         Assert.Contains("CustomerDomainForeignKeyNormalization refused, nothing was changed", customer.ToString());
         Assert.Contains("sales_task.customer_user_id: 1 row(s) reference a user without customer", customer.ToString());
         Assert.Equal(atActor, await RowsAsync(database, CatalogSql));
         await ExecAsync(database, """
             INSERT INTO public.customer (id, user_id) VALUES (gen_random_uuid(), '00000000-0000-0000-0000-0000000000e1')
             """);
-        await MigrateAsync(database);
+        await MigrateAsync(database, CustomerDomain);
         var up = await RowsAsync(database, CatalogSql);
 
         // The customer row is now referenced: it cannot be deleted (RESTRICT, constraint name kept).
@@ -191,7 +191,7 @@ public sealed class PostgresExtendedForeignKeyNormalizationTests
                 REFERENCES public.customer (user_id) ON DELETE RESTRICT NOT VALID;
             COMMENT ON CONSTRAINT fkrt_quotation_customer_user_id ON public.quotation IS '{ForeignKeyNormalizationCatalog.CustomerRetargets.Marker}'
             """);
-        await MigrateAsync(database);
+        await MigrateAsync(database, CustomerDomain);
         Assert.Equal(up, await RowsAsync(database, CatalogSql));
     }
 

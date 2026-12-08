@@ -47,7 +47,7 @@ public sealed record FollowUpRequest(DateTimeOffset ContactedAt, string? Result,
 
 // ---- Manager
 public sealed record ScheduleVisitRequest(Guid TechnicianUserId, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string? Reason, int ExpectedRevision,
-    bool CrossZoneAuthorized = false, bool CompanyCaused = false);
+    bool CrossZoneAuthorized = false, bool CompanyCaused = false, bool AfterHoursAuthorized = false);
 public sealed record CoverageDecisionRequest(Guid ItemId, string? Coverage, string? Reason);
 public sealed record CoverageRequest(IReadOnlyList<CoverageDecisionRequest>? Decisions);
 public sealed record DecisionRequest(bool Approve, string? Reason);
@@ -82,3 +82,16 @@ public sealed record ServicePaymentMethodRequest(string? Method);
 
 /// <summary>The customer confirmed the work on site: note required; optional verified SERVICE_EVIDENCE file ids (≤ 10).</summary>
 public sealed record OnSiteCompletionRequest(string? Note, IReadOnlyList<Guid>? EvidenceFileIds);
+
+// ---- off-site warranty and repair (2026-12-08)
+public sealed record PickupItemRequest(Guid AssetId, Guid ServiceItemId, string? PhysicalCondition, string? ReportedFault, Guid? EquipmentPhotoFileId,
+    Guid? SerialLabelPhotoFileId);
+public sealed record CreatePickupRequest(string? DestinationType, string? DestinationName, DateTimeOffset? ExpectedReturnAt, string? Notes, bool TechnicianAcknowledged,
+    IReadOnlyList<PickupItemRequest>? Items);
+public sealed record PickupAcknowledgementRequest(string? Note);
+public sealed record ReturnVerificationRequest(string? ReturnedSerialNumber, Guid? ReturnPhotoFileId, Guid? SerialLabelPhotoFileId, string? Note);
+public sealed record OffSiteOutcomeRequest(string? RepairOutcome, DateTimeOffset? ReceivedBackAt, string? Note, Guid? EvidenceFileId = null, string? OriginalDisposition = null);
+public sealed record DeviceIdentificationRequest(Guid LotAssetId, string? SerialNumber, Guid? DevicePhotoFileId, Guid? SerialLabelPhotoFileId);
+public sealed record SerialCheckRequest(string? SerialNumber, string? Manufacturer);
+public sealed record OffSiteTrackingRequest(string? ManufacturerReference, DateTimeOffset? ExpectedReturnAt, int ExpectedRevision);
+public sealed record ReplacementApprovalRequest(string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, string? Reason, Guid? EvidenceFileId);
