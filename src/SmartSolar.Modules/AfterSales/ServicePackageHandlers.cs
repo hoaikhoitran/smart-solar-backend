@@ -27,8 +27,17 @@ public sealed record PackageInput(string? Kind, string? Name, string? Descriptio
 /// PER_INSTALLATION_LEGACY packages.</param>
 /// <param name="RenewsSubscriptionId">PER_PANEL renewal of one of the customer's PANEL-scope terms (one package only): the new term starts when it ends
 /// (continuous renewal, no new waiting period); targets default to its still-active panels.</param>
-public sealed record PurchaseInput(Guid ContractId, Guid? MaintenancePackageId, Guid? DisasterPackageId, bool IncludeContract, string? PaymentMethod = null,
-    int? Quantity = null, IReadOnlyList<AssetUnitsInput>? TargetAssets = null, Guid? RenewsSubscriptionId = null);
+
+public sealed record PurchaseInput(
+    Guid ContractId,
+    Guid? MaintenancePackageId,
+    Guid? DisasterPackageId,
+    bool IncludeContract,
+    string? PaymentMethod = null,
+    int? Quantity = null,
+    IReadOnlyList<AssetUnitsInput>? TargetAssets = null,
+    Guid? RenewsSubscriptionId = null,
+    Guid? WarrantyExtensionPackageId = null);
 
 public sealed record PurchaseView(PaymentAttemptView Checkout, IReadOnlyList<Guid> SubscriptionIds);
 
@@ -56,12 +65,39 @@ public sealed class SubscriptionTerms(IAfterSalesUnitOfWork data, ISchedulingPol
                 .Where(s => s.Id != subscription.Id && s.Kind == subscription.Kind && s.CoverageScope == CoverageScopes.Installation && s.EndsAt is not null
                             && (SubscriptionStatuses.HoldsTerm(s.Status) || s.Status == SubscriptionStatuses.Expired))
                 .MaxBy(s => s.EndsAt);
-        var earliest = paidAt > handoverAt ? paidAt : handoverAt;
-        var continuous = previous is not null && previous.EndsAt >= earliest;
-        var start = continuous ? previous!.EndsAt!.Value : earliest;
 
-        subscription.ProjectId = projectId;
-        subscription.StartsAt = start;
+    var earliest = paidAt > handoverAt ? paidAt : handoverAt;
+    var continuous = previous is not null && previous.EndsAt >= earliest;
+    var start = continuous ? previous!.EndsAt!.Value : earliest;
+
+    // Warranty extension starts when the original warranty ends.
+    if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
+    {
+        var allocations = await data.ListCoverageAllocationsAsync(
+            [subscription.Id], token);
+
+        if (allocations.Count != 1)
+            throw new InvalidOperationException(
+                "Warranty extension requires exactly one panel.");
+
+        var asset = await data.FindAssetAsync(
+            allocations[0].InstalledAssetId, false, token);
+
+        if (asset is null ||
+            asset.ProjectId != projectId ||
+            asset.WarrantyEndsAt is not { } warrantyEnd ||
+            warrantyEnd < earliest)
+        {
+            throw new InvalidOperationException(
+                "Invalid manufacturer warranty period.");
+        }
+
+        start = warrantyEnd;
+    }
+
+    subscription.ProjectId = projectId;
+    subscription.StartsAt = start;
+
         subscription.EndsAt = AfterSalesRules.AddMonths(start, subscription.DurationMonths, calendar.TimeZone);
         subscription.RenewsSubscriptionId = continuous ? previous!.Id : null;
         if (subscription.Kind == ServicePackageKinds.DisasterProtection)
@@ -69,7 +105,7 @@ public sealed class SubscriptionTerms(IAfterSalesUnitOfWork data, ISchedulingPol
             var waitingDays = (await policies.GetAsync(token)).Get(AfterSalesSettingKeys.DisasterWaitingDays);
             subscription.CoverageStartsAt = continuous ? start : start.AddDays(waitingDays);
         }
-        else
+        else if (subscription.Kind == ServicePackageKinds.Maintenance)
         {
             foreach (var month in AfterSalesRules.ParseMonths(subscription.VisitMonths))
             {
@@ -126,14 +162,36 @@ public sealed class ServicePackageHandlers(
     /// Technician (on-site sale): the packages that can be bundled with an installation quotation — active and priced PER_PANEL only (legacy
     /// per-installation packages are never offered per panel). Read-only; the price is the Admin catalog's.
     /// </summary>
-    public async Task<OperationResult<IReadOnlyList<PackageView>>> ListSellablePerPanelAsync(string? kind, CancellationToken cancellationToken)
+
+    public async Task<OperationResult<IReadOnlyList<PackageView>>>
+        ListSellablePerPanelAsync(
+            string? kind,
+            CancellationToken cancellationToken)
     {
-        var normalized = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim().ToUpperInvariant();
-        if (normalized is not null && !ServicePackageKinds.All.Contains(normalized))
-            return OperationResult<IReadOnlyList<PackageView>>.Fail(AfterSalesErrorCodes.ValidationFailed, $"kind must be one of {string.Join(", ", ServicePackageKinds.All)}.");
-        return OperationResult<IReadOnlyList<PackageView>>.Ok((await data.ListPackagesAsync(normalized, true, cancellationToken))
-            .Where(p => p.PricingUnit == PackagePricingUnits.PerPanel).Select(AfterSalesViews.Package).ToList());
+        var normalized = string.IsNullOrWhiteSpace(kind)
+            ? null
+            : kind.Trim().ToUpperInvariant();
+
+        if (normalized is not null &&
+            !ServicePackageKinds.All.Contains(normalized))
+        {
+            return OperationResult<IReadOnlyList<PackageView>>.Fail(
+                AfterSalesErrorCodes.ValidationFailed,
+                $"kind must be one of {string.Join(", ", ServicePackageKinds.All)}.");
+        }
+
+        var packages = await data.ListPackagesAsync(
+            normalized, true, cancellationToken);
+
+        return OperationResult<IReadOnlyList<PackageView>>.Ok(
+            packages
+                .Where(p =>
+                    p.PricingUnit == PackagePricingUnits.PerPanel &&
+                    p.Kind != ServicePackageKinds.WarrantyExtension)
+                .Select(AfterSalesViews.Package)
+                .ToList());
     }
+
 
     public async Task<OperationResult<PackageView>> CreatePackageAsync(Guid adminUserId, PackageInput input, CancellationToken cancellationToken)
     {
@@ -186,49 +244,124 @@ public sealed class ServicePackageHandlers(
         }
     }
 
-    private static string? ValidatePackage(PackageInput input, Catalog.ProductImages.CatalogOptions catalog)
+
+    private static string? ValidatePackage(
+        PackageInput input,
+        Catalog.ProductImages.CatalogOptions catalog)
     {
-        if (!ServicePackageKinds.All.Contains(input.Kind ?? "")) return $"Kind must be one of {string.Join(", ", ServicePackageKinds.All)}.";
-        if (!string.IsNullOrWhiteSpace(input.PricingUnit) && !PackagePricingUnits.All.Contains(input.PricingUnit.Trim().ToUpperInvariant()))
+        if (!ServicePackageKinds.All.Contains(input.Kind ?? ""))
+            return $"Kind must be one of {string.Join(", ", ServicePackageKinds.All)}.";
+
+        if (!string.IsNullOrWhiteSpace(input.PricingUnit) &&
+            !PackagePricingUnits.All.Contains(input.PricingUnit.Trim().ToUpperInvariant()))
             return $"pricingUnit must be one of {string.Join(", ", PackagePricingUnits.All)}.";
-        if (Text.Trim(input.Name, 150) is null) return "A name is required.";
-        if (!string.IsNullOrWhiteSpace(input.ImageUrl) && Catalog.ProductImages.ProductImageRules.UrlError(input.ImageUrl, catalog) is { } imageError)
+
+        if (Text.Trim(input.Name, 150) is null)
+            return "A name is required.";
+
+        if (!string.IsNullOrWhiteSpace(input.ImageUrl) &&
+            Catalog.ProductImages.ProductImageRules.UrlError(input.ImageUrl, catalog) is { } imageError)
             return $"Cover image: {imageError}";
-        if (input.Price <= 0 || decimal.Truncate(input.Price) != input.Price) return "The price is a whole VND amount above 0.";
-        if (input.DurationMonths is < 1 or > 120) return "The duration is between 1 and 120 months.";
+
+        if (input.Price <= 0 || decimal.Truncate(input.Price) != input.Price)
+            return "The price is a whole VND amount above 0.";
+
+        if (input.DurationMonths is < 1 or > 120)
+            return "The duration is between 1 and 120 months.";
+
+        // Maintenance
         if (input.Kind == ServicePackageKinds.Maintenance)
         {
             var months = input.VisitMonths ?? [];
-            if (months.Count == 0 || months.Distinct().Count() != months.Count || months.Any(m => m < 1 || m > input.DurationMonths))
+
+            if (months.Count == 0 ||
+                months.Distinct().Count() != months.Count ||
+                months.Any(m => m < 1 || m > input.DurationMonths))
                 return "Give the plan months of the visits (distinct, within the duration).";
         }
-        else
+
+        // Disaster protection
+        else if (input.Kind == ServicePackageKinds.DisasterProtection)
         {
             var types = input.CoveredDisasterTypes ?? [];
-            if (types.Count == 0 || types.Any(t => !DisasterTypes.All.Contains(t))) return $"Cover at least one of {string.Join(", ", DisasterTypes.All)}.";
-            if (input.CoveragePercent is not (> 0 and <= 100)) return "The coverage percentage is above 0 and at most 100.";
-            if (input.PerIncidentLimit is not (> 0) || input.TermLimit is not { } termLimit || termLimit < input.PerIncidentLimit) return "Limits: per incident > 0 and term limit ≥ per incident.";
-            if (decimal.Truncate(input.PerIncidentLimit.Value) != input.PerIncidentLimit.Value || decimal.Truncate(termLimit) != termLimit) return "Limits are whole VND amounts.";
+
+            if (types.Count == 0 ||
+                types.Any(t => !DisasterTypes.All.Contains(t)))
+                return $"Cover at least one of {string.Join(", ", DisasterTypes.All)}.";
+
+            if (input.CoveragePercent is not (> 0 and <= 100))
+                return "The coverage percentage is above 0 and at most 100.";
+
+            if (input.PerIncidentLimit is not (> 0) ||
+                input.TermLimit is not { } termLimit ||
+                termLimit < input.PerIncidentLimit)
+                return "Limits: per incident > 0 and term limit ≥ per incident.";
+
+            if (decimal.Truncate(input.PerIncidentLimit.Value) != input.PerIncidentLimit.Value ||
+                decimal.Truncate(termLimit) != termLimit)
+                return "Limits are whole VND amounts.";
         }
+
+        // Warranty extension
+        else if (input.Kind == ServicePackageKinds.WarrantyExtension)
+        {
+            if (input.PricingUnit?.Trim().ToUpperInvariant()
+                != PackagePricingUnits.PerPanel)
+                return "Warranty extension must be priced per panel.";
+
+            if (input.DurationMonths is not (6 or 12 or 24))
+                return "Choose 6, 12 or 24 months.";
+        }
+
         return null;
     }
 
-    private static void Apply(ServicePackage package, PackageInput input, DateTimeOffset now)
+
+
+    private static void Apply(
+        ServicePackage package,
+        PackageInput input,
+        DateTimeOffset now)
     {
-        var maintenance = input.Kind == ServicePackageKinds.Maintenance;
+        var maintenance =
+            input.Kind == ServicePackageKinds.Maintenance;
+
+        var disaster =
+            input.Kind == ServicePackageKinds.DisasterProtection;
+
         package.Name = Text.Trim(input.Name, 150)!;
         package.Description = Text.Trim(input.Description, 2000);
         package.Price = input.Price;
         package.DurationMonths = input.DurationMonths;
-        package.VisitMonths = maintenance ? string.Join(",", input.VisitMonths!.Order()) : null;
-        package.CoveredDisasterTypes = maintenance ? null : string.Join(",", input.CoveredDisasterTypes!.Distinct().Order());
-        package.CoveragePercent = maintenance ? null : input.CoveragePercent;
-        package.PerIncidentLimit = maintenance ? null : input.PerIncidentLimit;
-        package.TermLimit = maintenance ? null : input.TermLimit;
-        package.ImageUrl = string.IsNullOrWhiteSpace(input.ImageUrl) ? null : Catalog.ProductImages.ProductImageRules.NormalizeUrl(input.ImageUrl);
+
+        package.VisitMonths = maintenance
+            ? string.Join(",", input.VisitMonths!.Order())
+            : null;
+
+        package.CoveredDisasterTypes = disaster
+            ? string.Join(",", input.CoveredDisasterTypes!.Distinct().Order())
+            : null;
+
+        package.CoveragePercent = disaster
+            ? input.CoveragePercent
+            : null;
+
+        package.PerIncidentLimit = disaster
+            ? input.PerIncidentLimit
+            : null;
+
+        package.TermLimit = disaster
+            ? input.TermLimit
+            : null;
+
+        package.ImageUrl = string.IsNullOrWhiteSpace(input.ImageUrl)
+            ? null
+            : Catalog.ProductImages.ProductImageRules.NormalizeUrl(input.ImageUrl);
+
         package.IsActive = input.IsActive;
         package.UpdatedAt = now;
     }
+
 
     private static string Describe(ServicePackage p)
         => $"{p.Name}; {p.Price:0} VND {p.PricingUnit}; {p.DurationMonths} months; visits {p.VisitMonths}; types {p.CoveredDisasterTypes}; {p.CoveragePercent}% ; "
@@ -297,15 +430,34 @@ public sealed class ServicePackageHandlers(
         if (contract.ProjectStatus == InstallationStatuses.Cancelled)
             return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.InvalidState, "The installation was cancelled.");
 
-        var packages = new List<ServicePackage>();
-        foreach (var (id, kind) in new[] { (input.MaintenancePackageId, ServicePackageKinds.Maintenance), (input.DisasterPackageId, ServicePackageKinds.DisasterProtection) })
-        {
-            if (id is null) continue;
-            var package = await data.FindPackageAsync(id.Value, false, cancellationToken);
-            if (package is null || package.Kind != kind) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.PackageNotFound, "Package was not found.");
-            if (!package.IsActive) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.PackageInactive, $"{package.Name} is not sold any more.");
-            packages.Add(package);
-        }
+
+    if (input.WarrantyExtensionPackageId is not null &&
+        (input.IncludeContract ||
+        input.MaintenancePackageId is not null ||
+        input.DisasterPackageId is not null ||
+        input.RenewsSubscriptionId is not null ||
+        input.TargetAssets is not { Count: 1 } ||
+        input.TargetAssets[0].Units != 1))
+    {
+        return OperationResult<PurchaseView>.Fail(
+            AfterSalesErrorCodes.ValidationFailed,
+            "Buy warranty extension separately for one panel.");
+    }
+
+    var packages = new List<ServicePackage>();
+
+    foreach (var (id, kind) in new[]
+    {
+        (input.MaintenancePackageId,
+            ServicePackageKinds.Maintenance),
+
+        (input.DisasterPackageId,
+            ServicePackageKinds.DisasterProtection),
+
+        (input.WarrantyExtensionPackageId,
+            ServicePackageKinds.WarrantyExtension)
+    })
+
         if (packages.Count == 0) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ValidationFailed, "Choose at least one package.");
 
         var now = time.GetUtcNow();
@@ -364,8 +516,27 @@ public sealed class ServicePackageHandlers(
             foreach (var allocation in panelPlan[subscription.PackageId].Allocations)
                 allocation.SubscriptionId = subscription.Id;
         var panelRefused = false;
+
         var items = subscriptions.Select(s => new CheckoutItem(
-            s.Kind == ServicePackageKinds.Maintenance ? PaymentItemTypes.MaintenancePackage : PaymentItemTypes.DisasterPackage, s.Id, null, s.Price)).ToList();
+            s.Kind switch
+            {
+                ServicePackageKinds.Maintenance =>
+                    PaymentItemTypes.MaintenancePackage,
+
+                ServicePackageKinds.DisasterProtection =>
+                    PaymentItemTypes.DisasterPackage,
+
+                ServicePackageKinds.WarrantyExtension =>
+                    PaymentItemTypes.WarrantyExtensionPackage,
+
+                _ => throw new InvalidOperationException(
+                    "Unsupported package kind.")
+            },
+            s.Id,
+            null,
+            s.Price
+        )).ToList();
+
 
         Func<Guid, CancellationToken, Task<string?>> reserve = async (attemptId, token) =>
         {
@@ -474,11 +645,36 @@ public sealed class ServicePackageHandlers(
             var allocations = new List<ServiceCoverageAllocation>();
             foreach (var t in targets)
             {
-                if (!panels.TryGetValue(t.AssetId, out var asset))
-                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "Only active installed panels of this installation can be protected.", new { assetId = t.AssetId });
-                if (t.Units < 1 || t.Units > asset.Quantity)
-                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"Units of {PanelCoverageRules.Describe(asset)} must be between 1 and {asset.Quantity}.",
-                        new { assetId = t.AssetId });
+
+    if (!panels.TryGetValue(t.AssetId, out var asset))
+        return Fail(
+            AfterSalesErrorCodes.PanelSelectionInvalid,
+            "Only active installed panels of this installation can be protected.",
+            new { assetId = t.AssetId });
+
+    // Warranty extension validation
+    if (package.Kind == ServicePackageKinds.WarrantyExtension)
+    {
+        if (asset.SerialNumber is null ||
+            asset.Quantity != 1 ||
+            asset.WarrantySource != EquipmentWarrantySources.CatalogProduct ||
+            asset.WarrantyStartsAt is null ||
+            asset.WarrantyEndsAt is not { } warrantyEnd ||
+            warrantyEnd <= now)
+        {
+            return Fail(
+                AfterSalesErrorCodes.InvalidState,
+                "The panel must have a valid manufacturer warranty.",
+                new { assetId = t.AssetId });
+        }
+    }
+
+    if (t.Units < 1 || t.Units > asset.Quantity)
+        return Fail(
+            AfterSalesErrorCodes.PanelSelectionInvalid,
+            $"Units of {PanelCoverageRules.Describe(asset)} must be between 1 and {asset.Quantity}.",
+            new { assetId = t.AssetId });
+
                 allocations.Add(new ServiceCoverageAllocation
                 {
                     Id = Guid.NewGuid(), ContractId = contract.ContractId, InstalledAssetId = asset.Id, Kind = package.Kind, UnitCount = t.Units, CreatedAt = now,

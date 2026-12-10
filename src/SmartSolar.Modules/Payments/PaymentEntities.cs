@@ -105,6 +105,7 @@ public sealed class PaymentAttemptItem
     public string? Note { get; set; }
 }
 
+
 public static class PaymentItemTypes
 {
     public const string Contract = "CONTRACT";
@@ -112,12 +113,25 @@ public static class PaymentItemTypes
     public const string DisasterPackage = "DISASTER_PACKAGE";
     public const string RepairQuotation = "REPAIR_QUOTATION";
     public const string MaintenanceQuotation = "MAINTENANCE_QUOTATION";
-    /// <summary>An installation quotation agreed on site with the technician; settling it creates the contract (payment before contract).</summary>
     public const string InstallationQuotation = "INSTALLATION_QUOTATION";
-    /// <summary>One installment (deposit / balance) of a payment-plan contract; the attempt carries no contract id (the line names the installment).</summary>
     public const string ContractInstallment = "CONTRACT_INSTALLMENT";
-    public static readonly IReadOnlyList<string> All = [Contract, MaintenancePackage, DisasterPackage, RepairQuotation, MaintenanceQuotation, InstallationQuotation, ContractInstallment];
+
+    public const string WarrantyExtensionPackage =
+        "WARRANTY_EXTENSION_PACKAGE";
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        Contract,
+        MaintenancePackage,
+        DisasterPackage,
+        RepairQuotation,
+        MaintenanceQuotation,
+        InstallationQuotation,
+        ContractInstallment,
+        WarrantyExtensionPackage
+    ];
 }
+
 
 public static class PaymentItemStatuses
 {

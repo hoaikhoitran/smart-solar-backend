@@ -17,8 +17,17 @@ public sealed record OneTimeMaintenanceRequest(Guid ProjectId, DateTimeOffset Pr
 /// <param name="Quantity">PER_PANEL packages only: panel units (must equal Σ targetAssets units when given).</param>
 /// <param name="TargetAssets">PER_PANEL packages only: installed panel rows and units to protect.</param>
 /// <param name="RenewsSubscriptionId">PER_PANEL renewal of a per-panel term in force (one package).</param>
-public sealed record PurchaseRequest(Guid ContractId, Guid? MaintenancePackageId, Guid? DisasterPackageId, bool IncludeContract, string? PaymentMethod = null,
-    int? Quantity = null, IReadOnlyList<PurchaseTargetAssetRequest>? TargetAssets = null, Guid? RenewsSubscriptionId = null);
+
+public sealed record PurchaseRequest(
+    Guid ContractId,
+    Guid? MaintenancePackageId,
+    Guid? DisasterPackageId,
+    bool IncludeContract,
+    string? PaymentMethod = null,
+    int? Quantity = null,
+    IReadOnlyList<PurchaseTargetAssetRequest>? TargetAssets = null,
+    Guid? RenewsSubscriptionId = null,
+    Guid? WarrantyExtensionPackageId = null);
 
 public sealed record PurchaseTargetAssetRequest(Guid AssetId, int Units);
 

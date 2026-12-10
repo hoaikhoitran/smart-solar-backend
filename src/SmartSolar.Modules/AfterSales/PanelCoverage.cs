@@ -86,25 +86,77 @@ public static class PanelCoverageRules
     /// Why the allocations of <paramref name="subscription"/> cannot be held (null = they fit): a panel row that is no longer an active panel, more units than
     /// the row has once the other overlapping terms are counted, or an installation-wide term of the same kind.
     /// </summary>
-    public static async Task<string?> ConflictAsync(IAfterSalesUnitOfWork data, ServiceSubscription subscription, IReadOnlyCollection<ServiceCoverageAllocation> allocations,
-        DateTimeOffset from, DateTimeOffset now, CancellationToken token)
+
+public static async Task<string?> ConflictAsync(
+    IAfterSalesUnitOfWork data,
+    ServiceSubscription subscription,
+    IReadOnlyCollection<ServiceCoverageAllocation> allocations,
+    DateTimeOffset from,
+    DateTimeOffset now,
+    CancellationToken token)
+{
+    if (await InstallationWideAsync(
+        data, subscription.ContractId,
+        subscription.Kind, from, now, token) is { } wide)
     {
-        if (await InstallationWideAsync(data, subscription.ContractId, subscription.Kind, from, now, token) is { } wide)
-            return $"An installation-wide {subscription.Kind} term ({wide.PackageName}) is in force or reserved; per-panel coverage of the same kind would overlap it.";
-        var except = new List<Guid> { subscription.Id };
-        if (subscription.RenewsSubscriptionId is { } renewed) except.Add(renewed);
-        var held = await HeldUnitsAsync(data, subscription.ContractId, subscription.Kind, from, except, now, token);
-        foreach (var allocation in allocations)
-        {
-            var asset = await data.FindAssetAsync(allocation.InstalledAssetId, false, token);
-            if (asset is null || asset.AssetType != AssetTypes.Panel || asset.Status != InstalledAssetStatuses.Active)
-                return $"Panel {allocation.InstalledAssetId} is not an active installed panel any more.";
-            var taken = held.GetValueOrDefault(asset.Id);
-            if (taken + allocation.UnitCount > asset.Quantity)
-                return $"Panel {Describe(asset)}: {allocation.UnitCount} unit(s) requested but only {Math.Max(0, asset.Quantity - taken)} of {asset.Quantity} are not already covered for this period.";
-        }
-        return null;
+        return $"An installation-wide {subscription.Kind} term ({wide.PackageName}) is in force or reserved; per-panel coverage of the same kind would overlap it.";
     }
+
+    var except = new List<Guid> { subscription.Id };
+
+    if (subscription.RenewsSubscriptionId is { } renewed)
+        except.Add(renewed);
+
+    var held = await HeldUnitsAsync(
+        data, subscription.ContractId,
+        subscription.Kind, from, except, now, token);
+
+    // Step 7.3
+    if (subscription.Kind == ServicePackageKinds.WarrantyExtension &&
+        allocations.Count != 1)
+    {
+        return "Warranty extension requires exactly one panel.";
+    }
+
+    foreach (var allocation in allocations)
+    {
+        var asset = await data.FindAssetAsync(
+            allocation.InstalledAssetId, false, token);
+
+        if (asset is null ||
+            asset.AssetType != AssetTypes.Panel ||
+            asset.Status != InstalledAssetStatuses.Active)
+        {
+            return $"Panel {allocation.InstalledAssetId} is not an active installed panel any more.";
+        }
+
+        // Step 6.2
+        if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
+        {
+            if (allocation.UnitCount != 1 ||
+                asset.SerialNumber is null ||
+                asset.Quantity != 1 ||
+                asset.WarrantySource != EquipmentWarrantySources.CatalogProduct ||
+                asset.WarrantyStartsAt is null ||
+                asset.WarrantyEndsAt is not { } warrantyEnd ||
+                warrantyEnd <= now ||
+                asset.ProjectId != subscription.ProjectId)
+            {
+                return "The panel is no longer eligible for warranty extension.";
+            }
+        }
+
+        var taken = held.GetValueOrDefault(asset.Id);
+
+        if (taken + allocation.UnitCount > asset.Quantity)
+        {
+            return $"Panel {Describe(asset)}: {allocation.UnitCount} unit(s) requested but only {Math.Max(0, asset.Quantity - taken)} of {asset.Quantity} are not already covered for this period.";
+        }
+    }
+
+    return null;
+}
+
 
     public static string Describe(InstalledAsset a) => a.SerialNumber is { } serial ? $"{a.Model} S/N {serial}" : $"{a.Model} (lot of {a.Quantity})";
 
@@ -288,14 +340,38 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
         var subscriptions = await data.ListSubscriptionsForContractAsync(contractId, false, cancellationToken);
         var commitments = await data.ListContractServicePackagesAsync(contractId, false, cancellationToken);
         var held = new Dictionary<string, Dictionary<Guid, int>>();
+
         var kinds = new List<KindCapacityView>();
+
+        bool CanExtendWarranty(InstalledAsset asset)
+        {
+            return asset.SerialNumber is not null &&
+                asset.Quantity == 1 &&
+                asset.WarrantySource ==
+                    EquipmentWarrantySources.CatalogProduct &&
+                asset.WarrantyStartsAt is not null &&
+                asset.WarrantyEndsAt is { } warrantyEnd &&
+                warrantyEnd > now;
+        }
+
         foreach (var kind in ServicePackageKinds.All)
         {
             held[kind] = await PanelCoverageRules.HeldUnitsAsync(data, contractId, kind, now, [], now, cancellationToken);
             var wide = await PanelCoverageRules.InstallationWideAsync(data, contractId, kind, now, now, cancellationToken);
             var bundledPending = commitments.Any(c => c.Kind == kind && c.Status is ContractServicePackageStatuses.Committed or ContractServicePackageStatuses.ReconciliationRequired);
-            var units = panels.Sum(a => a.Quantity);
-            var heldUnits = panels.Sum(a => Math.Min(a.Quantity, held[kind].GetValueOrDefault(a.Id)));
+
+            var eligiblePanels =
+                kind == ServicePackageKinds.WarrantyExtension
+                    ? panels.Where(CanExtendWarranty).ToList()
+                    : panels;
+
+            var units = eligiblePanels.Sum(a => a.Quantity);
+
+            var heldUnits = eligiblePanels.Sum(a =>
+                Math.Min(
+                    a.Quantity,
+                    held[kind].GetValueOrDefault(a.Id)));
+
             var blocker = wide is not null ? $"An installation-wide {kind} term ({wide.PackageName}) is in force."
                 : bundledPending ? $"The {kind} package of the contract is not provisioned yet (reconciliation pending)."
                 : null;
@@ -303,14 +379,29 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
             foreach (var s in subscriptions.Where(s => s.Kind == kind && s.CoverageScope == CoverageScopes.Panel && SubscriptionStatuses.HoldsTerm(s.Status)
                                                        && s.EndsAt is not null && s.EndsAt > now))
                 if (!subscriptions.Any(r => r.RenewsSubscriptionId == s.Id && r.Status is not (SubscriptionStatuses.Cancelled or SubscriptionStatuses.CheckoutExpired)))
-                    renewable.Add(s.Id);
+                    if (kind != ServicePackageKinds.WarrantyExtension)
+                        renewable.Add(s.Id);
             kinds.Add(new KindCapacityView(kind, units, heldUnits, blocker is null ? units - heldUnits : 0, blocker, blocker is null ? renewable : []));
         }
         var assetViews = panels.Select(a => new PanelAssetView(a.Id, a.Manufacturer, a.Model, a.SerialNumber, a.SerialNumber is null, a.Quantity, a.PositionCode,
             ServicePackageKinds.All.Select(k =>
             {
-                var taken = Math.Min(a.Quantity, held[k].GetValueOrDefault(a.Id));
-                return new PanelUnitsView(k, taken, kinds.First(x => x.Kind == k).Blocker is null ? a.Quantity - taken : 0);
+
+                var taken = Math.Min(
+                    a.Quantity,
+                    held[k].GetValueOrDefault(a.Id));
+
+                var eligible =
+                    k != ServicePackageKinds.WarrantyExtension ||
+                    CanExtendWarranty(a);
+
+                return new PanelUnitsView(
+                    k,
+                    taken,
+                    eligible && kinds.First(x => x.Kind == k).Blocker is null
+                        ? a.Quantity - taken
+                        : 0);
+
             }).ToList())).ToList();
         return OperationResult<PanelEligibilityView>.Ok(new PanelEligibilityView(contractId, contract.ProjectId, paid, handedOver,
             kinds.Any(k => k.AvailableUnits > 0 || k.RenewableSubscriptionIds.Count > 0), panels.Count == 0 ? "No active installed panel is registered." : null,

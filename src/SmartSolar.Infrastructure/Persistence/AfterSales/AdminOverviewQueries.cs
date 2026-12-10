@@ -75,8 +75,10 @@ public sealed class AdminOverviewQueries(AppDbContext db) : IAdminOverviewQuerie
         var lines = await db.PaymentAttemptItems.AsNoTracking().Where(l => paidIds.Contains(l.PaymentAttemptId) && l.Status == PaymentItemStatuses.Settled)
             .Select(l => new { l.PaymentAttemptId, l.ItemType, l.Amount }).ToListAsync(ct);
         var linesByAttempt = lines.ToLookup(l => l.PaymentAttemptId);
-        bool IsPackage(string type) => type is PaymentItemTypes.MaintenancePackage or PaymentItemTypes.DisasterPackage;
-        var combined = paidIds.Where(id => linesByAttempt[id].Any(l => l.ItemType == PaymentItemTypes.Contract) && linesByAttempt[id].Any(l => IsPackage(l.ItemType))).ToList();
+        bool IsPackage(string type) => type is
+            PaymentItemTypes.MaintenancePackage or
+            PaymentItemTypes.DisasterPackage or
+            PaymentItemTypes.WarrantyExtensionPackage;        var combined = paidIds.Where(id => linesByAttempt[id].Any(l => l.ItemType == PaymentItemTypes.Contract) && linesByAttempt[id].Any(l => IsPackage(l.ItemType))).ToList();
         var combinedCheckouts = new OverviewBucket("COMBINED_INSTALLATION_AND_PACKAGES", combined.Count, combined.Sum(id => linesByAttempt[id].Sum(l => l.Amount)));
         var packageLines = lines.Where(l => IsPackage(l.ItemType))
             .Select(l => (Channel: linesByAttempt[l.PaymentAttemptId].Any(x => x.ItemType == PaymentItemTypes.Contract) ? "WITH_INSTALLATION" : "SEPARATE", l.Amount)).ToList();
