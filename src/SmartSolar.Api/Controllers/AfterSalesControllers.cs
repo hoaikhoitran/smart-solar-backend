@@ -276,11 +276,14 @@ public sealed class TechnicianAfterSalesQuotationsController(ServiceQuotationHan
     public async Task<IActionResult> Issue(Guid requestId, [FromBody] TechnicianQuotationRequest body, CancellationToken cancellationToken)
     {
         if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (body.Lines is not { Count: > 0 } lines || lines.Any(l => l.ItemId is null || l.Components is not { Count: > 0 }
-                                                                      || l.Components.Any(c => c.ProductId is null || c.Quantity is null)))
-            return Invalid("lines", "Give lines with 'itemId' and 'components' [{ productId, quantity }].");
+        if (body.Lines is not { Count: > 0 } lines || lines.Any(l => l.ItemId is null || (l.Components?.Count ?? 0) + (l.CustomComponents?.Count ?? 0) == 0
+                                                                      || (l.Components ?? []).Any(c => c.ProductId is null || c.Quantity is null)
+                                                                      || (l.CustomComponents ?? []).Any(c => c.Quantity is null || c.UnitPrice is null)))
+            return Invalid("lines", "Give lines with 'itemId' and 'components' [{ productId, quantity }] and/or 'customComponents' [{ name, quantity, unitPrice, kind }].");
         var input = new TechnicianQuotationInput(lines.Select(l => new TechnicianQuotationLineInput(l.ItemId!.Value,
-            l.Components!.Select(c => new QuotationComponentInput(c.ProductId!.Value, c.Quantity!.Value)).ToList(), l.Description)).ToList(), body.RepairWarrantyMonths, body.Note);
+            (l.Components ?? []).Select(c => new QuotationComponentInput(c.ProductId!.Value, c.Quantity!.Value)).ToList(), l.Description,
+            (l.CustomComponents ?? []).Select(c => new CustomComponentInput(c.Name, c.Quantity!.Value, c.UnitPrice!.Value, c.Kind)).ToList())).ToList(),
+            body.RepairWarrantyMonths, body.Note);
         return Respond(await quotations.IssueByTechnicianAsync(user, requestId, input, cancellationToken), StatusCodes.Status201Created);
     }
 

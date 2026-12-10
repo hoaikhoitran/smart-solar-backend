@@ -8,16 +8,21 @@ namespace SmartSolar.Modules.AfterSales;
 public sealed record QuotationComponentInput(Guid ProductId, decimal Quantity);
 
 /// <summary>A chargeable / disaster-protected item of the diagnosis with the catalog products and labor the repair needs.</summary>
-public sealed record TechnicianQuotationLineInput(Guid ItemId, IReadOnlyList<QuotationComponentInput> Components, string? Description);
+/// <summary>A technician-priced component outside the catalog (2026-12-10): name, quantity, whole-VND unit price and PARTS or LABOR.</summary>
+public sealed record CustomComponentInput(string? Name, decimal Quantity, decimal UnitPrice, string? Kind);
+
+public sealed record TechnicianQuotationLineInput(Guid ItemId, IReadOnlyList<QuotationComponentInput> Components, string? Description,
+    IReadOnlyList<CustomComponentInput>? CustomComponents = null);
 
 public sealed record TechnicianQuotationInput(IReadOnlyList<TechnicianQuotationLineInput> Lines, int? RepairWarrantyMonths, string? Note);
 
 /// <summary>
-/// Catalog snapshot of one priced component, stored in the quotation lines (history: later catalog changes never alter an issued quotation).
+/// Snapshot of one priced component, stored in the quotation lines (history: later catalog changes never alter an issued quotation).
 /// <see cref="Kind"/> is LABOR for a priced service product (installation labor, transport, other service) and PARTS for equipment.
+/// <see cref="Source"/>: CATALOG (product + catalog price) or CUSTOM (technician-priced; no product, sku or product type).
 /// </summary>
-public sealed record QuotationComponentSnapshot(Guid ProductId, string Sku, string Name, string ProductType, string Unit, decimal UnitPrice, decimal Quantity,
-    decimal Amount, string Kind);
+public sealed record QuotationComponentSnapshot(Guid? ProductId, string? Sku, string Name, string? ProductType, string Unit, decimal UnitPrice, decimal Quantity,
+    decimal Amount, string Kind, string Source = "CATALOG");
 
 /// <summary>
 /// Technician-priced after-sales quotations (business 2026-11-18): the technician assigned to a visit of a FAULT request prices the chargeable and
@@ -49,8 +54,17 @@ public sealed partial class ServiceQuotationHandlers
         if (input.Lines.Count is 0 or > 50) return Invalid("lines", "Give between 1 and 50 lines.");
         foreach (var line in input.Lines)
         {
-            if (line.Components.Count is 0 or > MaxComponentsPerLine)
-                return Invalid("lines", $"Each item needs between 1 and {MaxComponentsPerLine} catalog products.");
+            var custom = line.CustomComponents ?? [];
+            if (line.Components.Count + custom.Count is 0 or > MaxComponentsPerLine)
+                return Invalid("lines", $"Each item needs between 1 and {MaxComponentsPerLine} components (catalog products and custom components).");
+            foreach (var c in custom)
+            {
+                if (Text.Trim(c.Name, 200) is null) return Invalid("customComponents", "Each custom component needs a name (at most 200 characters).");
+                if (c.Quantity <= 0 || c.Quantity > MaxQuantity) return Invalid("customComponents", $"Quantity must be above 0 and at most {MaxQuantity:0}.");
+                if (c.UnitPrice <= 0 || decimal.Truncate(c.UnitPrice) != c.UnitPrice || c.UnitPrice > QuotationPricing.MaxAmount)
+                    return Invalid("customComponents", "The unit price must be a positive whole VND amount within the supported range.");
+                if (c.Kind?.Trim().ToUpperInvariant() is not ("PARTS" or "LABOR")) return Invalid("customComponents", "Kind must be PARTS or LABOR.");
+            }
             if (line.Components.Any(c => c.ProductId == Guid.Empty || c.Quantity <= 0 || c.Quantity > MaxQuantity))
                 return Invalid("lines", $"Each product needs an id and a quantity above 0 and at most {MaxQuantity:0}.");
             if (line.Components.Select(c => c.ProductId).Distinct().Count() != line.Components.Count)
@@ -79,6 +93,9 @@ public sealed partial class ServiceQuotationHandlers
                 components.Add(new QuotationComponentSnapshot(product.ProductId, product.Sku, product.Name, ProductTypes.Normalize(product.ProductType), product.Unit,
                     product.UnitPrice, c.Quantity, QuotationPricing.LineTotal(c.Quantity, product.UnitPrice), kind));
             }
+            foreach (var c in line.CustomComponents ?? [])
+                components.Add(new QuotationComponentSnapshot(null, null, Text.Trim(c.Name, 200)!, null, "UNIT", c.UnitPrice, c.Quantity,
+                    QuotationPricing.LineTotal(c.Quantity, c.UnitPrice), c.Kind!.Trim().ToUpperInvariant(), "CUSTOM"));
             snapshots[line.ItemId] = components;
             priced.Add(new QuotationLineInput(line.ItemId, Text.Trim(line.Description, 300),
                 components.Where(c => c.Kind == "PARTS").Sum(c => c.Amount), components.Where(c => c.Kind == "LABOR").Sum(c => c.Amount)));

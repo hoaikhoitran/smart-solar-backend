@@ -362,6 +362,11 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
     private async Task<OperationResult<bool>?> AddReplacementsAsync(ServiceRequest request, IReadOnlyList<ReplacementInput> replacements, Guid technicianUserId,
         DateTimeOffset now, CancellationToken token)
     {
+        // Several devices (e.g. serialized panels) may be replaced in one report: serials are unique in the batch too, and a device is never replaced
+        // more times than its units (already pending replacements of earlier reports included).
+        var projectAssets = replacements.Count == 0 ? [] : await data.ListAssetsAsync(request.ProjectId, false, token);
+        var batchSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var batchUnits = new Dictionary<Guid, int>();
         foreach (var input in replacements)
         {
             var old = await data.FindAssetAsync(input.ReplacedAssetId, false, token);
@@ -374,8 +379,15 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             var model = Text.Trim(input.Model, 100);
             var serial = Text.Trim(input.SerialNumber, 100);
             var specifications = Text.Trim(input.Specifications, 500);
-            if (manufacturer is null || model is null || serial is null || specifications is null)
-                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "A replacement needs manufacturer, model, serial number and specifications.");
+            if (manufacturer is null || model is null || serial is null)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "A replacement needs manufacturer, model and serial number.");
+            var units = batchUnits[old.Id] = batchUnits.GetValueOrDefault(old.Id) + 1;
+            var pending = projectAssets.Count(a => a.ReplacesAssetId == old.Id && a.Status == InstalledAssetStatuses.PendingAcceptance);
+            if (pending + units > old.Quantity)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed,
+                    $"{old.SerialNumber ?? old.Model} already has a replacement waiting for the customer's acceptance; it cannot be replaced again.");
+            if (!batchSerials.Add($"{manufacturer}\u0001{serial}"))
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, $"Serial {serial} of {manufacturer} is listed twice in this report.");
             if (await data.SerialExistsAsync(manufacturer, serial, null, token))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, $"Serial {serial} of {manufacturer} is already registered.");
             data.Add(new InstalledAsset
