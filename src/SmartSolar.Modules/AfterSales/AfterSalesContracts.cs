@@ -44,6 +44,10 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     // ---- staff subscription visibility (read-only)
     /// <summary>One page of subscriptions (newest first) matching the filter, with contract, customer and payment context loaded once per page.</summary>
     Task<(IReadOnlyList<StaffSubscriptionRow> Rows, int Total)> PageStaffSubscriptionsAsync(SubscriptionFilter filter, int skip, int take, CancellationToken cancellationToken);
+    /// <summary>Whole solar panels the contract was signed for (its quotation's panel quantity, else Σ SOLAR_PANEL lines); null when unknown or fractional.</summary>
+    Task<int?> GetContractedPanelUnitsAsync(Guid contractId, CancellationToken cancellationToken);
+    /// <summary>True when the technician is the installation's responsible technician or holds a service visit on one of its requests.</summary>
+    Task<bool> IsTechnicianOfProjectAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken);
     Task<StaffSubscriptionRow?> GetStaffSubscriptionAsync(Guid subscriptionId, CancellationToken cancellationToken);
     /// <summary>Assets by id (any installation), untracked.</summary>
     Task<IReadOnlyList<InstalledAsset>> ListAssetsByIdAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);

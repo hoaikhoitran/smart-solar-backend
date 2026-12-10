@@ -155,7 +155,7 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
         if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
         var receipt = await payments.FindCashReceiptAsync(receiptId, cancellationToken);
         if (receipt is null) return Respond(SmartSolar.Modules.Common.Results.OperationResult<bool>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found."));
-        return receipt.Kind == CashReceiptKinds.ServiceQuotation
+        return receipt.Kind is CashReceiptKinds.ServiceQuotation or CashReceiptKinds.ServicePackage
             ? Respond(await afterSalesUrls.CashReceiptAsync(receipt, parsed, cancellationToken))
             : Respond(await documents.CashReceiptEvidenceUrlAsync(user, PaymentDeskRoles.ActorRole(User.IsInRole), receipt, parsed, cancellationToken));
     }

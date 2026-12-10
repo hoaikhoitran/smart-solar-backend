@@ -371,6 +371,9 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     }
 }
 
+                // Disaster protection (2026-12-10): an approved claim covers only equipment its own term protects (never unrelated or uncovered items).
+                if (decision.Coverage == ItemCoverages.DisasterProtection && await DisasterCoverageProblemAsync(request, claim!, asset, token) is { } disasterProblem)
+                    return Bad(disasterProblem);
                 // Snapshot of the equipment-warranty facts the decision was made with (later catalog or asset changes do not rewrite it).
                 item.EquipmentWarrantyMonths = asset?.WarrantyMonths;
                 item.EquipmentWarrantySource = asset?.WarrantySource;
@@ -398,6 +401,29 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             AfterSalesHistory.Notify(data, request.CustomerUserId, "COVERAGE_DECIDED", $"The diagnosis of {request.RequestNumber} was reviewed.", now, requestId);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Why an item cannot be covered by the request's approved disaster claim: the term must be this customer's paid term of this installation, in force at
+    /// the incident for the claimed disaster type (waiting period included), and the item's equipment must be of this installation; a PANEL-scope term
+    /// (full-contract or legacy partial) covers only the panel rows allocated to it. Null = coverable.
+    /// </summary>
+    private async Task<string?> DisasterCoverageProblemAsync(ServiceRequest request, DisasterClaim claim, Installations.InstalledAsset? asset, CancellationToken token)
+    {
+        var term = claim.SubscriptionId is { } termId ? await data.FindSubscriptionAsync(termId, false, token) : null;
+        var installation = await data.GetInstallationAsync(request.ProjectId, token);
+        if (term is null || term.Kind != ServicePackageKinds.DisasterProtection || term.CustomerUserId != request.CustomerUserId
+            || installation is null || term.ContractId != installation.ContractId)
+            return "The approved claim has no disaster-protection term of this customer's installation.";
+        if (term.StartsAt is null || term.Status is not (SubscriptionStatuses.Active or SubscriptionStatuses.Expired))
+            return "The disaster-protection term of the claim is not a paid term that has started.";
+        if (AfterSalesRules.DisasterIneligibility(term, claim.DisasterType, claim.IncidentOccurredAt, request.CreatedAt) is { } ineligible) return ineligible;
+        if (asset is not null && asset.ProjectId != request.ProjectId) return "The item's equipment does not belong to this installation.";
+        if (term.CoverageScope != CoverageScopes.Panel) return null;
+        if (asset is null) return "Per-panel disaster protection covers only its allocated panels: link the item to the damaged panel.";
+        return (await data.ListCoverageAllocationsAsync([term.Id], token)).Any(a => a.InstalledAssetId == asset.Id)
+            ? null
+            : $"{PanelCoverageRules.Describe(asset)} is not covered by the disaster-protection term of this claim.";
     }
 
     /// <summary>

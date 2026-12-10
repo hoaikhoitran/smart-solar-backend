@@ -83,7 +83,7 @@ public sealed class ServiceCustomerHandlers(
         {
             if (!DisasterTypes.All.Contains(input.DisasterType)) return Invalid("disasterType", $"Use one of {string.Join(", ", DisasterTypes.All)}.");
             if (input.IncidentOccurredAt is not { } incident || incident > now) return Invalid("incidentOccurredAt", "Give the date the incident happened (not in the future).");
-            claim = await NewClaimAsync(facts.ContractId, input.DisasterType, incident.ToUniversalTime(), now, cancellationToken, input.SuspectedAssetId);
+            claim = await NewClaimAsync(facts.ContractId, input.DisasterType, incident.ToUniversalTime(), now, cancellationToken, input.SuspectedAssetId, facts.ProjectId);
         }
 
         var evidence = await VerifiedEvidenceAsync(customerUserId, input.EvidenceFileIds ?? [], cancellationToken);
@@ -124,7 +124,7 @@ public sealed class ServiceCustomerHandlers(
     /// term's own (never multiplied by panels).
     /// </remarks>
     private async Task<DisasterClaim> NewClaimAsync(Guid contractId, string disasterType, DateTimeOffset incidentAt, DateTimeOffset now, CancellationToken token,
-        Guid? suspectedAssetId = null)
+        Guid? suspectedAssetId = null, Guid? projectId = null)
     {
         var terms = (await data.ListSubscriptionsForContractAsync(contractId, false, token))
             .Where(s => s.Kind == ServicePackageKinds.DisasterProtection && s.StartsAt is not null && s.Status is SubscriptionStatuses.Active or SubscriptionStatuses.Expired)
@@ -137,7 +137,13 @@ public sealed class ServiceCustomerHandlers(
         if (covering is null && panelTerms.Count > 0)
         {
             if (suspectedAssetId is not { } assetId)
-                scopeProblem = "Per-panel protection: identify the damaged panel (suspectedAssetId) so the claim is assessed under the term that covers it.";
+            {
+                // Full-contract protection (2026-12-10): a PANEL term holding every active panel unit of the installation covers the incident without a
+                // named panel; the technician identifies the damaged equipment and the Manager decides each item against the term's allocations.
+                covering = await FullContractTermAsync(panelTerms, projectId, token);
+                if (covering is null)
+                    scopeProblem = "Per-panel protection: identify the damaged panel (suspectedAssetId) so the claim is assessed under the term that covers it.";
+            }
             else
             {
                 allocation = (await data.ListCoverageAllocationsAsync(panelTerms.Select(t => t.Id).ToList(), token)).FirstOrDefault(a => a.InstalledAssetId == assetId);
@@ -153,6 +159,20 @@ public sealed class ServiceCustomerHandlers(
             Status = problem is null ? ClaimStatuses.Submitted : ClaimStatuses.NotEligible, DecisionReason = problem,
             CoveragePercent = covering?.CoveragePercent ?? 0, PerIncidentLimit = covering?.PerIncidentLimit ?? 0, CreatedAt = now, UpdatedAt = now,
         };
+    }
+
+    /// <summary>The PANEL-scope term whose allocations hold every active panel unit of the installation (full-contract coverage), or null.</summary>
+    private async Task<ServiceSubscription?> FullContractTermAsync(IReadOnlyList<ServiceSubscription> panelTerms, Guid? projectId, CancellationToken token)
+    {
+        if (projectId is not { } project) return null;
+        var active = PanelCoverageRules.ActivePanels(await data.ListAssetsAsync(project, false, token)).ToList();
+        if (active.Count == 0) return null;
+        var allocations = await data.ListCoverageAllocationsAsync(panelTerms.Select(t => t.Id).ToList(), token);
+        return panelTerms.FirstOrDefault(t =>
+        {
+            var held = allocations.Where(a => a.SubscriptionId == t.Id).GroupBy(a => a.InstalledAssetId).ToDictionary(g => g.Key, g => g.Sum(a => a.UnitCount));
+            return active.All(a => held.GetValueOrDefault(a.Id) >= a.Quantity);
+        });
     }
 
     /// <summary>The customer asks to handle a problem the technician noticed during maintenance: a separate FAULT request linked to that visit.</summary>

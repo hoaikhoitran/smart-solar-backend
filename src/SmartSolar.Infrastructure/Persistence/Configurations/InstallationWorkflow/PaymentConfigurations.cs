@@ -128,7 +128,8 @@ public sealed class CashReceiptSubmissionConfiguration : IEntityTypeConfiguratio
             // Exactly one context (2026-11-27 unified): an installment of a contract, or an after-sales quotation of a request.
             t.HasCheckConstraint("ck_cash_receipt_submission_context",
                 $"(kind = '{CashReceiptKinds.Installment}' AND contract_id IS NOT NULL AND contract_installment_id IS NOT NULL AND service_quotation_id IS NULL AND service_request_id IS NULL)"
-                + $" OR (kind = '{CashReceiptKinds.ServiceQuotation}' AND service_quotation_id IS NOT NULL AND service_request_id IS NOT NULL AND contract_id IS NULL AND contract_installment_id IS NULL)");
+                + $" OR (kind = '{CashReceiptKinds.ServiceQuotation}' AND service_quotation_id IS NOT NULL AND service_request_id IS NOT NULL AND contract_id IS NULL AND contract_installment_id IS NULL)"
+                + $" OR (kind = '{CashReceiptKinds.ServicePackage}' AND contract_id IS NOT NULL AND contract_installment_id IS NULL AND service_quotation_id IS NULL AND service_request_id IS NULL)");
             t.HasCheckConstraint("ck_cash_receipt_submission_number", "length(trim(receipt_number)) > 0");
             t.HasCheckConstraint("ck_cash_receipt_submission_review",
                 $"(status = '{CashReceiptStatuses.Submitted}') = (reviewed_at IS NULL)"

@@ -162,6 +162,24 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         return s is null ? null : (await StaffRowsAsync([s], cancellationToken))[0];
     }
 
+    public async Task<int?> GetContractedPanelUnitsAsync(Guid contractId, CancellationToken cancellationToken)
+    {
+        var quotationId = await Db.CustomerContracts.AsNoTracking().Where(c => c.Id == contractId).Select(c => (Guid?)c.QuotationId).FirstOrDefaultAsync(cancellationToken);
+        if (quotationId is null) return null;
+        var stored = await Db.Quotations.AsNoTracking().Where(q => q.Id == quotationId).Select(q => q.PanelQuantity).FirstOrDefaultAsync(cancellationToken);
+        if (stored is > 0) return stored;
+        var lines = await Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync(cancellationToken);
+        var (count, problem) = SmartSolar.Modules.Quotations.QuotationPackageRules.PanelCount(lines);
+        return problem is null && count > 0 ? count : null;
+    }
+
+    public async Task<bool> IsTechnicianOfProjectAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken)
+        => await Db.InstallationProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.ResponsibleTechnicianUserId == technicianUserId, cancellationToken)
+           || await (from v in Db.ServiceVisits.AsNoTracking()
+                     join r in Db.ServiceRequests.AsNoTracking() on v.RequestId equals r.Id
+                     where r.ProjectId == projectId && v.TechnicianUserId == technicianUserId
+                     select v.Id).AnyAsync(cancellationToken);
+
     public async Task<IReadOnlyList<InstalledAsset>> ListAssetsByIdAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
     {
         var ids = assetIds.Distinct().ToList();

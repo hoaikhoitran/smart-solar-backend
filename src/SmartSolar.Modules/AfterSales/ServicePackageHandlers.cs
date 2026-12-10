@@ -41,6 +41,24 @@ public sealed record PurchaseInput(
 
 public sealed record PurchaseView(PaymentAttemptView Checkout, IReadOnlyList<Guid> SubscriptionIds);
 
+public static class PackagePaymentStates
+{
+    public const string AwaitingCashConfirmation = "AWAITING_CASH_CONFIRMATION";
+    public const string Paid = "PAID";
+}
+
+/// <summary>One package line of a package-only CASH order, as the collecting technician sees it.</summary>
+public sealed record PackagePaymentLineView(Guid SubscriptionId, string Kind, string PackageName, decimal Price, int? CoveredUnits);
+
+/// <summary>
+/// A package-only CASH order and its receipt review (same shape as the installment payment view). <see cref="PaymentState"/>: AWAITING_CASH_CONFIRMATION
+/// (pending; see <see cref="ReceiptStatus"/>), PAID, or the attempt status when it ended otherwise. <see cref="ReceiptStatus"/>: latest receipt state
+/// (SUBMITTED waiting for Sales, REJECTED send a new one, ACCEPTED) or null. <see cref="CurrentCashReceipt"/> / <see cref="CashReceipts"/> (oldest first):
+/// technician only, null for the customer.
+/// </summary>
+public sealed record PackagePaymentView(Guid PaymentAttemptId, Guid ContractId, decimal Amount, string PaymentState, string? ReceiptStatus, PaymentAttemptView Payment,
+    IReadOnlyList<PackagePaymentLineView> Packages, CashReceiptView? CurrentCashReceipt, IReadOnlyList<CashReceiptView>? CashReceipts);
+
 /// <summary>
 /// When a purchased term starts and ends. A term starts once its payment is verified AND the installation is handed over: at the later
 /// of the two, or — for a renewal bought before the current term ends — exactly when the current term ends (continuous renewal, no new
@@ -490,6 +508,11 @@ if (packages.Count == 0)
 
 
         var now = time.GetUtcNow();
+        // Full-contract disaster protection (2026-12-10): sold only PER_PANEL; installation-wide (flat-price) disaster packages are no longer sold.
+        // Terms already bought keep their coverage and claims unchanged.
+        if (packages.FirstOrDefault(p => p.Kind == ServicePackageKinds.DisasterProtection && p.PricingUnit != PackagePricingUnits.PerPanel) is { } legacyDisaster)
+            return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.PricingUnitMismatch,
+                $"{legacyDisaster.Name} is an installation-wide disaster package; disaster protection is now sold per panel for the whole contract.");
         var perPanel = packages.Where(p => p.PricingUnit == PackagePricingUnits.PerPanel).ToList();
         var panelPlan = new Dictionary<Guid, (List<ServiceCoverageAllocation> Allocations, int Units, Guid? Renews)>();
         if (perPanel.Count == 0 && (input.Quantity is not null || input.TargetAssets is not null || input.RenewsSubscriptionId is not null))
@@ -650,6 +673,33 @@ if (packages.Count == 0)
                 return Fail(AfterSalesErrorCodes.TermOverlap,
                     $"The {package.Kind} package included in the installation contract is not provisioned yet (reconciliation pending); it is not sold again.");
             var targets = input.TargetAssets?.ToList();
+            var fullContract = package.Kind == ServicePackageKinds.DisasterProtection;
+            if (fullContract)
+            {
+                // Full-contract disaster protection (2026-12-10): the backend covers every active panel unit of the installation; the customer never
+                // picks panels or a partial quantity. The installed units must match the contracted panel quantity when the contract states one.
+                var full = panels.Values.Select(a => new AssetUnitsInput(a.Id, a.Quantity)).ToList();
+                var installed = full.Sum(t => t.Units);
+                if (installed == 0)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "The installation has no active installed panel to protect.");
+                var contracted = await data.GetContractedPanelUnitsAsync(contract.ContractId, cancellationToken);
+                if (contracted is null)
+                    return Fail(AfterSalesErrorCodes.InvalidState,
+                        "The contracted panel quantity cannot be determined for this contract; staff must record it before disaster protection can be sold.",
+                        new { contractedUnits = (int?)null, installedUnits = installed });
+                if (contracted != installed)
+                    return Fail(AfterSalesErrorCodes.InvalidState,
+                        $"The contract states {contracted} panel(s) but {installed} active panel unit(s) are registered; staff must reconcile the installed equipment first.",
+                        new { contractedUnits = contracted, installedUnits = installed });
+                var only = packages.Count == 1;
+                if (only && targets is { Count: > 0 } && !SameUnits(targets, full))
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                        "Disaster protection covers every panel of the contract; do not select panels or a partial quantity.", new { requiredUnits = installed });
+                if (only && input.Quantity is { } q && q != installed)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"Disaster protection covers all {installed} panel unit(s) of the contract.",
+                        new { requiredUnits = installed });
+                targets = full;
+            }
             Guid? renews = null;
             if (input.RenewsSubscriptionId is { } renewedId)
             {
@@ -710,12 +760,117 @@ if (packages.Count == 0)
                 });
             }
             var units = allocations.Sum(a => a.UnitCount);
-            if (input.Quantity is { } quantity && quantity != units)
+            if (!fullContract && input.Quantity is { } quantity && quantity != units)
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"quantity ({quantity}) must equal the units of targetAssets ({units}).");
             plan[package.Id] = (allocations, units, renews);
         }
         return OperationResult<Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>>.Ok(plan);
     }
+
+    // ================================================================== Technician: cash collection of a package order (2026-12-10)
+
+    /// <summary>
+    /// Open package-only CASH orders of an installation the technician serves (responsible technician, or a service visit on it). Contract + package
+    /// cash orders are not listed: they follow the contract's cash confirmation.
+    /// </summary>
+    public async Task<OperationResult<IReadOnlyList<PackagePaymentView>>> ListCashPackagePaymentsAsync(Guid technicianUserId, Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
+        if (installation is null)
+            return OperationResult<IReadOnlyList<PackagePaymentView>>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
+        var list = new List<PackagePaymentView>();
+        foreach (var group in (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
+                     .Where(s => s.Status == SubscriptionStatuses.AwaitingPayment && s.CurrentPaymentAttemptId is not null).GroupBy(s => s.CurrentPaymentAttemptId!.Value))
+            if (await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, group.Key, group.ToList(), true, cancellationToken) is { } view
+                && view.PaymentState == PackagePaymentStates.AwaitingCashConfirmation)
+                list.Add(view);
+        return OperationResult<IReadOnlyList<PackagePaymentView>>.Ok(list);
+    }
+
+    /// <summary>One package-only CASH order of the installation (any state, e.g. after acceptance) with its full receipt history.</summary>
+    public async Task<OperationResult<PackagePaymentView>> GetPackagePaymentForTechnicianAsync(Guid technicianUserId, Guid projectId, Guid attemptId,
+        CancellationToken cancellationToken)
+    {
+        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
+        var view = installation is null ? null : await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, null, true, cancellationToken);
+        return view is null ? PackagePaymentNotFound<PackagePaymentView>() : OperationResult<PackagePaymentView>.Ok(view);
+    }
+
+    /// <summary>The customer's own package-only CASH order: payment and receipt-review state (no receipt photos, numbers or staff notes).</summary>
+    public async Task<OperationResult<PackagePaymentView>> GetPackagePaymentForCustomerAsync(Guid customerUserId, Guid attemptId, CancellationToken cancellationToken)
+    {
+        var lines = (await data.ListSubscriptionsForCustomerAsync(customerUserId, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
+        var view = lines.Count == 0 ? null : await PackagePaymentAsync(customerUserId, lines[0].ContractId, attemptId, lines, false, cancellationToken);
+        return view is null ? PackagePaymentNotFound<PackagePaymentView>() : OperationResult<PackagePaymentView>.Ok(view);
+    }
+
+    /// <summary>A receipt of this installation's package order, for its photo URL (technician serving the installation); otherwise 404.</summary>
+    public async Task<OperationResult<CashReceiptSubmission>> FindPackageCashReceiptForTechnicianAsync(Guid technicianUserId, Guid projectId, Guid attemptId,
+        Guid receiptId, CancellationToken cancellationToken)
+    {
+        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
+        var receipt = installation is null ? null : await payments.FindCashReceiptAsync(receiptId, cancellationToken);
+        return receipt is null || receipt.Kind != CashReceiptKinds.ServicePackage || receipt.PaymentAttemptId != attemptId || receipt.ContractId != installation!.ContractId
+            ? OperationResult<CashReceiptSubmission>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found.")
+            : OperationResult<CashReceiptSubmission>.Ok(receipt);
+    }
+
+    /// <summary>
+    /// The technician sends the photographed physical receipt of the cash taken for a package-only CASH order (amount = the order's amount, set by the
+    /// server). Nothing is paid here: the payment stays PENDING until Sales (Admin fallback) accepts the receipt in the unified queue; after a rejection
+    /// the technician sends a corrected receipt for the same payment (no new payment, no second collection).
+    /// </summary>
+    public async Task<OperationResult<PackagePaymentView>> SubmitPackageCashReceiptAsync(Guid technicianUserId, Guid projectId, Guid attemptId, CashReceiptInput input,
+        CancellationToken cancellationToken)
+    {
+        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
+        if (installation is null) return OperationResult<PackagePaymentView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
+        var ordered = (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
+            .Where(s => s.CurrentPaymentAttemptId == attemptId && s.Status == SubscriptionStatuses.AwaitingPayment).ToList();
+        if (ordered.Count == 0) return PackagePaymentNotFound<PackagePaymentView>();
+        var sent = await payments.SubmitCashReceiptAsync(technicianUserId, CashReceiptContext.ForServicePackage(installation.ContractId), attemptId, input, cancellationToken);
+        if (!sent.Succeeded) return sent.As<PackagePaymentView>();
+        var now = time.GetUtcNow();
+        foreach (var s in ordered)
+            AfterSalesHistory.Record(data, EventSubjects.Subscription, s.Id, "CASH_RECEIPT_SUBMITTED", technicianUserId,
+                $"receipt {sent.Value!.ReceiptNumber}, {sent.Value.Amount:0} VND (waiting for Sales review)", now);
+        AfterSalesHistory.Notify(data, installation.CustomerUserId, "CASH_RECEIPT_SUBMITTED",
+            $"Your cash payment of {sent.Value!.Amount:0} VND for service packages was recorded by the technician and is waiting for confirmation.", now);
+        await data.SaveChangesAsync(cancellationToken);
+        return OperationResult<PackagePaymentView>.Ok((await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, ordered, true,
+            cancellationToken))!);
+    }
+
+    /// <summary>The order view of a package-only CASH attempt of the contract; null when it is not one (online, contract line, other contract).</summary>
+    private async Task<PackagePaymentView?> PackagePaymentAsync(Guid customerUserId, Guid contractId, Guid attemptId, IReadOnlyList<ServiceSubscription>? lines,
+        bool withReceipts, CancellationToken cancellationToken)
+    {
+        lines ??= (await data.ListSubscriptionsForContractAsync(contractId, false, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
+        if (lines.Count == 0 || lines.Any(s => s.ContractId != contractId)) return null;
+        var attempt = await payments.GetAttemptForCustomerAsync(customerUserId, attemptId, reconcile: false, cancellationToken);
+        if (attempt is null || attempt.Method != PaymentMethods.Cash || attempt.ContractId is not null) return null;
+        var receipts = (await payments.ListCashReceiptsAsync([attemptId], cancellationToken)).Select(CashReceiptView.From).ToList();
+        var current = receipts.LastOrDefault(r => r.Status == CashReceiptStatuses.Submitted) ?? receipts.LastOrDefault(r => r.Status == CashReceiptStatuses.Accepted)
+                      ?? receipts.LastOrDefault();
+        var state = attempt.Status == PaymentStatuses.Paid ? PackagePaymentStates.Paid
+            : PaymentStatuses.Payable.Contains(attempt.Status) ? PackagePaymentStates.AwaitingCashConfirmation : attempt.Status;
+        return new PackagePaymentView(attemptId, contractId, attempt.Amount, state, current?.Status, attempt,
+            lines.Select(s => new PackagePaymentLineView(s.Id, s.Kind, s.PackageName, s.Price, s.CoveredUnits)).ToList(),
+            withReceipts ? current : null, withReceipts ? receipts : null);
+    }
+
+    private static OperationResult<T> PackagePaymentNotFound<T>()
+        => OperationResult<T>.Fail(PaymentErrorCodes.AttemptNotFound, "There is no package cash payment with this id.");
+
+    private async Task<InstallationFacts?> TechnicianInstallationAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken)
+        => await data.GetInstallationAsync(projectId, cancellationToken) is { } installation
+           && await data.IsTechnicianOfProjectAsync(technicianUserId, projectId, cancellationToken)
+            ? installation
+            : null;
+
+    private static bool SameUnits(IReadOnlyList<AssetUnitsInput> a, IReadOnlyList<AssetUnitsInput> b)
+        => a.GroupBy(t => t.AssetId).Select(g => (g.Key, g.Sum(t => t.Units))).OrderBy(x => x.Key).SequenceEqual(b.Select(t => (t.AssetId, t.Units)).OrderBy(x => x.AssetId));
 
     public async Task<IReadOnlyList<SubscriptionView>> ListForCustomerAsync(Guid customerUserId, CancellationToken cancellationToken)
     {

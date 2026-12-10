@@ -222,6 +222,12 @@ public sealed class CustomerAfterSalesController(
         => CurrentUserId() is { } user ? Ok(Contracts.ApiResponse<object>.Success(await packages.ListForCustomerAsync(user, cancellationToken), HttpContext.GetTraceId()))
             : UnauthorizedFailure();
 
+    /// <summary>A package-only CASH order: paymentState and receiptStatus (SUBMITTED / REJECTED / ACCEPTED); receipt details stay with staff.</summary>
+    [HttpGet("package-payments/{attemptId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.PaymentStatusPolicy)]
+    public async Task<IActionResult> PackagePayment(Guid attemptId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.GetPackagePaymentForCustomerAsync(user, attemptId, cancellationToken)) : UnauthorizedFailure();
+
     [HttpPost("subscriptions/{subscriptionId:guid}/cancel")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> CancelSubscription(Guid subscriptionId, [FromBody] ReasonRequest body, CancellationToken cancellationToken)
@@ -353,6 +359,52 @@ public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandler
 }
 
 /// <summary>Technician: assigned after-sales visits only.</summary>
+/// <summary>
+/// Technician: cash collection of a customer's package-only CASH order (2026-12-10). The receipt joins the unified queue
+/// <c>/api/manager/payments/cash-receipts</c> (kind SERVICE_PACKAGE); only Sales (Admin fallback) accepting it pays the order.
+/// </summary>
+[ApiController]
+[Route("api/technicians/me/after-sales/projects/{projectId:guid}/package-payments")]
+[Authorize(Roles = RoleCodes.Technician)]
+[RequireFeature(FeatureOptions.InstallationWorkflow)]
+public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers packages, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
+{
+    [HttpGet]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> List(Guid projectId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.ListCashPackagePaymentsAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>One order (any state) with the latest receipt, its revision / review reason and every earlier submission.</summary>
+    [HttpGet("{attemptId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Get(Guid projectId, Guid attemptId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.GetPackagePaymentForTechnicianAsync(user, projectId, attemptId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>Short-lived URL of the photo of one of this order's receipts (<c>disposition</c> inline | attachment); <c>Cache-Control: no-store</c>.</summary>
+    [HttpGet("{attemptId:guid}/cash-receipts/{receiptId:guid}/evidence/url")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid projectId, Guid attemptId, Guid receiptId, [FromQuery] string? disposition,
+        CancellationToken cancellationToken)
+    {
+        NoStore();
+        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
+        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
+        var receipt = await packages.FindPackageCashReceiptForTechnicianAsync(user, projectId, attemptId, receiptId, cancellationToken);
+        if (!receipt.Succeeded) return Respond(receipt);
+        return Respond(await evidenceUrls.CashReceiptAsync(receipt.Value!, parsed, cancellationToken));
+    }
+
+    /// <summary>Sends (or, after a rejection, re-sends) the photographed receipt. The payment stays PENDING until Sales/Admin accepts it.</summary>
+    [HttpPost("{attemptId:guid}/cash-receipt")]
+    [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
+    public async Task<IActionResult> SubmitCashReceipt(Guid projectId, Guid attemptId, [FromBody] Contracts.InstallationWorkflow.CashReceiptRequest request,
+        CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await packages.SubmitPackageCashReceiptAsync(user, projectId, attemptId, new CashReceiptInput(request.PaymentAttemptId ?? attemptId,
+                request.ReceiptNumber, request.EvidenceFileId ?? Guid.Empty, request.CollectedAt, request.Note), cancellationToken))
+            : UnauthorizedFailure();
+}
+
 [ApiController]
 [Route("api/technicians/me/after-sales/visits")]
 [Authorize(Roles = RoleCodes.Technician)]
