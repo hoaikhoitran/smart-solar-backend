@@ -693,6 +693,11 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
         var attempt = await unitOfWork.FindAttemptAsync(attemptId, false, cancellationToken);
         if (attempt is null || attempt.Provider != PaymentProviders.Cash)
             return OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.AttemptNotFound, "Cash payment was not found.");
+        // Package-only cash orders (2026-12-10) are paid only through a technician receipt accepted in the queue: no direct confirmation.
+        if (attempt.ContractId is null && await unitOfWork.GetItemsAsync(attempt.Id, false, cancellationToken) is { Count: > 0 } packageLines
+            && packageLines.All(l => l.SubscriptionId != null))
+            return OperationResult<PaymentAttemptView>.Fail(CashReceiptErrorCodes.ReceiptRequired,
+                "Service-package cash is confirmed only by accepting the technician's receipt in the cash receipt queue.");
         if (attempt.ContractId is { } contractId)
         {
             // The contract route confirms the contract's pending cash choice: it must be this attempt (not a newer or an older one).
@@ -858,9 +863,13 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
         if (attempt.Status == PaymentStatuses.Paid) return OperationResult<CashReceiptView>.Fail(PaymentErrorCodes.AlreadyPaid, "This cash payment was already confirmed.");
         if (attempt.Status != PaymentStatuses.Pending) return OperationResult<CashReceiptView>.Fail(PaymentErrorCodes.CashNotSelected, "The cash choice was cancelled.");
         var lines = await unitOfWork.GetItemsAsync(attempt.Id, false, cancellationToken);
-        var matches = context.Kind == CashReceiptKinds.Installment
-            ? lines.Count > 0 && lines.All(l => l.ContractInstallmentId == context.ContractInstallmentId)
-            : lines.Count > 0 && lines.All(l => l.QuotationId == context.ServiceQuotationId);
+        var matches = context.Kind switch
+        {
+            CashReceiptKinds.Installment => lines.Count > 0 && lines.All(l => l.ContractInstallmentId == context.ContractInstallmentId),
+            // Package-only cash order (no contract line): every line pays a subscription (the caller checked they belong to the contract).
+            CashReceiptKinds.ServicePackage => lines.Count > 0 && attempt.ContractId is null && lines.All(l => l.SubscriptionId != null),
+            _ => lines.Count > 0 && lines.All(l => l.QuotationId == context.ServiceQuotationId),
+        };
         if (!matches)
             return OperationResult<CashReceiptView>.Fail(CashReceiptErrorCodes.ContextMismatch, "This cash payment does not pay the item the receipt is sent for.");
         var collectedAt = (input.CollectedAt ?? now).ToUniversalTime();
@@ -1032,6 +1041,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     private static StaffCashReceiptView StaffView(CashReceiptRow r) => new(CashReceiptView.From(r.Receipt), r.ContractNumber, r.InstallmentSequence, r.InstallmentKind,
         r.CustomerUserId, r.CustomerName, r.CollectedByName, r.PaymentStatus,
         r.Receipt.Kind == CashReceiptKinds.ServiceQuotation ? CashReceiptContexts.AfterSalesQuotation
+            : r.Receipt.Kind == CashReceiptKinds.ServicePackage ? CashReceiptContexts.AfterSalesPackage
             : r.InstallmentKind == "BALANCE" ? CashReceiptContexts.InstallationBalance : CashReceiptContexts.InstallationDeposit,
         r.Receipt.ServiceRequestId, r.ServiceRequestNumber, r.ServiceRequestKind, r.Receipt.ServiceQuotationId, r.QuotationVersion);
 

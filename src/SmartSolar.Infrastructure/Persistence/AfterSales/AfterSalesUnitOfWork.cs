@@ -133,6 +133,89 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             x.PropertySiteId, x.HandoverAt, x.Asset.ProductId is { } id ? products.GetValueOrDefault(id) : null)).ToList(), total);
     }
 
+    // ------------------------------------------------------------------ staff subscription visibility (read-only)
+
+    public async Task<(IReadOnlyList<StaffSubscriptionRow> Rows, int Total)> PageStaffSubscriptionsAsync(SubscriptionFilter filter, int skip, int take,
+        CancellationToken cancellationToken)
+    {
+        // An asset is covered by a PANEL term through an allocation row, and by a legacy INSTALLATION term through its installation.
+        Guid? assetProject = filter.AssetId is { } assetId
+            ? await Db.InstalledAssets.AsNoTracking().Where(a => a.Id == assetId).Select(a => (Guid?)a.ProjectId).FirstOrDefaultAsync(cancellationToken) ?? Guid.Empty
+            : null;
+        var query = Db.ServiceSubscriptions.AsNoTracking()
+            .Where(s => (filter.CustomerUserId == null || s.CustomerUserId == filter.CustomerUserId)
+                        && (filter.ContractId == null || s.ContractId == filter.ContractId)
+                        && (filter.ProjectId == null || s.ProjectId == filter.ProjectId)
+                        && (filter.Kind == null || s.Kind == filter.Kind)
+                        && (filter.Status == null || s.Status == filter.Status)
+                        && (filter.AssetId == null
+                            || Db.ServiceCoverageAllocations.Any(a => a.SubscriptionId == s.Id && a.InstalledAssetId == filter.AssetId)
+                            || (s.CoverageScope == CoverageScopes.Installation && s.ProjectId == assetProject)));
+        var total = await query.CountAsync(cancellationToken);
+        var page = await query.OrderByDescending(s => s.CreatedAt).ThenByDescending(s => s.Id).Skip(skip).Take(take).ToListAsync(cancellationToken);
+        return (await StaffRowsAsync(page, cancellationToken), total);
+    }
+
+    public async Task<StaffSubscriptionRow?> GetStaffSubscriptionAsync(Guid subscriptionId, CancellationToken cancellationToken)
+    {
+        var s = await Db.ServiceSubscriptions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == subscriptionId, cancellationToken);
+        return s is null ? null : (await StaffRowsAsync([s], cancellationToken))[0];
+    }
+
+    public async Task<int?> GetContractedPanelUnitsAsync(Guid contractId, CancellationToken cancellationToken)
+    {
+        var quotationId = await Db.CustomerContracts.AsNoTracking().Where(c => c.Id == contractId).Select(c => (Guid?)c.QuotationId).FirstOrDefaultAsync(cancellationToken);
+        if (quotationId is null) return null;
+        var stored = await Db.Quotations.AsNoTracking().Where(q => q.Id == quotationId).Select(q => q.PanelQuantity).FirstOrDefaultAsync(cancellationToken);
+        if (stored is > 0) return stored;
+        var lines = await Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync(cancellationToken);
+        var (count, problem) = SmartSolar.Modules.Quotations.QuotationPackageRules.PanelCount(lines);
+        return problem is null && count > 0 ? count : null;
+    }
+
+    public async Task<bool> IsTechnicianOfProjectAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken)
+        => await Db.InstallationProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.ResponsibleTechnicianUserId == technicianUserId, cancellationToken)
+           || await (from v in Db.ServiceVisits.AsNoTracking()
+                     join r in Db.ServiceRequests.AsNoTracking() on v.RequestId equals r.Id
+                     where r.ProjectId == projectId && v.TechnicianUserId == technicianUserId
+                     select v.Id).AnyAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<InstalledAsset>> ListAssetsByIdAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
+    {
+        var ids = assetIds.Distinct().ToList();
+        return ids.Count == 0 ? [] : await Db.InstalledAssets.AsNoTracking().Where(a => ids.Contains(a.Id)).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Contract, customer and payment context of a page: one query per kind of data, never per subscription.</summary>
+    private async Task<IReadOnlyList<StaffSubscriptionRow>> StaffRowsAsync(IReadOnlyList<ServiceSubscription> page, CancellationToken cancellationToken)
+    {
+        if (page.Count == 0) return [];
+        var subscriptionIds = page.Select(s => s.Id).ToList();
+        var contractIds = page.Select(s => s.ContractId).Distinct().ToList();
+        var customerIds = page.Select(s => s.CustomerUserId).Distinct().ToList();
+        var contracts = await Db.CustomerContracts.AsNoTracking().Where(c => contractIds.Contains(c.Id))
+            .Select(c => new { c.Id, c.ContractNumber, c.Status }).ToDictionaryAsync(c => c.Id, cancellationToken);
+        var customers = await Db.UserAccounts.AsNoTracking().Where(u => customerIds.Contains(u.Id))
+            .Select(u => new { u.Id, u.FullName, u.Email }).ToDictionaryAsync(u => u.Id, cancellationToken);
+        var lines = await (
+                from i in Db.PaymentAttemptItems.AsNoTracking()
+                join a in Db.PaymentAttempts.AsNoTracking() on i.PaymentAttemptId equals a.Id
+                where i.SubscriptionId != null && subscriptionIds.Contains(i.SubscriptionId.Value)
+                select new { Item = i, Attempt = a })
+            .ToListAsync(cancellationToken);
+        var bySubscription = lines.ToLookup(l => l.Item.SubscriptionId!.Value);
+        return page.Select(s =>
+        {
+            var candidates = bySubscription[s.Id].ToList();
+            var line = candidates.FirstOrDefault(l => l.Item.Status == PaymentItemStatuses.Settled)
+                       ?? candidates.FirstOrDefault(l => l.Attempt.Id == s.CurrentPaymentAttemptId)
+                       ?? candidates.OrderByDescending(l => l.Attempt.CreatedAt).FirstOrDefault();
+            var contract = contracts.GetValueOrDefault(s.ContractId);
+            var customer = customers.GetValueOrDefault(s.CustomerUserId);
+            return new StaffSubscriptionRow(s, contract?.ContractNumber, contract?.Status, customer?.FullName, customer?.Email, line?.Item, line?.Attempt);
+        }).ToList();
+    }
+
     public async Task<IReadOnlyDictionary<Guid, Guid>> GetReplacedByAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
     {
         var ids = assetIds.Distinct().ToList();

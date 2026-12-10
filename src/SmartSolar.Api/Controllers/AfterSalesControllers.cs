@@ -222,6 +222,12 @@ public sealed class CustomerAfterSalesController(
         => CurrentUserId() is { } user ? Ok(Contracts.ApiResponse<object>.Success(await packages.ListForCustomerAsync(user, cancellationToken), HttpContext.GetTraceId()))
             : UnauthorizedFailure();
 
+    /// <summary>A package-only CASH order: paymentState and receiptStatus (SUBMITTED / REJECTED / ACCEPTED); receipt details stay with staff.</summary>
+    [HttpGet("package-payments/{attemptId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.PaymentStatusPolicy)]
+    public async Task<IActionResult> PackagePayment(Guid attemptId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.GetPackagePaymentForCustomerAsync(user, attemptId, cancellationToken)) : UnauthorizedFailure();
+
     [HttpPost("subscriptions/{subscriptionId:guid}/cancel")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> CancelSubscription(Guid subscriptionId, [FromBody] ReasonRequest body, CancellationToken cancellationToken)
@@ -270,11 +276,14 @@ public sealed class TechnicianAfterSalesQuotationsController(ServiceQuotationHan
     public async Task<IActionResult> Issue(Guid requestId, [FromBody] TechnicianQuotationRequest body, CancellationToken cancellationToken)
     {
         if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (body.Lines is not { Count: > 0 } lines || lines.Any(l => l.ItemId is null || l.Components is not { Count: > 0 }
-                                                                      || l.Components.Any(c => c.ProductId is null || c.Quantity is null)))
-            return Invalid("lines", "Give lines with 'itemId' and 'components' [{ productId, quantity }].");
+        if (body.Lines is not { Count: > 0 } lines || lines.Any(l => l.ItemId is null || (l.Components?.Count ?? 0) + (l.CustomComponents?.Count ?? 0) == 0
+                                                                      || (l.Components ?? []).Any(c => c.ProductId is null || c.Quantity is null)
+                                                                      || (l.CustomComponents ?? []).Any(c => c.Quantity is null || c.UnitPrice is null)))
+            return Invalid("lines", "Give lines with 'itemId' and 'components' [{ productId, quantity }] and/or 'customComponents' [{ name, quantity, unitPrice, kind }].");
         var input = new TechnicianQuotationInput(lines.Select(l => new TechnicianQuotationLineInput(l.ItemId!.Value,
-            l.Components!.Select(c => new QuotationComponentInput(c.ProductId!.Value, c.Quantity!.Value)).ToList(), l.Description)).ToList(), body.RepairWarrantyMonths, body.Note);
+            (l.Components ?? []).Select(c => new QuotationComponentInput(c.ProductId!.Value, c.Quantity!.Value)).ToList(), l.Description,
+            (l.CustomComponents ?? []).Select(c => new CustomComponentInput(c.Name, c.Quantity!.Value, c.UnitPrice!.Value, c.Kind)).ToList())).ToList(),
+            body.RepairWarrantyMonths, body.Note);
         return Respond(await quotations.IssueByTechnicianAsync(user, requestId, input, cancellationToken), StatusCodes.Status201Created);
     }
 
@@ -353,6 +362,52 @@ public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandler
 }
 
 /// <summary>Technician: assigned after-sales visits only.</summary>
+/// <summary>
+/// Technician: cash collection of a customer's package-only CASH order (2026-12-10). The receipt joins the unified queue
+/// <c>/api/manager/payments/cash-receipts</c> (kind SERVICE_PACKAGE); only Sales (Admin fallback) accepting it pays the order.
+/// </summary>
+[ApiController]
+[Route("api/technicians/me/after-sales/projects/{projectId:guid}/package-payments")]
+[Authorize(Roles = RoleCodes.Technician)]
+[RequireFeature(FeatureOptions.InstallationWorkflow)]
+public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers packages, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
+{
+    [HttpGet]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> List(Guid projectId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.ListCashPackagePaymentsAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>One order (any state) with the latest receipt, its revision / review reason and every earlier submission.</summary>
+    [HttpGet("{attemptId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Get(Guid projectId, Guid attemptId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await packages.GetPackagePaymentForTechnicianAsync(user, projectId, attemptId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>Short-lived URL of the photo of one of this order's receipts (<c>disposition</c> inline | attachment); <c>Cache-Control: no-store</c>.</summary>
+    [HttpGet("{attemptId:guid}/cash-receipts/{receiptId:guid}/evidence/url")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid projectId, Guid attemptId, Guid receiptId, [FromQuery] string? disposition,
+        CancellationToken cancellationToken)
+    {
+        NoStore();
+        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
+        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
+        var receipt = await packages.FindPackageCashReceiptForTechnicianAsync(user, projectId, attemptId, receiptId, cancellationToken);
+        if (!receipt.Succeeded) return Respond(receipt);
+        return Respond(await evidenceUrls.CashReceiptAsync(receipt.Value!, parsed, cancellationToken));
+    }
+
+    /// <summary>Sends (or, after a rejection, re-sends) the photographed receipt. The payment stays PENDING until Sales/Admin accepts it.</summary>
+    [HttpPost("{attemptId:guid}/cash-receipt")]
+    [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
+    public async Task<IActionResult> SubmitCashReceipt(Guid projectId, Guid attemptId, [FromBody] Contracts.InstallationWorkflow.CashReceiptRequest request,
+        CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await packages.SubmitPackageCashReceiptAsync(user, projectId, attemptId, new CashReceiptInput(request.PaymentAttemptId ?? attemptId,
+                request.ReceiptNumber, request.EvidenceFileId ?? Guid.Empty, request.CollectedAt, request.Note), cancellationToken))
+            : UnauthorizedFailure();
+}
+
 [ApiController]
 [Route("api/technicians/me/after-sales/visits")]
 [Authorize(Roles = RoleCodes.Technician)]
@@ -580,8 +635,27 @@ public sealed class SalesAfterSalesController(SalesTaskHandlers tasks, ServiceQu
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
 public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests, ServicePackageHandlers packages, SalesTaskHandlers tasks,
-    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage, EquipmentPickupHandlers pickups) : OperationResultControllerBase
+    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage, EquipmentPickupHandlers pickups,
+    StaffSubscriptionHandlers subscriptions) : OperationResultControllerBase
 {
+    /// <summary>Read-only: customer service subscriptions (standalone purchases and provisioned bundled terms), newest first, always paged. Filters combine (AND).</summary>
+    [HttpGet("subscriptions")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Subscriptions([FromQuery] Guid? customerUserId, [FromQuery] Guid? contractId, [FromQuery] Guid? projectId,
+        [FromQuery] Guid? assetId, [FromQuery] string? kind, [FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize,
+        CancellationToken cancellationToken)
+    {
+        var paging = SmartSolar.Modules.Common.Paging.PageRequest.Parse(page ?? 1, pageSize ?? SmartSolar.Modules.Common.Paging.PageRequest.DefaultPageSize);
+        if (!paging.Succeeded) return Respond(paging);
+        return Respond(await subscriptions.PageAsync(customerUserId, contractId, projectId, assetId, kind, status, paging.Value!, cancellationToken));
+    }
+
+    /// <summary>Read-only: one customer subscription with customer, contract, payment and covered panels.</summary>
+    [HttpGet("subscriptions/{subscriptionId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Subscription(Guid subscriptionId, CancellationToken cancellationToken)
+        => Respond(await subscriptions.GetAsync(subscriptionId, cancellationToken));
+
     /// <summary>Equipment pickup receipts of a request (staff view: approving actor of a replacement included).</summary>
     [HttpGet("requests/{requestId:guid}/pickup-receipts")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]

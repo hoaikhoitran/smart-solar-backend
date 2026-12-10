@@ -50,7 +50,9 @@ public sealed record IssueQuotationRequest(IReadOnlyList<QuotationLineRequest>? 
 
 /// <summary>Technician quotation: per diagnosed item, the catalog products (parts and priced labor) and quantities. No amount is accepted.</summary>
 public sealed record TechnicianQuotationRequest(IReadOnlyList<TechnicianQuotationLineRequest>? Lines, int? RepairWarrantyMonths, string? Note);
-public sealed record TechnicianQuotationLineRequest(Guid? ItemId, IReadOnlyList<QuotationComponentRequest>? Components, string? Description);
+public sealed record TechnicianQuotationLineRequest(Guid? ItemId, IReadOnlyList<QuotationComponentRequest>? Components, string? Description,
+    IReadOnlyList<CustomComponentRequest>? CustomComponents = null);
+public sealed record CustomComponentRequest(string? Name, decimal? Quantity, decimal? UnitPrice, string? Kind);
 public sealed record QuotationComponentRequest(Guid? ProductId, decimal? Quantity);
 public sealed record FollowUpRequest(DateTimeOffset ContactedAt, string? Result, string? Note, string? Outcome);
 

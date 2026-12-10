@@ -43,7 +43,9 @@ public static class CashReceiptKinds
 {
     public const string Installment = "INSTALLMENT";
     public const string ServiceQuotation = "SERVICE_QUOTATION";
-    public static readonly IReadOnlyList<string> All = [Installment, ServiceQuotation];
+    /// <summary>Standalone after-sales package purchase paid in cash (2026-12-10): only the package's contract is set; the payment lines name the subscriptions.</summary>
+    public const string ServicePackage = "SERVICE_PACKAGE";
+    public static readonly IReadOnlyList<string> All = [Installment, ServiceQuotation, ServicePackage];
 }
 
 /// <summary>What the payment line of a receipt must pay: one installment of a contract, or one after-sales quotation of a request.</summary>
@@ -51,6 +53,7 @@ public sealed record CashReceiptContext(string Kind, Guid? ContractId, Guid? Con
 {
     public static CashReceiptContext ForInstallment(Guid contractId, Guid installmentId) => new(CashReceiptKinds.Installment, contractId, installmentId, null, null);
     public static CashReceiptContext ForServiceQuotation(Guid quotationId, Guid requestId) => new(CashReceiptKinds.ServiceQuotation, null, null, quotationId, requestId);
+    public static CashReceiptContext ForServicePackage(Guid contractId) => new(CashReceiptKinds.ServicePackage, contractId, null, null, null);
 }
 
 public static class CashReceiptStatuses
@@ -84,6 +87,8 @@ public static class CashReceiptErrorCodes
     public const string EvidenceReused = "PAYMENT_CASH_RECEIPT_EVIDENCE_REUSED";
     /// <summary>The payment's lines do not pay the installment / quotation the receipt is sent for (409).</summary>
     public const string ContextMismatch = "PAYMENT_CASH_RECEIPT_CONTEXT_MISMATCH";
+    /// <summary>Service-package cash must come through a technician receipt reviewed in the queue; direct confirmation is refused (409).</summary>
+    public const string ReceiptRequired = "PAYMENT_CASH_RECEIPT_REQUIRED";
 }
 
 /// <summary>What the technician sends for one CASH payment.</summary>
@@ -115,6 +120,7 @@ public static class CashReceiptContexts
     public const string InstallationDeposit = "INSTALLATION_DEPOSIT";
     public const string InstallationBalance = "INSTALLATION_BALANCE";
     public const string AfterSalesQuotation = "AFTER_SALES_QUOTATION";
+    public const string AfterSalesPackage = "AFTER_SALES_PACKAGE";
 }
 
 /// <summary>

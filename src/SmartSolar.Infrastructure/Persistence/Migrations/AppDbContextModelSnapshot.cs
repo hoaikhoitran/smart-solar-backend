@@ -4353,8 +4353,6 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("installation_checklist_item", null, t =>
                         {
-                            t.HasCheckConstraint("ck_installation_checklist_item_evidence", "status <> 'SATISFIED' OR evidence_file_id IS NOT NULL");
-
                             t.HasCheckConstraint("ck_installation_checklist_item_status", "status IN ('PENDING', 'SATISFIED', 'NOT_APPLICABLE')");
                         });
                 });
@@ -6962,7 +6960,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_cash_receipt_submission_amount", "amount > 0");
 
-                            t.HasCheckConstraint("ck_cash_receipt_submission_context", "(kind = 'INSTALLMENT' AND contract_id IS NOT NULL AND contract_installment_id IS NOT NULL AND service_quotation_id IS NULL AND service_request_id IS NULL) OR (kind = 'SERVICE_QUOTATION' AND service_quotation_id IS NOT NULL AND service_request_id IS NOT NULL AND contract_id IS NULL AND contract_installment_id IS NULL)");
+                            t.HasCheckConstraint("ck_cash_receipt_submission_context", "(kind = 'INSTALLMENT' AND contract_id IS NOT NULL AND contract_installment_id IS NOT NULL AND service_quotation_id IS NULL AND service_request_id IS NULL) OR (kind = 'SERVICE_QUOTATION' AND service_quotation_id IS NOT NULL AND service_request_id IS NOT NULL AND contract_id IS NULL AND contract_installment_id IS NULL) OR (kind = 'SERVICE_PACKAGE' AND contract_id IS NOT NULL AND contract_installment_id IS NULL AND service_quotation_id IS NULL AND service_request_id IS NULL)");
 
                             t.HasCheckConstraint("ck_cash_receipt_submission_number", "length(trim(receipt_number)) > 0");
 

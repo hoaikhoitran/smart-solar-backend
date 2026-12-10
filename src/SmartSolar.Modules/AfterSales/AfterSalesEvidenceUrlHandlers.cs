@@ -44,7 +44,8 @@ public sealed class AfterSalesEvidenceUrlHandlers(IAfterSalesUnitOfWork data, IF
     public async Task<OperationResult<AttachedFileUrlView>> CashReceiptAsync(Payments.CashReceiptSubmission receipt, StorageUrlDisposition disposition,
         CancellationToken cancellationToken)
     {
-        if (receipt.ServiceRequestId is not { } requestId || await data.FindRequestAsync(requestId, false, cancellationToken) is null)
+        if (receipt.Kind != Payments.CashReceiptKinds.ServicePackage
+            && (receipt.ServiceRequestId is not { } requestId || await data.FindRequestAsync(requestId, false, cancellationToken) is null))
             return OperationResult<AttachedFileUrlView>.Fail(AfterSalesErrorCodes.RequestNotFound, "Service request was not found.");
         var file = await files.FindAsync(receipt.EvidenceFileId, cancellationToken);
         if (file is null) return OperationResult<AttachedFileUrlView>.Fail(FileErrorCodes.NotFound, "The receipt photo was not found.");

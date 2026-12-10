@@ -29,8 +29,29 @@ public sealed record EquipmentFilter(string? Serial, Guid? CustomerUserId, Guid?
 public sealed record EquipmentRow(InstalledAsset Asset, Guid ContractId, string ContractNumber, Guid CustomerUserId, string? CustomerName, Guid PropertySiteId,
     DateTimeOffset? HandoverAt, string? ProductName);
 
+/// <summary>Staff (Manager/Admin) subscription filter; every criterion is optional and they combine with AND. <see cref="Kind"/> and <see cref="Status"/> are already normalized.</summary>
+public sealed record SubscriptionFilter(Guid? CustomerUserId, Guid? ContractId, Guid? ProjectId, Guid? AssetId, string? Kind, string? Status);
+
+/// <summary>
+/// One subscription with its staff read context. <see cref="PaymentItem"/>/<see cref="PaymentAttempt"/>: the checkout line that pays this subscription
+/// (the settled one, else the current attempt's, else the newest); null for a bundled term (paid through its installation contract) or when none exists.
+/// </summary>
+public sealed record StaffSubscriptionRow(ServiceSubscription Subscription, string? ContractNumber, string? ContractStatus, string? CustomerName, string? CustomerEmail,
+    PaymentAttemptItem? PaymentItem, PaymentAttempt? PaymentAttempt);
+
 public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 {
+    // ---- staff subscription visibility (read-only)
+    /// <summary>One page of subscriptions (newest first) matching the filter, with contract, customer and payment context loaded once per page.</summary>
+    Task<(IReadOnlyList<StaffSubscriptionRow> Rows, int Total)> PageStaffSubscriptionsAsync(SubscriptionFilter filter, int skip, int take, CancellationToken cancellationToken);
+    /// <summary>Whole solar panels the contract was signed for (its quotation's panel quantity, else Σ SOLAR_PANEL lines); null when unknown or fractional.</summary>
+    Task<int?> GetContractedPanelUnitsAsync(Guid contractId, CancellationToken cancellationToken);
+    /// <summary>True when the technician is the installation's responsible technician or holds a service visit on one of its requests.</summary>
+    Task<bool> IsTechnicianOfProjectAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken);
+    Task<StaffSubscriptionRow?> GetStaffSubscriptionAsync(Guid subscriptionId, CancellationToken cancellationToken);
+    /// <summary>Assets by id (any installation), untracked.</summary>
+    Task<IReadOnlyList<InstalledAsset>> ListAssetsByIdAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);
+
     // ---- installations and assets
     Task<InstallationFacts?> GetInstallationAsync(Guid projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationFacts>> ListInstallationsForCustomerAsync(Guid customerUserId, CancellationToken cancellationToken);
