@@ -429,14 +429,11 @@ public sealed partial class InstallationHandlers(
         var status = update.Status?.Trim().ToUpperInvariant();
         if (status is not (ChecklistStatuses.Pending or ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable))
             return OperationResult<InstallationStaffView>.Fail(CommonErrorCodes.ValidationFailed, "Status must be PENDING, SATISFIED or NOT_APPLICABLE.");
+        // SATISFIED is the staff member's confirmation (2026-12-10): a document is optional, but a supplied one must be a verified project document.
         if (status is ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable && update.EvidenceFileId is { } documentId)
         {
             var verified = await files.RequireVerifiedAsync([documentId], FilePurposes.ProjectDocument, null, cancellationToken);
             if (!verified.Succeeded) return verified.As<InstallationStaffView>();
-        }
-        else if (status == ChecklistStatuses.Satisfied)
-        {
-            return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.EvidenceRequired, "A verified document is required to mark an item satisfied.");
         }
         var result = await MutateAsync(projectId, revision, null, async (project, now, token) =>
         {

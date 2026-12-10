@@ -309,7 +309,6 @@ public sealed class InstallationChecklistItemConfiguration : IEntityTypeConfigur
         {
             t.HasCheckConstraint("ck_installation_checklist_item_status",
                 $"status IN ('{ChecklistStatuses.Pending}', '{ChecklistStatuses.Satisfied}', '{ChecklistStatuses.NotApplicable}')");
-            t.HasCheckConstraint("ck_installation_checklist_item_evidence", $"status <> '{ChecklistStatuses.Satisfied}' OR evidence_file_id IS NOT NULL");
         });
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id");

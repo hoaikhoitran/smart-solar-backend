@@ -29,6 +29,7 @@ public static class AfterSalesModuleExtensions
         services.AddScoped<TechnicianServiceHandlers>();
         services.AddScoped<EquipmentPickupHandlers>();
         services.AddScoped<EquipmentLookupHandlers>();
+        services.AddScoped<StaffSubscriptionHandlers>();
         services.AddScoped<AfterSalesEvidenceUrlHandlers>();
         services.AddScoped<ServiceQuotationHandlers>();
         services.AddScoped<ServicePackageHandlers>();

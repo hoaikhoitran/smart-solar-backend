@@ -4353,8 +4353,6 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("installation_checklist_item", null, t =>
                         {
-                            t.HasCheckConstraint("ck_installation_checklist_item_evidence", "status <> 'SATISFIED' OR evidence_file_id IS NOT NULL");
-
                             t.HasCheckConstraint("ck_installation_checklist_item_status", "status IN ('PENDING', 'SATISFIED', 'NOT_APPLICABLE')");
                         });
                 });

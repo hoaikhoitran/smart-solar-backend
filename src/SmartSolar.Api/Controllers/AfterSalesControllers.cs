@@ -580,8 +580,27 @@ public sealed class SalesAfterSalesController(SalesTaskHandlers tasks, ServiceQu
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
 public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests, ServicePackageHandlers packages, SalesTaskHandlers tasks,
-    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage, EquipmentPickupHandlers pickups) : OperationResultControllerBase
+    AfterSalesEvidenceUrlHandlers evidenceUrls, PanelCoverageService coverage, EquipmentPickupHandlers pickups,
+    StaffSubscriptionHandlers subscriptions) : OperationResultControllerBase
 {
+    /// <summary>Read-only: customer service subscriptions (standalone purchases and provisioned bundled terms), newest first, always paged. Filters combine (AND).</summary>
+    [HttpGet("subscriptions")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Subscriptions([FromQuery] Guid? customerUserId, [FromQuery] Guid? contractId, [FromQuery] Guid? projectId,
+        [FromQuery] Guid? assetId, [FromQuery] string? kind, [FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize,
+        CancellationToken cancellationToken)
+    {
+        var paging = SmartSolar.Modules.Common.Paging.PageRequest.Parse(page ?? 1, pageSize ?? SmartSolar.Modules.Common.Paging.PageRequest.DefaultPageSize);
+        if (!paging.Succeeded) return Respond(paging);
+        return Respond(await subscriptions.PageAsync(customerUserId, contractId, projectId, assetId, kind, status, paging.Value!, cancellationToken));
+    }
+
+    /// <summary>Read-only: one customer subscription with customer, contract, payment and covered panels.</summary>
+    [HttpGet("subscriptions/{subscriptionId:guid}")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> Subscription(Guid subscriptionId, CancellationToken cancellationToken)
+        => Respond(await subscriptions.GetAsync(subscriptionId, cancellationToken));
+
     /// <summary>Equipment pickup receipts of a request (staff view: approving actor of a replacement included).</summary>
     [HttpGet("requests/{requestId:guid}/pickup-receipts")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
