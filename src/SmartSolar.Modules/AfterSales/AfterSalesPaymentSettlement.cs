@@ -46,9 +46,37 @@ public sealed class AfterSalesPaymentSettlement(IAfterSalesUnitOfWork data, Subs
             if (item.SubscriptionId is { } subscriptionId)
             {
                 var subscription = await data.FindSubscriptionAsync(subscriptionId, true, cancellationToken);
-                if (subscription is null || subscription.CurrentPaymentAttemptId != attempt.Id
-                    || subscription.Status is not (SubscriptionStatuses.AwaitingPayment or SubscriptionStatuses.CheckoutExpired))
-                    return "The package order no longer waits for this cash payment.";
+
+if (subscription is null ||
+    subscription.CurrentPaymentAttemptId != attempt.Id ||
+    subscription.Status is not
+        (SubscriptionStatuses.AwaitingPayment or
+         SubscriptionStatuses.CheckoutExpired))
+{
+    return "The package order no longer waits for this cash payment.";
+}
+
+if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
+{
+    await data.LockContractAsync(
+        subscription.ContractId, cancellationToken);
+
+    var allocations =
+        await data.ListCoverageAllocationsAsync(
+            [subscription.Id], cancellationToken);
+
+    var conflict = await PanelCoverageRules.ConflictAsync(
+        data,
+        subscription,
+        allocations,
+        now,
+        now,
+        cancellationToken);
+
+    if (conflict is not null)
+        return conflict;
+}
+
             }
             else if (item.QuotationId is { } quotationId)
             {

@@ -115,7 +115,14 @@ public static class ServicePackageKinds
 {
     public const string Maintenance = "MAINTENANCE";
     public const string DisasterProtection = "DISASTER_PROTECTION";
-    public static readonly IReadOnlyList<string> All = [Maintenance, DisasterProtection];
+    public const string WarrantyExtension = "WARRANTY_EXTENSION";
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        Maintenance,
+        DisasterProtection,
+        WarrantyExtension
+    ];
 }
 
 public static class DisasterTypes
@@ -421,6 +428,7 @@ public sealed class ServiceItem
 
 public static class ItemCoverages
 {
+    public const string WarrantyExtension = "WARRANTY_EXTENSION";
     /// <summary>Waiting for the Manager's decision.</summary>
     public const string Pending = "PENDING";
 
@@ -442,7 +450,16 @@ public static class ItemCoverages
     /// </summary>
     public const string ManufacturerWarranty = "MANUFACTURER_WARRANTY";
 
-    public static readonly IReadOnlyList<string> All = [Pending, InstallationWarranty, RepairWarranty, DisasterProtection, Chargeable, ManufacturerWarranty];
+    public static readonly IReadOnlyList<string> All =
+    [
+        Pending,
+        InstallationWarranty,
+        RepairWarranty,
+        DisasterProtection,
+        Chargeable,
+        ManufacturerWarranty,
+        WarrantyExtension
+    ];
 
     /// <summary>Coverages that need a customer quotation.</summary>
     public static bool NeedsQuotation(string coverage) => coverage is Chargeable or DisasterProtection;

@@ -181,12 +181,31 @@ public sealed class CustomerAfterSalesController(
     /// <summary>Buys packages (optionally together with the signed contract payment) and returns the PayOS checkout.</summary>
     [HttpPost("purchases")]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
-    public async Task<IActionResult> Purchase([FromBody] PurchaseRequest body, CancellationToken cancellationToken)
+
+    public async Task<IActionResult> Purchase(
+        [FromBody] PurchaseRequest body,
+        CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await packages.PurchaseAsync(user, new PurchaseInput(body.ContractId, body.MaintenancePackageId, body.DisasterPackageId, body.IncludeContract, body.PaymentMethod,
-                body.Quantity, body.TargetAssets?.Select(t => new AssetUnitsInput(t.AssetId, t.Units)).ToList(), body.RenewsSubscriptionId),
-                cancellationToken), StatusCodes.Status201Created)
-            : UnauthorizedFailure();
+            ? Respond(
+                await packages.PurchaseAsync(
+                    user,
+                    new PurchaseInput(
+                    body.ContractId,
+                    body.MaintenancePackageId,
+                    body.DisasterPackageId,
+                    body.IncludeContract,
+                    body.PaymentMethod,
+                    body.Quantity,
+                    body.TargetAssets?
+                        .Select(t => new AssetUnitsInput(
+                            t.AssetId, t.Units))
+                        .ToList(),
+                    body.RenewsSubscriptionId,
+                    body.WarrantyExtensionPackageId),
+                cancellationToken),
+            StatusCodes.Status201Created)
+        : UnauthorizedFailure();
+
 
     /// <summary>
     /// Per-panel purchase capacity of an owned installation: active installed panel rows (serialised or lot), units already covered per kind, units that can

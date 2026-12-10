@@ -1303,7 +1303,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("service_coverage_allocation", null, t =>
                         {
-                            t.HasCheckConstraint("ck_service_coverage_allocation_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION')");
+                            t.HasCheckConstraint("ck_service_coverage_allocation_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION', 'WARRANTY_EXTENSION')");
 
                             t.HasCheckConstraint("ck_service_coverage_allocation_units", "unit_count > 0");
                         });
@@ -1462,7 +1462,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("service_item", null, t =>
                         {
-                            t.HasCheckConstraint("ck_service_item_coverage", "coverage IN ('PENDING', 'INSTALLATION_WARRANTY', 'REPAIR_WARRANTY', 'DISASTER_PROTECTION', 'CHARGEABLE', 'MANUFACTURER_WARRANTY')");
+                            t.HasCheckConstraint("ck_service_item_coverage", "coverage IN ('PENDING', 'INSTALLATION_WARRANTY', 'REPAIR_WARRANTY', 'DISASTER_PROTECTION', 'CHARGEABLE', 'MANUFACTURER_WARRANTY', 'WARRANTY_EXTENSION')");
 
                             t.HasCheckConstraint("ck_service_item_equipment_warranty_source", "equipment_warranty_source IS NULL OR equipment_warranty_source IN ('CATALOG_PRODUCT', 'LEGACY_UNVERIFIED')");
 
@@ -1571,7 +1571,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_service_package_image_url_https", "image_url IS NULL OR image_url LIKE 'https://%'");
 
-                            t.HasCheckConstraint("ck_service_package_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION')");
+                            t.HasCheckConstraint("ck_service_package_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION', 'WARRANTY_EXTENSION')");
 
                             t.HasCheckConstraint("ck_service_package_maintenance", "kind <> 'MAINTENANCE' OR visit_months IS NOT NULL");
 
@@ -2115,7 +2115,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_service_subscription_coverage_scope", "coverage_scope IN ('INSTALLATION', 'PANEL')");
 
-                            t.HasCheckConstraint("ck_service_subscription_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION')");
+                            t.HasCheckConstraint("ck_service_subscription_kind", "kind IN ('MAINTENANCE', 'DISASTER_PROTECTION', 'WARRANTY_EXTENSION')");
 
                             t.HasCheckConstraint("ck_service_subscription_panel_units", "coverage_scope <> 'PANEL' OR (unit_price > 0 AND covered_units > 0 AND price = unit_price * covered_units)");
 
@@ -7254,7 +7254,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_payment_attempt_item_target", "(CASE WHEN contract_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN subscription_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN quotation_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN installation_quotation_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN contract_installment_id IS NULL THEN 0 ELSE 1 END) = 1");
 
-                            t.HasCheckConstraint("ck_payment_attempt_item_type", "item_type IN ('CONTRACT', 'MAINTENANCE_PACKAGE', 'DISASTER_PACKAGE', 'REPAIR_QUOTATION', 'MAINTENANCE_QUOTATION', 'INSTALLATION_QUOTATION', 'CONTRACT_INSTALLMENT')");
+                            t.HasCheckConstraint("ck_payment_attempt_item_type", "item_type IN ('CONTRACT', 'MAINTENANCE_PACKAGE', 'DISASTER_PACKAGE', 'REPAIR_QUOTATION', 'MAINTENANCE_QUOTATION', 'INSTALLATION_QUOTATION', 'CONTRACT_INSTALLMENT', 'WARRANTY_EXTENSION_PACKAGE')");
                         });
                 });
 

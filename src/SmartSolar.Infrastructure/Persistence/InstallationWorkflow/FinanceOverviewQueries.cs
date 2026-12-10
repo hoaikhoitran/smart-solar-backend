@@ -63,11 +63,17 @@ public sealed class FinanceOverviewQueries(AppDbContext db) : IFinanceOverviewQu
         // Frozen installment shares of the bundled packages (contracts in scope only).
         var packagesByContract = (await db.ContractServicePackages.AsNoTracking().Where(p => planIds.Contains(p.ContractId)).ToListAsync(ct))
             .ToLookup(p => p.ContractId);
+
         var components = new Dictionary<string, List<decimal>>
         {
-            ["INSTALLATION"] = [], ["BUNDLED_MAINTENANCE_PACKAGES"] = [], ["BUNDLED_DISASTER_PROTECTION_PACKAGES"] = [],
-            ["RETAIL_MAINTENANCE_PACKAGES"] = [], ["RETAIL_DISASTER_PROTECTION_PACKAGES"] = [],
+            ["INSTALLATION"] = [],
+            ["BUNDLED_MAINTENANCE_PACKAGES"] = [],
+            ["BUNDLED_DISASTER_PROTECTION_PACKAGES"] = [],
+            ["RETAIL_MAINTENANCE_PACKAGES"] = [],
+            ["RETAIL_DISASTER_PROTECTION_PACKAGES"] = [],
+            ["RETAIL_WARRANTY_EXTENSION_PACKAGES"] = [],
         };
+
         var depositsCollected = new List<decimal>();
         var balancesCollected = new List<decimal>();
         var byMethod = new Dictionary<string, List<decimal>> { ["ONLINE"] = [], ["CASH"] = [] };
@@ -110,13 +116,44 @@ public sealed class FinanceOverviewQueries(AppDbContext db) : IFinanceOverviewQu
         // Retail package lines settled in the period (paid 100 % upfront; never part of an installment), for contracts in scope.
         var scopeIds = rows.Select(r => r.Id).ToHashSet();
         var paidAttemptIds = received.Where(a => a.Status == PaymentStatuses.Paid).Select(a => a.Id).ToHashSet();
-        var packageLines = lines.Where(l => l.SubscriptionId != null && l.Status == PaymentItemStatuses.Settled && paidAttemptIds.Contains(l.PaymentAttemptId)
-                                            && l.ItemType is PaymentItemTypes.MaintenancePackage or PaymentItemTypes.DisasterPackage).ToList();
+
+        var packageLines = lines.Where(l =>
+            l.SubscriptionId != null &&
+            l.Status == PaymentItemStatuses.Settled &&
+            paidAttemptIds.Contains(l.PaymentAttemptId) &&
+            l.ItemType is
+                (PaymentItemTypes.MaintenancePackage or
+                PaymentItemTypes.DisasterPackage or
+                PaymentItemTypes.WarrantyExtensionPackage))
+            .ToList();
+
         var packageSubscriptionIds = packageLines.Select(l => l.SubscriptionId!.Value).ToList();
         var subscriptionContracts = await db.ServiceSubscriptions.AsNoTracking().Where(s => packageSubscriptionIds.Contains(s.Id))
             .Select(s => new { s.Id, s.ContractId }).ToDictionaryAsync(s => s.Id, s => s.ContractId, ct);
-        foreach (var l in packageLines.Where(l => subscriptionContracts.TryGetValue(l.SubscriptionId!.Value, out var c) && scopeIds.Contains(c)))
-            components[l.ItemType == PaymentItemTypes.MaintenancePackage ? "RETAIL_MAINTENANCE_PACKAGES" : "RETAIL_DISASTER_PROTECTION_PACKAGES"].Add(l.Amount);
+
+foreach (var l in packageLines.Where(l =>
+    subscriptionContracts.TryGetValue(
+        l.SubscriptionId!.Value, out var c) &&
+    scopeIds.Contains(c)))
+{
+    var component = l.ItemType switch
+    {
+        PaymentItemTypes.MaintenancePackage =>
+            "RETAIL_MAINTENANCE_PACKAGES",
+
+        PaymentItemTypes.DisasterPackage =>
+            "RETAIL_DISASTER_PROTECTION_PACKAGES",
+
+        PaymentItemTypes.WarrantyExtensionPackage =>
+            "RETAIL_WARRANTY_EXTENSION_PACKAGES",
+
+        _ => throw new InvalidOperationException(
+            "Unsupported package payment type.")
+    };
+
+    components[component].Add(l.Amount);
+}
+
 
         // Refunds actually returned in the period for attempts of the contracts in scope (manual; there is no refund button).
         var refunds = await db.RefundRecords.AsNoTracking()

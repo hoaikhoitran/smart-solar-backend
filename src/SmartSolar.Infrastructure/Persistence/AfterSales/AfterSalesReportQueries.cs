@@ -127,7 +127,11 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
             // 30/70 installments (deposit / balance) are contract revenue once settled, each counted once (one settled line per installment).
             contracts += settled.Where(l => l.ItemType is PaymentItemTypes.Contract or PaymentItemTypes.InstallationQuotation or PaymentItemTypes.ContractInstallment)
                 .Sum(l => l.Amount);
-            packages += settled.Where(l => l.ItemType is PaymentItemTypes.MaintenancePackage or PaymentItemTypes.DisasterPackage).Sum(l => l.Amount);
+                packages += settled.Where(l => l.ItemType is
+                PaymentItemTypes.MaintenancePackage or
+                PaymentItemTypes.DisasterPackage or
+                PaymentItemTypes.WarrantyExtensionPackage)
+                .Sum(l => l.Amount);
             services += settled.Where(l => l.ItemType is PaymentItemTypes.RepairQuotation or PaymentItemTypes.MaintenanceQuotation).Sum(l => l.Amount);
             unapplied += gross - settled.Sum(l => l.Amount);
         }

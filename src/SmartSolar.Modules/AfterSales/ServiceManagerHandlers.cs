@@ -298,6 +298,7 @@ public sealed class ServiceManagerHandlers(
                     ItemCoverages.RepairWarranty when !request.WithinRepairWarranty => "No paid-repair warranty covered this installation when the fault was reported.",
                     ItemCoverages.DisasterProtection when claim?.Status != ClaimStatuses.Approved => "Approve the disaster-protection claim first.",
                     ItemCoverages.ManufacturerWarranty => null,
+                    ItemCoverages.WarrantyExtension => null,
                     ItemCoverages.Chargeable or ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.DisasterProtection => null,
                     _ => "Unknown coverage.",
                 };
@@ -312,6 +313,64 @@ public sealed class ServiceManagerHandlers(
                             "The item's device has no dated, verified manufacturer warranty (it starts at the customer's acceptance of the installation, for the catalog duration).");
                     if (request.CreatedAt >= warrantyEnd) return Bad("The manufacturer warranty had ended when the fault was reported.");
                 }
+
+if (decision.Coverage == ItemCoverages.WarrantyExtension)
+{
+    if (asset is null ||
+        asset.AssetType != AssetTypes.Panel ||
+        asset.ProjectId != request.ProjectId)
+    {
+        return Bad(
+            "The item must reference a panel of this installation.");
+    }
+
+    var allocations =
+        await data.ListCoverageAllocationsForAssetAsync(
+            asset.Id, false, token);
+
+    var covered = false;
+
+    foreach (var allocation in allocations)
+    {
+        if (allocation.Kind != ServicePackageKinds.WarrantyExtension ||
+            allocation.UnitCount != 1)
+        {
+            continue;
+        }
+
+        var subscription = await data.FindSubscriptionAsync(
+            allocation.SubscriptionId, false, token);
+
+        if (subscription is null)
+            continue;
+
+        if (subscription.Kind == ServicePackageKinds.WarrantyExtension &&
+            subscription.CustomerUserId == request.CustomerUserId &&
+            subscription.ProjectId == request.ProjectId &&
+            subscription.CoverageScope == CoverageScopes.Panel &&
+            subscription.PaidAt is { } paidAt &&
+            paidAt <= request.CreatedAt &&
+            subscription.Status is
+                (SubscriptionStatuses.Active or
+                 SubscriptionStatuses.Expired or
+                 SubscriptionStatuses.Paid) &&
+            subscription.StartsAt is { } startsAt &&
+            subscription.EndsAt is { } endsAt &&
+            startsAt <= request.CreatedAt &&
+            endsAt > request.CreatedAt)
+        {
+            covered = true;
+            break;
+        }
+    }
+
+    if (!covered)
+    {
+        return Bad(
+            "No warranty extension covered this fault.");
+    }
+}
+
                 // Snapshot of the equipment-warranty facts the decision was made with (later catalog or asset changes do not rewrite it).
                 item.EquipmentWarrantyMonths = asset?.WarrantyMonths;
                 item.EquipmentWarrantySource = asset?.WarrantySource;
