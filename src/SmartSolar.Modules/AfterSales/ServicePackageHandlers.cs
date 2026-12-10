@@ -444,21 +444,50 @@ public sealed class ServicePackageHandlers(
             "Buy warranty extension separately for one panel.");
     }
 
-    var packages = new List<ServicePackage>();
+var packages = new List<ServicePackage>();
 
-    foreach (var (id, kind) in new[]
+foreach (var (id, kind) in new[]
+{
+    (input.MaintenancePackageId,
+        ServicePackageKinds.Maintenance),
+
+    (input.DisasterPackageId,
+        ServicePackageKinds.DisasterProtection),
+
+    (input.WarrantyExtensionPackageId,
+        ServicePackageKinds.WarrantyExtension)
+})
+{
+    if (id is null)
+        continue;
+
+    var package = await data.FindPackageAsync(
+        id.Value, false, cancellationToken);
+
+    if (package is null || package.Kind != kind)
     {
-        (input.MaintenancePackageId,
-            ServicePackageKinds.Maintenance),
+        return OperationResult<PurchaseView>.Fail(
+            AfterSalesErrorCodes.PackageNotFound,
+            "Package was not found.");
+    }
 
-        (input.DisasterPackageId,
-            ServicePackageKinds.DisasterProtection),
+    if (!package.IsActive)
+    {
+        return OperationResult<PurchaseView>.Fail(
+            AfterSalesErrorCodes.PackageInactive,
+            $"{package.Name} is not sold any more.");
+    }
 
-        (input.WarrantyExtensionPackageId,
-            ServicePackageKinds.WarrantyExtension)
-    })
+    packages.Add(package);
+}
 
-        if (packages.Count == 0) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ValidationFailed, "Choose at least one package.");
+if (packages.Count == 0)
+{
+    return OperationResult<PurchaseView>.Fail(
+        AfterSalesErrorCodes.ValidationFailed,
+        "Choose at least one package.");
+}
+
 
         var now = time.GetUtcNow();
         var perPanel = packages.Where(p => p.PricingUnit == PackagePricingUnits.PerPanel).ToList();
