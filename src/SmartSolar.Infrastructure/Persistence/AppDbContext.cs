@@ -182,6 +182,17 @@ public sealed class AppDbContext : DbContext
     public DbSet<SmartSolar.Modules.AfterSales.ServiceRequest> ServiceRequests => Set<SmartSolar.Modules.AfterSales.ServiceRequest>();
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceItem> ServiceItems => Set<SmartSolar.Modules.AfterSales.ServiceItem>();
+    public DbSet<SmartSolar.Modules.AfterSales.ServiceItemFactConfirmation> ServiceItemFactConfirmations => Set<SmartSolar.Modules.AfterSales.ServiceItemFactConfirmation>();
+
+    // Business V3 structured warranty
+    public DbSet<SmartSolar.Modules.Warranty.DiagnosticFault> DiagnosticFaults => Set<SmartSolar.Modules.Warranty.DiagnosticFault>();
+    public DbSet<SmartSolar.Modules.Warranty.WarrantyPolicy> WarrantyPolicies => Set<SmartSolar.Modules.Warranty.WarrantyPolicy>();
+    public DbSet<SmartSolar.Modules.Warranty.WarrantyPolicyFault> WarrantyPolicyFaults => Set<SmartSolar.Modules.Warranty.WarrantyPolicyFault>();
+    public DbSet<SmartSolar.Modules.Warranty.ContractWarrantyItem> ContractWarrantyItems => Set<SmartSolar.Modules.Warranty.ContractWarrantyItem>();
+    public DbSet<SmartSolar.Modules.CustomerContracts.ContractInAppSignature> ContractInAppSignatures => Set<SmartSolar.Modules.CustomerContracts.ContractInAppSignature>();
+    public DbSet<SmartSolar.Modules.CustomerContracts.ContractSignatory> ContractSignatories => Set<SmartSolar.Modules.CustomerContracts.ContractSignatory>();
+    public DbSet<SmartSolar.Modules.CustomerContracts.ContractFinalDocument> ContractFinalDocuments => Set<SmartSolar.Modules.CustomerContracts.ContractFinalDocument>();
+    public DbSet<SmartSolar.Modules.CustomerContracts.ContractSigningSnapshot> ContractSigningSnapshots => Set<SmartSolar.Modules.CustomerContracts.ContractSigningSnapshot>();
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceVisit> ServiceVisits => Set<SmartSolar.Modules.AfterSales.ServiceVisit>();
 

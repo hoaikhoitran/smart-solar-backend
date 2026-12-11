@@ -8,7 +8,7 @@ namespace SmartSolar.Modules.AfterSales;
 public sealed record QuotationComponentInput(Guid ProductId, decimal Quantity);
 
 /// <summary>A chargeable / disaster-protected item of the diagnosis with the catalog products and labor the repair needs.</summary>
-/// <summary>A technician-priced component outside the catalog (2026-12-10): name, quantity, whole-VND unit price and PARTS or LABOR.</summary>
+/// <summary>A technician-priced component outside the catalog (2026-12-10): name, quantity, whole-VND unit price and PARTS, LABOR or TRANSPORT (Business V3).</summary>
 public sealed record CustomComponentInput(string? Name, decimal Quantity, decimal UnitPrice, string? Kind);
 
 public sealed record TechnicianQuotationLineInput(Guid ItemId, IReadOnlyList<QuotationComponentInput> Components, string? Description,
@@ -63,7 +63,7 @@ public sealed partial class ServiceQuotationHandlers
                 if (c.Quantity <= 0 || c.Quantity > MaxQuantity) return Invalid("customComponents", $"Quantity must be above 0 and at most {MaxQuantity:0}.");
                 if (c.UnitPrice <= 0 || decimal.Truncate(c.UnitPrice) != c.UnitPrice || c.UnitPrice > QuotationPricing.MaxAmount)
                     return Invalid("customComponents", "The unit price must be a positive whole VND amount within the supported range.");
-                if (c.Kind?.Trim().ToUpperInvariant() is not ("PARTS" or "LABOR")) return Invalid("customComponents", "Kind must be PARTS or LABOR.");
+                if (c.Kind?.Trim().ToUpperInvariant() is not ("PARTS" or "LABOR" or "TRANSPORT")) return Invalid("customComponents", "Kind must be PARTS, LABOR or TRANSPORT.");
             }
             if (line.Components.Any(c => c.ProductId == Guid.Empty || c.Quantity <= 0 || c.Quantity > MaxQuantity))
                 return Invalid("lines", $"Each product needs an id and a quantity above 0 and at most {MaxQuantity:0}.");
@@ -89,7 +89,8 @@ public sealed partial class ServiceQuotationHandlers
                     anyPriceMissing |= problem.Code == AfterSalesErrorCodes.PriceMissing;
                     continue;
                 }
-                var kind = ProductTypes.IsService(product!.ProductType) ? "LABOR" : "PARTS";
+                // Business V3: a TRANSPORT catalog service is identified as transport (no longer folded into labor); other services are labor, equipment parts.
+                var kind = ProductTypes.Normalize(product!.ProductType) == ProductTypes.Transport ? "TRANSPORT" : ProductTypes.IsService(product.ProductType) ? "LABOR" : "PARTS";
                 components.Add(new QuotationComponentSnapshot(product.ProductId, product.Sku, product.Name, ProductTypes.Normalize(product.ProductType), product.Unit,
                     product.UnitPrice, c.Quantity, QuotationPricing.LineTotal(c.Quantity, product.UnitPrice), kind));
             }
@@ -98,7 +99,8 @@ public sealed partial class ServiceQuotationHandlers
                     QuotationPricing.LineTotal(c.Quantity, c.UnitPrice), c.Kind!.Trim().ToUpperInvariant(), "CUSTOM"));
             snapshots[line.ItemId] = components;
             priced.Add(new QuotationLineInput(line.ItemId, Text.Trim(line.Description, 300),
-                components.Where(c => c.Kind == "PARTS").Sum(c => c.Amount), components.Where(c => c.Kind == "LABOR").Sum(c => c.Amount)));
+                components.Where(c => c.Kind == "PARTS").Sum(c => c.Amount), components.Where(c => c.Kind == "LABOR").Sum(c => c.Amount),
+                components.Where(c => c.Kind == "TRANSPORT").Sum(c => c.Amount)));
         }
         if (problems.Count > 0)
         {
@@ -106,7 +108,7 @@ public sealed partial class ServiceQuotationHandlers
             return OperationResult<ServiceRequestView>.Fail(anyPriceMissing ? AfterSalesErrorCodes.PriceMissing : AfterSalesErrorCodes.ProductUnavailable,
                 "Some products cannot be priced from the catalog; replace them or ask an Admin to price them.", new { items = problems });
         }
-        if (priced.Sum(l => l.PartsAmount + l.LaborAmount) > QuotationPricing.MaxAmount) return Invalid("lines", "The quotation total is not supported.");
+        if (priced.Sum(l => l.PartsAmount + l.LaborAmount + l.TransportAmount) > QuotationPricing.MaxAmount) return Invalid("lines", "The quotation total is not supported.");
 
         var open = (await data.ListQuotationsAsync(requestId, false, cancellationToken)).FirstOrDefault(q => QuotationStatuses.IsOpen(q.Status));
         return await IssueCoreAsync(technicianUserId, QuotationIssuers.Technician, request, open, SalesTaskTypes.RepairQuotation,

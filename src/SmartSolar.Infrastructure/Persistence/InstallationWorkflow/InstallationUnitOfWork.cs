@@ -15,12 +15,28 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
                 .Join(Db.PropertySites, x => x.PropertyId, p => p.Id, (x, p) => new
                 {
                     x.c.Id, x.c.ContractNumber, x.c.Status, x.c.SurveyRequestId, x.c.CustomerUserId, SiteId = p.Id, p.Latitude, p.Longitude, x.c.TotalAmount, x.c.PaidAt,
-                    x.c.PaymentPlan,
+                    x.c.PaymentPlan, x.c.TechnicalReviewStatus,
                 })
                 .ToListAsync(cancellationToken))
             .Select(x => new PaidContractSource(x.Id, x.ContractNumber, x.Status, x.SurveyRequestId, x.CustomerUserId, x.SiteId, x.Latitude, x.Longitude, x.TotalAmount, x.PaidAt,
-                x.PaymentPlan))
+                x.PaymentPlan, x.TechnicalReviewStatus))
             .ToList();
+
+    public Task<SmartSolar.Modules.CustomerContracts.SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => Db.OnSiteSurveyReports.AsNoTracking().Where(r => r.SurveyRequestId == surveyRequestId)
+            .OrderByDescending(r => r.Status == SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed).ThenByDescending(r => r.UpdatedAt)
+            .Select(r => new SmartSolar.Modules.CustomerContracts.SurveyConclusion(r.Id, r.Version, r.Status, r.InstallationFeasibility, r.CompletedAt, r.TechnicianUserId,
+                r.RoofType, r.RoofMaterial, r.RoofCondition, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.ElectricalConnectionNotes, r.ProposedInverterLocation,
+                r.ProposedPanelLayoutNotes, r.Notes, r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
+                SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement))
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<SurveyEvidenceRef>> ListSurveyEvidenceAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => await (from a in Db.OnSiteSurveyAttachments.AsNoTracking()
+                  join r in Db.OnSiteSurveyReports.AsNoTracking() on a.ReportId equals r.Id
+                  where r.SurveyRequestId == surveyRequestId
+                  orderby a.AddedAt
+                  select new SurveyEvidenceRef(a.FileId, a.Category, a.Caption, a.AddedAt)).ToListAsync(cancellationToken);
 
     private IQueryable<ScheduleContractInfo> ScheduleContracts(IQueryable<CustomerContract> contracts)
         => contracts.Join(Db.SurveyRequests, c => c.SurveyRequestId, s => s.Id, (c, s) => new { c, s.PropertySiteId })

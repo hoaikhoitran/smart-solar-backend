@@ -84,6 +84,8 @@ public sealed class AdminOperationalZonesController(ZoneHandlers handlers) : Sch
 [Authorize(Roles = $"{RoleCodes.Admin},{RoleCodes.Manager}")]
 public sealed class AdminSurveyAppointmentsController(AssignTechnicianHandler handler, IValidator<OverrideTechnicianCommand> validator) : SchedulingControllerBase
 {
+    // Business V3 role split: Admin owns survey scheduling and technician assignment.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{appointmentId:guid}/assign-technician")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Assign(Guid appointmentId, [FromBody] AssignTechnicianRequest request, CancellationToken cancellationToken)
@@ -118,6 +120,8 @@ public sealed class AdminSurveyRequestsController(SalesOwnerHandler handler, IVa
     /// OVERDUE appointment: a future start, optionally a technician, and a reason (required for overdue recovery and for a technician).
     /// </summary>
     [ProducesResponseType(typeof(SmartSolar.Api.Contracts.ApiResponse<SmartSolar.Modules.Scheduling.PreSurveyAppointments.SalesRescheduleView>), StatusCodes.Status200OK)]
+    // Business V3 role split: Admin owns survey scheduling.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPut("{surveyRequestId:guid}/reschedule")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Reschedule(Guid surveyRequestId, [FromBody] SalesRescheduleRequest request, [FromServices] SalesRescheduleHandler reschedule,

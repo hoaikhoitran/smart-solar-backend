@@ -104,6 +104,23 @@ public sealed class EquipmentPickupItem
     /// <summary>The new asset registered for a verified manufacturer replacement (PENDING_ACCEPTANCE until the customer accepts the request).</summary>
     public Guid? ReplacementAssetId { get; set; }
 
+    // ---- failed off-site repair resolution (Business V3, 2026-12-11)
+    /// <summary><see cref="ReplacementFundings"/>: WARRANTY (contractual replacement, no charge, remaining warranty kept) or PURCHASED (quoted and paid).</summary>
+    public string? ReplacementFunding { get; set; }
+    /// <summary>The supplementary REPLACEMENT item a Manager proposed when the replacement is not contractually covered (quoted, agreed and paid first).</summary>
+    public Guid? ReplacementServiceItemId { get; set; }
+    /// <summary>PURCHASED replacement: the catalog product and its manufacturer-policy snapshot (REPLACEMENT:{asset}); null = no agreed commitment found.</summary>
+    public Guid? ReplacementProductId { get; set; }
+    /// <summary>The customer refused the replacement: a Manager authorized the return of the original, unrepaired device (never recorded as repaired).</summary>
+    public DateTimeOffset? UnrepairedReturnAuthorizedAt { get; set; }
+    public Guid? UnrepairedReturnAuthorizedByUserId { get; set; }
+    public string? UnrepairedReturnReason { get; set; }
+    /// <summary>The customer's acknowledgment that the device was handed back (any return).</summary>
+    public DateTimeOffset? ReturnAcknowledgedAt { get; set; }
+    public string? ReturnAcknowledgementNote { get; set; }
+    /// <summary>UNRESOLVED_PAID_REPAIR: a paid repair failed; what happens to that payment is an open business decision (nothing is refunded, kept or credited).</summary>
+    public string? FinancialResolutionStatus { get; set; }
+
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
@@ -157,6 +174,28 @@ public static class OffSiteRepairOutcomes
     public static readonly IReadOnlyList<string> All = [Repaired, ReplacedByManufacturer, NotRepaired];
 }
 
+public static class ReplacementFundings
+{
+    public const string Warranty = "WARRANTY";
+    public const string Purchased = "PURCHASED";
+    public static readonly IReadOnlyList<string> All = [Warranty, Purchased];
+}
+
+public static class FinancialResolutionStatuses
+{
+    /// <summary>Earlier rows (before the refund rule): a paid repair failed without a computed resolution. Treated like REQUIRES_FINANCIAL_REVIEW.</summary>
+    public const string UnresolvedPaidRepair = "UNRESOLVED_PAID_REPAIR";
+    /// <summary>The refund of the unsuccessful work is computed and waits for Sales to record the actual settlement.</summary>
+    public const string RefundPending = "REFUND_PENDING";
+    public const string Refunded = "REFUNDED";
+    /// <summary>Nothing of the paid amount is attributable to the unsuccessful work (e.g. only completed transport was paid).</summary>
+    public const string NoRefundDue = "NO_REFUND_DUE";
+    /// <summary>The refundable amount cannot be determined from identifiable components (disaster-supported payment): Sales decides within the paid amount.</summary>
+    public const string RequiresFinancialReview = "REQUIRES_FINANCIAL_REVIEW";
+
+    public static bool BlocksClosure(string? status) => status is UnresolvedPaidRepair or RefundPending or RequiresFinancialReview;
+}
+
 public static class OffSiteLabels
 {
     /// <summary>The device is off site and its item is covered by a warranty.</summary>
@@ -164,7 +203,8 @@ public static class OffSiteLabels
     /// <summary>The device is off site for a repair that is not a warranty case.</summary>
     public const string UnderRepair = "Đang sửa chữa";
 
-    public static bool IsWarranty(string coverage) => coverage is ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.ManufacturerWarranty;
+    public static bool IsWarranty(string coverage) => coverage is ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.ManufacturerWarranty
+        or ItemCoverages.WarrantyExtension;
 }
 
 /// <summary>Why a started replacement is not approved yet (derived, not stored).</summary>

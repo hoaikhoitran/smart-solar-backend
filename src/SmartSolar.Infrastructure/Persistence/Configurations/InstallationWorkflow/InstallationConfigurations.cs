@@ -20,6 +20,12 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
         builder.ToTable("installation_project", t =>
         {
             t.HasCheckConstraint("ck_installation_project_status", In(InstallationStatuses.All.ToArray()));
+            t.HasCheckConstraint("ck_installation_project_readiness_status",
+                $"readiness_status IS NULL OR readiness_status IN ({string.Join(", ", ReadinessStatuses.All.Select(s => $"'{s}'"))})");
+            t.HasCheckConstraint("ck_installation_project_readiness_decision",
+                $"readiness_status IS NULL OR readiness_status = '{ReadinessStatuses.Pending}' OR (readiness_decided_by_user_id IS NOT NULL AND readiness_decided_at IS NOT NULL)");
+            t.HasCheckConstraint("ck_installation_project_readiness_rejection",
+                $"readiness_status IS NULL OR readiness_status <> '{ReadinessStatuses.Rejected}' OR readiness_reason IS NOT NULL");
             t.HasCheckConstraint("ck_installation_project_dates", "planned_end_date IS NULL OR planned_start_date IS NULL OR planned_end_date >= planned_start_date");
             t.HasCheckConstraint("ck_installation_project_completed", $"status <> '{InstallationStatuses.Completed}' OR (completed_at IS NOT NULL AND handover_at IS NOT NULL)");
             t.HasCheckConstraint("ck_installation_project_schedule",
@@ -62,6 +68,11 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.AcceptanceRound).HasColumnName("acceptance_round").IsRequired();
         builder.Property(x => x.CancelledAt).HasColumnName("cancelled_at");
         builder.Property(x => x.CancellationReason).HasColumnName("cancellation_reason").HasMaxLength(500);
+        builder.Property(x => x.ReadinessStatus).HasColumnName("readiness_status").HasMaxLength(20);
+        builder.Property(x => x.ReadinessRound).HasColumnName("readiness_round").HasDefaultValue(0).IsRequired();
+        builder.Property(x => x.ReadinessDecidedByUserId).HasColumnName("readiness_decided_by_user_id");
+        builder.Property(x => x.ReadinessDecidedAt).HasColumnName("readiness_decided_at");
+        builder.Property(x => x.ReadinessReason).HasColumnName("readiness_reason").HasMaxLength(1000);
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
@@ -197,6 +208,7 @@ public sealed class InstalledAssetConfiguration : IEntityTypeConfiguration<Insta
         {
             t.HasCheckConstraint("ck_installed_asset_type", $"asset_type IN ({string.Join(", ", AssetTypes.All.Select(s => $"'{s}'"))})");
             t.HasCheckConstraint("ck_installed_asset_warranty", "warranty_months IS NULL OR warranty_months BETWEEN 0 AND 600");
+            t.HasCheckConstraint("ck_installed_asset_replacement_funding", "replacement_funding IS NULL OR replacement_funding IN ('WARRANTY', 'PURCHASED')");
             t.HasCheckConstraint("ck_installed_asset_status", $"status IN ({string.Join(", ", InstalledAssetStatuses.All.Select(s => $"'{s}'"))})");
             // A duration always states its source (existing durations are backfilled as LEGACY_UNVERIFIED by the migration).
             t.HasCheckConstraint("ck_installed_asset_warranty_source",
@@ -229,6 +241,11 @@ public sealed class InstalledAssetConfiguration : IEntityTypeConfiguration<Insta
         builder.Property(x => x.WarrantySource).HasColumnName("warranty_source").HasMaxLength(30);
         builder.Property(x => x.WarrantyStartsAt).HasColumnName("warranty_starts_at");
         builder.Property(x => x.WarrantyEndsAt).HasColumnName("warranty_ends_at");
+        builder.Property(x => x.ContractWarrantyItemId).HasColumnName("contract_warranty_item_id");
+        builder.Property(x => x.ReplacementFunding).HasColumnName("replacement_funding").HasMaxLength(20);
+        builder.HasOne<SmartSolar.Modules.Warranty.ContractWarrantyItem>().WithMany().HasForeignKey(x => x.ContractWarrantyItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installed_asset_contract_warranty_item");
+        builder.HasIndex(x => x.ContractWarrantyItemId).HasDatabaseName("ix_installed_asset_contract_warranty_item");
         // A serial number is unique for its manufacturer across all assets, replaced ones included (history is kept). Lots have no serial:
         // NULLs are distinct in a unique index (PostgreSQL and SQLite), so any number of lots per manufacturer is allowed.
         builder.HasIndex(x => new { x.Manufacturer, x.SerialNumber }).IsUnique().HasDatabaseName("ux_installed_asset_manufacturer_serial");

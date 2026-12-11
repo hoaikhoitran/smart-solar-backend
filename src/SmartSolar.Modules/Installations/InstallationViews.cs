@@ -11,6 +11,12 @@ public sealed record AcceptanceView(int Round, DateTimeOffset RequestedAt, strin
 /// <summary>One registered row: a serialised device (<see cref="SerialNumber"/> set, <see cref="Quantity"/> 1) or a lot confirmed by count (<see cref="SerialNumber"/> null).</summary>
 public sealed record AssetView(Guid AssetId, string AssetType, Guid? ProductId, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, int? WarrantyMonths,
     int Quantity = 1, DateTimeOffset? RegisteredAt = null);
+/// <summary>The Manager's technical readiness gate of a project: decision, contract readiness and the checklist items still blocking the start.</summary>
+public sealed record InstallationReadinessView(Guid ProjectId, string? ReadinessStatus, int Round, DateTimeOffset? DecidedAt, string? Reason,
+    bool ContractReady, IReadOnlyList<string> BlockingItems, IReadOnlyList<ChecklistItemView> Checklist, int Revision,
+    string? ContractTechnicalReviewStatus = null, CustomerContracts.SurveyConclusion? TechnicalSurvey = null, IReadOnlyList<string>? MissingAssessment = null,
+    IReadOnlyList<SurveyEvidenceRef>? ReusableSurveyEvidence = null, bool Gated = true);
+
 public sealed record ChecklistItemView(Guid ItemId, string Code, string Title, bool IsRequired, string Status, Guid? EvidenceFileId, string? Note, DateTimeOffset? VerifiedAt);
 public sealed record InstallationEventView(string EventType, Guid ActorUserId, string? FromStatus, string? ToStatus, string? Detail, DateTimeOffset CreatedAt);
 public sealed record AssignmentView(Guid AssignmentId, Guid TechnicianUserId, string TechnicianName, DateTimeOffset StartsAt, DateTimeOffset EndsAt, string Status,

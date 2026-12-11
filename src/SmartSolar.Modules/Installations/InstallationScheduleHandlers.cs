@@ -396,7 +396,8 @@ public sealed partial class InstallationScheduleHandlers(
                     return await RescheduleAsync(plan.Id, InstallationScheduleRescheduleReasons.ProjectNotAssignable,
                         "A Manager assigned the installation to another technician.", cancellationToken);
                 var assigned = await installations.AssignAsync(plan.TechnicianUserId, project.Id, new AssignTechnicianInput(plan.TechnicianUserId, plan.StartsAt, plan.EndsAt,
-                    current is null ? null : $"Ngày thi công đã thống nhất với khách hàng (lịch {plan.Id})", project.Revision, ScheduleProposalId: plan.Id), cancellationToken);
+                    current is null ? null : $"Ngày thi công đã thống nhất với khách hàng (lịch {plan.Id})", project.Revision, ScheduleProposalId: plan.Id), cancellationToken,
+                    systemInitiated: true);
                 if (!assigned.Succeeded)
                 {
                     // A concurrent confirmation of the same plan may have just created exactly this assignment (its own assignment then looks

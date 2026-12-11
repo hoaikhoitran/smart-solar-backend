@@ -21,7 +21,7 @@ namespace SmartSolar.Modules.CustomerContracts;
 /// <param name="packageProvisioner">Provisions the bundled per-panel packages once the contract is fully paid (after-sales module); null in unit tests of
 /// flows without packages.</param>
 public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPlanOptions options, TimeProvider time, ILogger<PaymentPlanLedger>? logger = null,
-    IBundledPackageProvisioner? packageProvisioner = null)
+    IBundledPackageProvisioner? packageProvisioner = null, Warranty.IWarrantyUnitOfWork? warranty = null)
     : Quotations.IAgreedQuotationContracts, Installations.IInstallationAcceptanceHook
 {
     // ================================================================== Agreement (inside the quotation decision transaction)
@@ -74,6 +74,14 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
             clauses = $"{clauses.TrimEnd()}\n{PaymentPlanCalculator.PackageClauses(installationTotal, commitments, split)}";
         }
         contract.Terms = Truncate(string.IsNullOrWhiteSpace(source.Terms) ? clauses : $"{source.Terms!.Trim()}\n\n{clauses}", 8000);
+        // Business V3: the draft waits for the technician's review and the Manager's technical approval before the deposit or the signature, and carries the
+        // warranty schedule copied from the active policies (the installation warranty months then come from the installation workmanship policy).
+        contract.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Draft;
+        if (warranty is not null)
+        {
+            var schedule = await Warranty.ContractWarrantySchedule.RebuildAsync(warranty, contract.Id, source.QuotationId, now, cancellationToken);
+            if (schedule.FirstOrDefault(i => i.Category == Warranty.WarrantyCategories.InstallationWorkmanship) is { DurationMonths: { } months }) contract.WarrantyMonths = months;
+        }
         // Frozen content: the hash the customer previews is the content of the paper they sign (issuedAt is not part of it yet).
         contract.CanonicalHash = ContractHandlers.CanonicalHash(contract);
         unitOfWork.AddContract(contract);

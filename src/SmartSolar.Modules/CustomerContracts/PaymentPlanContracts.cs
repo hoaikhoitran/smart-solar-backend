@@ -33,6 +33,34 @@ public interface IPaymentPlanStore
     /// <summary>The technician of the request's latest COMPLETED on-site survey (the technician assigned to the on-site sale); null when none.</summary>
     Task<Guid?> GetSurveyTechnicianAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
+    /// <summary>The request's latest on-site survey (status, feasibility conclusion, technical measurements); null when none.</summary>
+    Task<SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
+    // ---- in-app signing (Business V3)
+    Task<IReadOnlyList<ContractInAppSignature>> GetInAppSignaturesAsync(Guid contractId, CancellationToken cancellationToken);
+    void AddInAppSignature(ContractInAppSignature signature);
+    /// <summary>Marks a VALID signature WITHDRAWN (kept, never deleted); saved with the caller's transaction.</summary>
+    Task WithdrawSignatureAsync(Guid signatureId, Guid actorUserId, string reason, DateTimeOffset now, CancellationToken cancellationToken);
+    Task<bool> IsSignatureFileUsedAsync(Guid fileId, CancellationToken cancellationToken);
+    Task<ContractSignatory?> FindActiveSignatoryAsync(Guid userId, CancellationToken cancellationToken);
+    Task<ContractSignatory?> FindSignatoryAsync(Guid signatoryId, bool track, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ContractSignatory>> ListSignatoriesAsync(bool includeRevoked, CancellationToken cancellationToken);
+    Task<IReadOnlyList<Guid>> ListActiveSignatoryUserIdsAsync(CancellationToken cancellationToken);
+    void AddSignatory(ContractSignatory signatory);
+    Task<ContractFinalDocument?> FindFinalDocumentAsync(Guid contractId, bool track, CancellationToken cancellationToken);
+    Task<ContractSigningSnapshot?> FindSigningSnapshotAsync(Guid contractId, int signingSession, CancellationToken cancellationToken);
+    void AddSigningSnapshot(ContractSigningSnapshot snapshot);
+    void AddFinalDocument(ContractFinalDocument document);
+    /// <summary>When the latest finalized PDF was generated (operational evidence for readiness); null when none.</summary>
+    Task<DateTimeOffset?> LatestGeneratedFinalDocumentAtAsync(CancellationToken cancellationToken);
+    /// <summary>Contracts whose finalized PDF is PENDING / FAILED, last attempted before <paramref name="attemptedBefore"/>, below the attempt limit.</summary>
+    Task<IReadOnlyList<Guid>> ListFinalDocumentsToGenerateAsync(DateTimeOffset attemptedBefore, int maxAttempts, int take, CancellationToken cancellationToken);
+    Task<bool> IsActiveStaffAsync(Guid userId, IReadOnlyCollection<string> roleCodes, CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<Guid, string>> GetUserNamesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken cancellationToken);
+
+    /// <summary>Contracts in a technical review state (Manager queue), oldest submission first.</summary>
+    Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take, CancellationToken cancellationToken);
+
     Task<ContractCollectionCase?> FindCollectionCaseAsync(Guid caseId, bool track, CancellationToken cancellationToken);
     Task<ContractCollectionCase?> FindOpenCollectionCaseAsync(Guid installmentId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ContractCollectionCase>> GetCollectionCasesAsync(Guid contractId, CancellationToken cancellationToken);
@@ -46,4 +74,27 @@ public interface IPaymentPlanStore
     void AddAccessAudit(ContractAccessAudit audit);
     Task<(IReadOnlyList<ContractListRow> Rows, int Total)> PageContractsAsync(ContractListFilter filter, int skip, int take, CancellationToken cancellationToken);
     Task<ContractListRow?> GetContractRowAsync(Guid contractId, CancellationToken cancellationToken);
+}
+
+/// <summary>The technical survey facts a contract review needs (measured on site; not the simulation estimates).</summary>
+public sealed record SurveyConclusion(Guid ReportId, int Version, string Status, string? Feasibility, DateTimeOffset? CompletedAt, Guid TechnicianUserId,
+    string? RoofType, string? RoofMaterial, string? RoofCondition, decimal? UsableAreaM2, decimal? TiltDegree, decimal? AzimuthDegree,
+    string? ElectricalConnectionNotes, string? ProposedInverterLocation, string? ProposedPanelLayoutNotes, string? Notes,
+    string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
+    string? FeasibilityReasons = null, string Source = OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement)
+{
+    /// <summary>The mandatory technical assessment a contract approval / readiness approval needs (null = complete).</summary>
+    public IReadOnlyList<string> MissingAssessment()
+    {
+        var missing = new List<string>();
+        if (Status != OnSiteSurveys.OnSiteSurveyStatuses.Completed) missing.Add("survey completion");
+        if (Feasibility is null) missing.Add("installationFeasibility");
+        if (StructuralSuitability is null) missing.Add("structuralSuitability");
+        if (ElectricalSuitability is null) missing.Add("electricalSuitability");
+        if (UsableAreaM2 is null) missing.Add("usableAreaM2");
+        if (Feasibility is "NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS" && string.IsNullOrWhiteSpace(FeasibilityReasons)) missing.Add("feasibilityReasons");
+        return missing;
+    }
+
+    public bool Blocks => Feasibility == "NOT_FEASIBLE" || StructuralSuitability == "NOT_SUITABLE" || ElectricalSuitability == "NOT_SUITABLE";
 }

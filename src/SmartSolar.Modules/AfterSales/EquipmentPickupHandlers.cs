@@ -28,7 +28,9 @@ public sealed record OffSiteOutcomeInput(string? RepairOutcome, DateTimeOffset? 
 public sealed record OffSiteTrackingInput(string? ManufacturerReference, DateTimeOffset? ExpectedReturnAt, int ExpectedRevision);
 
 /// <summary>Manager: approves a manufacturer replacement of one picked-up device, with the manufacturer's supporting evidence (verified photo/scan).</summary>
-public sealed record ReplacementApprovalInput(string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, string? Reason, Guid? EvidenceFileId);
+/// <param name="ProductId">PURCHASED replacement only: the catalog product sold (its active manufacturer policy becomes the new device's warranty commitment).</param>
+public sealed record ReplacementApprovalInput(string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, string? Reason, Guid? EvidenceFileId,
+    Guid? ProductId = null);
 
 
 /// <summary>Identifies one physical unit of a count-based lot: its real serial read on the device, with a device photo and a serial-label photo.</summary>
@@ -63,7 +65,8 @@ public sealed record SerialCheckView(string Result, string SerialNumber, AssetVi
 /// visit the technician verifies the returned serial against the original (or the approved replacement): an unexplained mismatch is refused and audited.
 /// Location never decides who pays: the item's coverage (existing Manager decision, quotation and payment) does.
 /// </summary>
-public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileService files, AfterSalesViews views, WorkingCalendar calendar, TimeProvider time)
+public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileService files, AfterSalesViews views, WorkingCalendar calendar, TimeProvider time,
+    WarrantyDiagnosisService? diagnosis = null)
 {
     // ================================================================== technician
 
@@ -119,6 +122,11 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                 if (item is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.ItemNotFound, "Item was not found.");
                 if (item.Status != ItemStatuses.Authorized)
                     return Bad("Only authorized work can be taken off site: a Manager decides the coverage and chargeable work is accepted and paid first.");
+                // Business V3: a structured diagnosis leaves the site only under a Manager-approved OFF_SITE or REPLACEMENT method (legacy items unchanged).
+                if (item.DiagnosisState is not null
+                    && (item.RepairMethod is not (RepairMethods.OffSite or RepairMethods.Replacement) || item.RepairMethodApprovedAt is null))
+                    return OperationResult<bool>.Fail(AfterSalesErrorCodes.RepairMethodNotApproved,
+                        "A Manager has not approved an off-site repair or replacement for this item; the device stays on site.");
                 if (!assets.TryGetValue(input1.AssetId, out var asset))
                     return OperationResult<bool>.Fail(AfterSalesErrorCodes.AssetNotFound, "The device is not a registered asset of this installation.");
                 // The item names this device, or a count-based lot of the same product the device was identified from (diagnosis "one of the lot").
@@ -230,8 +238,9 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             if (receipt.Status != PickupReceiptStatuses.Confirmed || item.Status != PickupItemStatuses.UnderRepair)
                 return Bad("This device is not off site (the pickup was not acknowledged, was cancelled, or the device was already returned).");
             if (item.RepairOutcome is null) return Bad("A Manager must first record that the device is back and its repair outcome.");
-            if (item.RepairOutcome == OffSiteRepairOutcomes.NotRepaired)
-                return Bad("The repair failed: the device is replaced, not reinstalled. A Manager must approve the replacement device first.");
+            var unrepairedReturn = item.RepairOutcome == OffSiteRepairOutcomes.NotRepaired && item.UnrepairedReturnAuthorizedAt is not null;
+            if (item.RepairOutcome == OffSiteRepairOutcomes.NotRepaired && !unrepairedReturn)
+                return Bad("The repair failed: the device is replaced, not reinstalled — unless a Manager authorized returning it unrepaired (customer refused the replacement).");
 
             var replaced = item.RepairOutcome == OffSiteRepairOutcomes.ReplacedByManufacturer;
             var expected = replaced ? item.ReplacementSerialNumber! : item.OriginalSerialNumber;
@@ -262,15 +271,28 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, $"Serial {item.ReplacementSerialNumber} of {item.ReplacementManufacturer} is already registered.");
                 // Same lineage as an on-site replacement: the original stays (REPLACED once the customer accepts), the new device waits for that acceptance.
                 // Owner rule 2026-12-08: the replacement continues the original's remaining warranty (same start and end, never restarted or extended).
+                var replacementId = Guid.NewGuid();
+                // A PURCHASED device gets the agreed product commitment (active manufacturer policy of the sold product, starting at the customer's acceptance),
+                // never the old device's remaining warranty; without a product / policy its warranty stays unknown (recorded), nothing is invented.
+                Warranty.ContractWarrantyItem? purchasedWarranty = null;
+                if (item.ReplacementFunding == ReplacementFundings.Purchased && item.ReplacementProductId is { } soldProduct && diagnosis is not null)
+                    purchasedWarranty = await diagnosis.SnapshotReplacementProductAsync(request, replacementId, soldProduct, original.AssetType, now, token);
+                var purchased = item.ReplacementFunding == ReplacementFundings.Purchased;
                 var replacement = new InstalledAsset
                 {
-                    Id = Guid.NewGuid(), ProjectId = original.ProjectId, AssetType = original.AssetType, ProductId = null, Manufacturer = item.ReplacementManufacturer!,
+                    Id = replacementId, ProjectId = original.ProjectId, AssetType = original.AssetType, ProductId = purchased ? item.ReplacementProductId : null, Manufacturer = item.ReplacementManufacturer!,
                     Model = item.ReplacementModel!, SerialNumber = item.ReplacementSerialNumber, PositionCode = original.PositionCode,
                     Status = InstalledAssetStatuses.PendingAcceptance, ReplacesAssetId = original.Id, ServiceRequestId = request.Id,
                     Specifications = item.ReplacementSpecifications, RegisteredByUserId = technicianUserId, RegisteredAt = now,
-                    WarrantyMonths = original.WarrantyMonths, WarrantySource = original.WarrantySource, WarrantyStartsAt = original.WarrantyStartsAt,
-                    WarrantyEndsAt = original.WarrantyEndsAt,
+                    WarrantyMonths = purchased ? purchasedWarranty?.DurationMonths : original.WarrantyMonths,
+                    WarrantySource = purchased ? (purchasedWarranty is null ? null : EquipmentWarrantySources.CatalogProduct) : original.WarrantySource,
+                    WarrantyStartsAt = purchased ? null : original.WarrantyStartsAt, WarrantyEndsAt = purchased ? null : original.WarrantyEndsAt,
+                    ContractWarrantyItemId = purchased ? purchasedWarranty?.Id : original.ContractWarrantyItemId,
+                    ReplacementFunding = item.ReplacementFunding,
                 };
+                if (purchased && purchasedWarranty is null)
+                    AfterSalesHistory.Record(data, EventSubjects.Asset, replacementId, "REPLACEMENT_WARRANTY_NOT_DETERMINED", technicianUserId,
+                        "purchased replacement without an agreed product warranty policy: no warranty is assumed", now);
                 data.Add(replacement);
                 item.ReplacementAssetId = replacement.Id;
                 item.Status = PickupItemStatuses.Replaced;
@@ -280,6 +302,18 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             else
             {
                 item.Status = PickupItemStatuses.Returned;
+                if (unrepairedReturn)
+                {
+                    // The original device goes back unrepaired: its item is declined (never DONE / "repaired"), custody ends with the verified return.
+                    var serviceItem = (await data.ListItemsAsync(request.Id, true, token)).FirstOrDefault(i => i.Id == item.ServiceItemId);
+                    if (serviceItem is not null)
+                    {
+                        serviceItem.Status = ItemStatuses.Declined;
+                        serviceItem.WorkResult = Text.Trim($"Returned unrepaired: {item.UnrepairedReturnReason}", 2000);
+                        serviceItem.UpdatedAt = now;
+                    }
+                    AfterSalesHistory.Record(data, EventSubjects.Asset, item.AssetId, "RETURNED_UNREPAIRED", technicianUserId, $"{receipt.ReceiptNumber}: {returned}", now);
+                }
             }
             receipt.UpdatedAt = now;
             receipt.Revision++;
@@ -328,7 +362,7 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "EQUIPMENT_PICKUP_ACKNOWLEDGED", customerUserId, receipt.ReceiptNumber, now);
             if ((await data.FindVisitAsync(receipt.VisitId, false, token))?.TechnicianUserId is { } technician)
                 AfterSalesHistory.Notify(data, technician, "EQUIPMENT_PICKUP_ACKNOWLEDGED", $"{request.RequestNumber}: the customer acknowledged {receipt.ReceiptNumber}.", now, request.Id);
-            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "EQUIPMENT_OFF_SITE",
+            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "EQUIPMENT_OFF_SITE",
                 $"{request.RequestNumber}: devices of {receipt.ReceiptNumber} are off site ({receipt.DestinationType} {receipt.DestinationName}).", now, request.Id);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
@@ -345,6 +379,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     /// <summary>Off-site tracking of a confirmed receipt with a device still off site: reference number and expected return (audited; pickup facts never change).</summary>
     public async Task<OperationResult<PickupReceiptView>> UpdateTrackingAsync(Guid managerUserId, Guid receiptId, OffSiteTrackingInput input, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Admin, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
         var reference = Text.Trim(input.ManufacturerReference, 100);
         var result = await RunAsync(async token =>
         {
@@ -384,6 +420,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     /// </summary>
     public async Task<OperationResult<PickupReceiptView>> RecordOutcomeAsync(Guid managerUserId, Guid pickupItemId, OffSiteOutcomeInput input, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
         var outcome = input.RepairOutcome?.Trim().ToUpperInvariant();
         if (outcome is not (OffSiteRepairOutcomes.Repaired or OffSiteRepairOutcomes.NotRepaired))
             return Invalid<PickupReceiptView>("repairOutcome",
@@ -430,7 +468,13 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     $"{request.RequestNumber}: device {item.OriginalSerialNumber} is back ({outcome}); we will plan its reinstallation.", now, request.Id);
                 return OperationResult<bool>.Ok(true);
             }
-            var coverage = (await data.ListItemsAsync(request!.Id, false, token)).FirstOrDefault(i => i.Id == item.ServiceItemId)?.Coverage ?? ItemCoverages.Pending;
+            var failedItem = (await data.ListItemsAsync(request!.Id, false, token)).FirstOrDefault(i => i.Id == item.ServiceItemId);
+            var coverage = failedItem?.Coverage ?? ItemCoverages.Pending;
+            // Business V3: a PAID repair that failed — refund of the unsuccessful work computed from the agreed quotation line (parts + labor; completed transport
+            // retained), to be settled and recorded by Sales; disaster-supported payments go to a Sales financial review. Payments and custody history are kept.
+            if (failedItem is not null)
+                await FailedRepairRefunds.ApplyAsync(data, request, failedItem, item, managerUserId, now, token,
+                    transportPerformed: receipt.Status == PickupReceiptStatuses.Confirmed && receipt.CustomerAcknowledgedAt is not null);
             var evidence = Evidence(request.Id, null, input.EvidenceFileId!.Value, $"repair failed {receipt.ReceiptNumber}: {item.OriginalSerialNumber}", managerUserId, now);
             item.OutcomeEvidenceId = evidence.Id;
             item.OriginalDisposition = disposition;
@@ -462,6 +506,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     public async Task<OperationResult<PickupReceiptView>> ApproveReplacementAsync(Guid managerUserId, Guid pickupItemId, ReplacementApprovalInput input,
         CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
         var manufacturer = Text.Trim(input.Manufacturer, 100)?.ToUpperInvariant();
         var model = Text.Trim(input.Model, 100);
         var serial = Text.Trim(input.SerialNumber, 100)?.ToUpperInvariant();
@@ -485,11 +531,19 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             if (problem is not null) return problem;
             receiptId = receipt!.Id;
             if (item!.ReplacementSerialNumber is not null) return Bad("A replacement is already approved for this device.");
-            // No free replacement outside the approved coverage, and no invented price: a non-warranty item stays an internal case.
-            var coverage = (await data.ListItemsAsync(request!.Id, false, token)).FirstOrDefault(i => i.Id == item.ServiceItemId)?.Coverage ?? ItemCoverages.Pending;
-            if (!OffSiteLabels.IsWarranty(coverage))
+            // Business V3: free only under a contractual replacement entitlement; otherwise only a quoted, agreed and PAID replacement item (no invented price).
+            var serviceItems = await data.ListItemsAsync(request!.Id, false, token);
+            var original = serviceItems.FirstOrDefault(i => i.Id == item.ServiceItemId);
+            var coverage = original?.Coverage ?? ItemCoverages.Pending;
+            var entitled = OffSiteLabels.IsWarranty(coverage) && original is not null && ReplacementCovered(original);
+            var purchase = item.ReplacementServiceItemId is { } purchaseId ? serviceItems.FirstOrDefault(i => i.Id == purchaseId) : null;
+            if (!entitled && purchase?.Status is not (ItemStatuses.Authorized or ItemStatuses.Done))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementFundingUnresolved,
-                    $"The item is {coverage}: who pays for a replacement device is not defined. Resolve it outside this flow; nothing is approved or charged.");
+                    $"The item is {coverage} and its contractual remedy does not include a free replacement: propose a chargeable replacement; the customer agrees and pays its quotation first.");
+            if (!entitled && input.ProductId is { } soldProduct && await data.GetCatalogProductsAsync([soldProduct], token) is { Count: 0 })
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ProductUnavailable, "The sold replacement product is not in the catalog.");
+            item.ReplacementFunding = entitled ? ReplacementFundings.Warranty : ReplacementFundings.Purchased;
+            item.ReplacementProductId = entitled ? null : input.ProductId;
             if (manufacturer == item.OriginalManufacturer.ToUpperInvariant() && SameSerial(serial!, item.OriginalSerialNumber))
                 return Bad("The replacement serial is the original device's serial: record the outcome REPAIRED instead.");
             if (await data.SerialExistsAsync(manufacturer!, serial!, null, token) || await data.IsReplacementSerialApprovedAsync(manufacturer!, serial!, token))
@@ -571,7 +625,7 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     Id = Guid.NewGuid(), ProjectId = lot.ProjectId, AssetType = lot.AssetType, ProductId = lot.ProductId, Manufacturer = lot.Manufacturer, Model = lot.Model,
                     SerialNumber = serial, Quantity = 1, PositionCode = lot.PositionCode, WarrantyMonths = lot.WarrantyMonths, WarrantySource = lot.WarrantySource,
                     WarrantyStartsAt = lot.WarrantyStartsAt, WarrantyEndsAt = lot.WarrantyEndsAt, RegisteredByUserId = lot.RegisteredByUserId, RegisteredAt = lot.RegisteredAt,
-                    Status = InstalledAssetStatuses.Active, Specifications = lot.Specifications,
+                    Status = InstalledAssetStatuses.Active, Specifications = lot.Specifications, ContractWarrantyItemId = lot.ContractWarrantyItemId,
                 };
                 data.Add(device);
                 deviceId = device.Id;
@@ -701,6 +755,149 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     }
 
     /// <summary>The request row's revision is the concurrency token every off-site change goes through (with the receipt's own revision).</summary>
+    /// <summary>Business V3 role ownership: null when the actor is an active holder of <paramref name="role"/>.</summary>
+    private async Task<OperationResult<bool>?> RoleProblemAsync(Guid userId, string role, CancellationToken token)
+        => await data.IsActiveUserWithRoleAsync(userId, role, token) ? null
+            : OperationResult<bool>.Fail(AfterSalesErrorCodes.RoleNotAuthorized, $"Only an active {role} can perform this step.");
+
+    // ================================================================== failed off-site repair resolution (Business V3)
+
+    /// <summary>Whether the item's contractual remedy includes a replacement (legacy items: the existing warranty rule applies).</summary>
+    private static bool ReplacementCovered(ServiceItem original)
+    {
+        if (original.DiagnosisState is null || original.EligibilityJson is null) return true;
+        var evaluation = System.Text.Json.JsonSerializer.Deserialize<Warranty.WarrantyEvaluation>(original.EligibilityJson, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        var type = WarrantyDiagnosisService.WarrantyTypeOf(original.Coverage);
+        return evaluation?.Candidates.FirstOrDefault(c => c.WarrantyType == type)?.RemedyScope.Contains(Warranty.RemedyScopes.Replacement) == true;
+    }
+
+    /// <summary>
+    /// Manager: the repair failed and no contractual replacement applies — proposes a replacement as a supplementary REPLACEMENT item of the same device (same fault
+    /// code, re-evaluated). It follows the normal decision → quotation → customer agreement → verified payment path; the earlier (failed) item and its settled
+    /// payment are untouched (no double charge). The replacement device is approved only once that item is paid.
+    /// </summary>
+    public async Task<OperationResult<PickupReceiptView>> ProposeChargeableReplacementAsync(Guid managerUserId, Guid pickupItemId, string? reason, CancellationToken cancellationToken)
+    {
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
+        var text = Text.Trim(reason, 1000);
+        if (text is null) return OperationResult<PickupReceiptView>.Fail(AfterSalesErrorCodes.ReasonRequired, "Explain the proposed replacement.");
+        Guid receiptId = Guid.Empty;
+        var result = await RunAsync(async token =>
+        {
+            var (item, receipt, request, problem) = await OffSiteItemAsync(pickupItemId, token);
+            if (problem is not null) return problem;
+            receiptId = receipt!.Id;
+            if (item!.RepairOutcome != OffSiteRepairOutcomes.NotRepaired) return Bad("A replacement is proposed only after the repair was recorded as failed.");
+            if (item.ReplacementServiceItemId is not null || item.ReplacementSerialNumber is not null || item.UnrepairedReturnAuthorizedAt is not null)
+                return Bad("A replacement or an unrepaired return was already decided for this device.");
+            var items = await data.ListItemsAsync(request!.Id, true, token);
+            var original = items.First(i => i.Id == item.ServiceItemId);
+            if (OffSiteLabels.IsWarranty(original.Coverage) && ReplacementCovered(original))
+                return Bad("The contractual warranty covers a replacement: approve the replacement device without charge instead.");
+            var now = time.GetUtcNow();
+            var proposal = new ServiceItem
+            {
+                Id = Guid.NewGuid(), RequestId = request.Id, AssetId = item.AssetId, Description = Text.Trim($"Thay thế thiết bị {item.OriginalSerialNumber} (sửa ngoài thất bại)", 500)!,
+                Diagnosis = Text.Trim($"{original.Diagnosis}\n\nRepair failed ({receipt.ReceiptNumber}): {text}", 2000)!, Coverage = ItemCoverages.Pending,
+                Status = ItemStatuses.Open, IsSupplementary = true, FaultId = original.FaultId, FaultCode = original.FaultCode, ObservedCondition = original.ObservedCondition,
+                DiagnosedCause = original.DiagnosedCause, DiagnosisState = original.DiagnosisState is null ? null : DiagnosisStates.Classified,
+                RepairMethod = RepairMethods.Replacement, ReportedByUserId = managerUserId, CreatedAt = now, UpdatedAt = now,
+            };
+            if (diagnosis is not null && proposal.FaultId is { } faultId && await diagnosis.ReevaluateAsync(request, proposal, token) is { } evaluationProblem)
+                return evaluationProblem;
+            data.Add(proposal);
+            item.ReplacementServiceItemId = proposal.Id;
+            item.UpdatedAt = now;
+            receipt.UpdatedAt = now;
+            receipt.Revision++;
+            if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
+                AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.AwaitingDecision, managerUserId, "chargeable replacement proposed after a failed repair", now);
+            else Touch(request, now);
+            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "CHARGEABLE_REPLACEMENT_PROPOSED", managerUserId,
+                $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber}; item {proposal.Id}; {text}", now);
+            AfterSalesHistory.Notify(data, request.CustomerUserId, "REPLACEMENT_PROPOSED",
+                $"{request.RequestNumber}: thiết bị {item.OriginalSerialNumber} không sửa được và không thuộc phạm vi thay thế bảo hành; SmartSolar sẽ gửi báo giá thay thế để bạn quyết định.", now, request.Id);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        return result.Succeeded ? await ReceiptViewAsync(receiptId, forStaff: true, cancellationToken) : result.As<PickupReceiptView>();
+    }
+
+    /// <summary>
+    /// Manager: the customer refused the replacement — authorizes returning the original device unrepaired (reason mandatory). Refused while a replacement item
+    /// is already paid (that money is an open decision, not silently dropped). An open replacement proposal is declined. The technician then verifies the original
+    /// serial with photos; the outcome stays NOT_REPAIRED.
+    /// </summary>
+    public async Task<OperationResult<PickupReceiptView>> AuthorizeUnrepairedReturnAsync(Guid managerUserId, Guid pickupItemId, string? reason, CancellationToken cancellationToken)
+    {
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
+        var text = Text.Trim(reason, 1000);
+        if (text is null) return OperationResult<PickupReceiptView>.Fail(AfterSalesErrorCodes.ReasonRequired, "Record the customer's refusal and the reason.");
+        Guid receiptId = Guid.Empty;
+        var result = await RunAsync(async token =>
+        {
+            var (item, receipt, request, problem) = await OffSiteItemAsync(pickupItemId, token);
+            if (problem is not null) return problem;
+            receiptId = receipt!.Id;
+            if (item!.RepairOutcome != OffSiteRepairOutcomes.NotRepaired || item.ReplacementSerialNumber is not null)
+                return Bad("Only a failed repair without an approved replacement can be returned unrepaired.");
+            if (item.UnrepairedReturnAuthorizedAt is not null) return OperationResult<bool>.Fail(Noop, "already authorized");
+            var now = time.GetUtcNow();
+            if (item.ReplacementServiceItemId is { } proposalId)
+            {
+                var proposal = (await data.ListItemsAsync(request!.Id, true, token)).First(i => i.Id == proposalId);
+                if (proposal.Status is ItemStatuses.Authorized or ItemStatuses.Done)
+                    return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
+                        "The replacement was already agreed and paid: refusing it now would owe the customer money, which is an open business decision.");
+                if (proposal.QuotationId is { } q && await data.FindQuotationAsync(q, true, token) is { } quotation && QuotationStatuses.IsOpen(quotation.Status))
+                    await AfterSalesWorkflow.CloseQuotationAsync(data, quotation, QuotationStatuses.Rejected, ItemStatuses.Declined, managerUserId, now, token);
+                proposal.Status = ItemStatuses.Declined;
+                proposal.UpdatedAt = now;
+            }
+            item.UnrepairedReturnAuthorizedAt = now;
+            item.UnrepairedReturnAuthorizedByUserId = managerUserId;
+            item.UnrepairedReturnReason = text;
+            item.UpdatedAt = now;
+            receipt.UpdatedAt = now;
+            receipt.Revision++;
+            Touch(request!, now);
+            AfterSalesHistory.Record(data, EventSubjects.Request, request!.Id, "UNREPAIRED_RETURN_AUTHORIZED", managerUserId, $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber}; {text}", now);
+            AfterSalesHistory.Notify(data, request.CustomerUserId, "UNREPAIRED_RETURN_AUTHORIZED",
+                $"{request.RequestNumber}: thiết bị {item.OriginalSerialNumber} sẽ được trả lại nguyên trạng (chưa sửa được) theo yêu cầu của bạn.", now, request.Id);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        if (result.ErrorCode == Noop) return await ReceiptViewAsync(receiptId, forStaff: true, cancellationToken);
+        return result.Succeeded ? await ReceiptViewAsync(receiptId, forStaff: true, cancellationToken) : result.As<PickupReceiptView>();
+    }
+
+    /// <summary>Customer: acknowledges that a device was handed back (repaired, replaced or returned unrepaired) after the technician's verified return.</summary>
+    public async Task<OperationResult<PickupReceiptView>> AcknowledgeReturnAsync(Guid customerUserId, Guid pickupItemId, string? note, CancellationToken cancellationToken)
+    {
+        Guid receiptId = Guid.Empty;
+        var result = await RunAsync(async token =>
+        {
+            var item = await data.FindPickupItemAsync(pickupItemId, true, token);
+            var receipt = item is null ? null : await data.FindPickupReceiptAsync(item.ReceiptId, true, token);
+            var request = receipt is null ? null : await data.FindRequestAsync(receipt.RequestId, true, token);
+            if (item is null || receipt is null || request?.CustomerUserId != customerUserId)
+                return NotFound(AfterSalesErrorCodes.PickupItemNotFound, "Pickup item was not found.");
+            receiptId = receipt.Id;
+            if (item.Status is not (PickupItemStatuses.Returned or PickupItemStatuses.Replaced)) return Bad("The device has not been returned yet.");
+            if (item.ReturnAcknowledgedAt is not null) return OperationResult<bool>.Fail(Noop, "already acknowledged");
+            var now = time.GetUtcNow();
+            item.ReturnAcknowledgedAt = now;
+            item.ReturnAcknowledgementNote = Text.Trim(note, 500);
+            item.UpdatedAt = now;
+            receipt.UpdatedAt = now;
+            receipt.Revision++;
+            Touch(request, now);
+            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "EQUIPMENT_RETURN_ACKNOWLEDGED", customerUserId,
+                $"{receipt.ReceiptNumber}: {item.ReturnedSerialNumber} ({item.RepairOutcome}){(item.ReturnAcknowledgementNote is { } n ? $"; {n}" : "")}", now);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        if (result.ErrorCode == Noop || result.Succeeded) return await ReceiptViewAsync(receiptId, forStaff: false, cancellationToken);
+        return result.As<PickupReceiptView>();
+    }
+
     private static void Touch(ServiceRequest request, DateTimeOffset now)
     {
         request.UpdatedAt = now;

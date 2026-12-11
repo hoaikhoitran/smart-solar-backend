@@ -6,7 +6,9 @@ public sealed record OnSiteSurveyRequest(
     int? Revision, string? RoofType, string? RoofMaterial, decimal? RoofLengthM, decimal? RoofWidthM, decimal? UsableAreaM2,
     decimal? TiltDegree, decimal? AzimuthDegree, string? RoofCondition, string? ElectricalCabinetNotes, string? ElectricalConnectionNotes,
     string? InstallationFeasibility, string? ProposedInverterLocation, string? ProposedPanelLayoutNotes, decimal? MeasuredLatitude,
-    decimal? MeasuredLongitude, string? Notes, IReadOnlyList<ObstacleRequest>? Obstacles, BillOfMaterialsRequest? BillOfMaterials = null);
+    decimal? MeasuredLongitude, string? Notes, IReadOnlyList<ObstacleRequest>? Obstacles, BillOfMaterialsRequest? BillOfMaterials = null,
+    string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
+    string? FeasibilityReasons = null);
 
 /// <summary>A catalog product and its quantity in the product's unit. There is deliberately no price field.</summary>
 public sealed record BillOfMaterialsItemRequest(Guid ProductId, decimal Quantity);

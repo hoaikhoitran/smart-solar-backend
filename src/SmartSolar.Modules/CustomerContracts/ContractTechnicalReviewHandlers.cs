@@ -1,0 +1,387 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using SmartSolar.Modules.Common.Persistence;
+using SmartSolar.Modules.Common.Results;
+using SmartSolar.Modules.Identity.Constants;
+using SmartSolar.Modules.Scheduling.Domain;
+using SmartSolar.Modules.Warranty;
+
+namespace SmartSolar.Modules.CustomerContracts;
+
+public sealed record ContractWarrantyItemView(Guid WarrantyItemId, string LineKey, int? LineNumber, Guid? ProductId, string? Sku, string Name, string? Manufacturer,
+    string? Model, string? ProductType, decimal Quantity, string Category, string Status, Guid? PolicyId, string? PolicyKey, int? PolicyVersion, string? Provider,
+    string? ProviderName, int? DurationMonths, string? StartRule, string? Conditions, string? Exclusions, string? RequiredEvidence, IReadOnlyList<string> RemedyScope,
+    string? SourceReference, IReadOnlyList<SnapshotFault> CoveredFaults, IReadOnlyList<SnapshotFault> ExcludedFaults)
+{
+    public static ContractWarrantyItemView From(ContractWarrantyItem i)
+    {
+        var faults = WarrantyEligibilityEngine.Faults(i);
+        return new(i.Id, i.LineKey, i.LineNumber, i.ProductId, i.Sku, i.Name, i.Manufacturer, i.Model, i.ProductType, i.Quantity, i.Category, i.Status, i.PolicyId,
+            i.PolicyKey, i.PolicyVersion, i.Provider, i.ProviderName, i.DurationMonths, i.StartRule, i.Conditions, i.Exclusions, i.RequiredEvidence,
+            FaultScopes.Parse(i.RemedyScope), i.SourceReference, faults.Where(f => f.Treatment == FaultTreatments.Covered).ToList(),
+            faults.Where(f => f.Treatment == FaultTreatments.Excluded).ToList());
+    }
+}
+
+/// <summary>The warranty schedule of a contract; <see cref="State"/> NOT_RECORDED for a legacy contract (never filled from the current catalog).</summary>
+public sealed record ContractWarrantyScheduleView(string State, IReadOnlyList<ContractWarrantyItemView> Items, IReadOnlyList<string> MissingPolicyLines);
+
+public sealed record TechnicalReviewState(string? Status, int Round, DateTimeOffset? SubmittedAt, DateTimeOffset? ReviewedAt, string? Reason, bool ApprovalCurrent);
+
+public sealed record ContractReviewActions(bool CanSupplement, bool CanSubmit, bool CanApprove, bool CanReturn);
+
+/// <summary>
+/// Structured contract for review and rendering: summary, technical configuration (on-site survey measurements, distinct from simulation estimates which
+/// stay in the pre-survey), equipment and service schedule (the frozen pricing snapshot), payment terms, detailed warranty schedule and contractual terms.
+/// </summary>
+public sealed record ContractTechnicalReviewView(Guid ContractId, string ContractNumber, int Version, string Status, string? PaymentPlan, string Currency,
+    decimal TotalAmount, decimal? InstallationTotal, decimal? ServicePackagesTotal, int? InstallationWarrantyMonths, JsonElement Customer, JsonElement Pricing,
+    SurveyConclusion? TechnicalSurvey, IReadOnlyList<InstallmentSummary> PaymentTerms, ContractWarrantyScheduleView WarrantySchedule, string? Terms,
+    JsonElement? Supplement, TechnicalReviewState Review, ContractReviewActions AllowedActions, int Revision,
+    ContractReferences? References = null, OnSiteSurveys.PreSurveyEstimate? EstimatedProduction = null, ApprovedConfiguration? ApprovedConfiguration = null);
+
+/// <summary>Where the contract comes from: the agreed quotation version and the on-site survey report it was based on.</summary>
+public sealed record ContractReferences(Guid QuotationId, int QuotationVersion, Guid SurveyRequestId, Guid? SurveyReportId, int? SurveyVersion);
+
+/// <summary>The agreed equipment configuration (APPROVED_CONFIGURATION): panel count and capacity from the contracted catalog lines (null when a rating is missing).</summary>
+public sealed record ApprovedConfiguration(string Source, decimal PanelQuantity, decimal? SystemCapacityKwp, IReadOnlyList<ConfigurationLine> Lines);
+
+public sealed record ConfigurationLine(int LineNumber, Guid? ProductId, string Name, string? Brand, string? Model, string? ProductType, decimal Quantity, decimal? RatedPowerW);
+
+public sealed record TechnicalReviewSummary(Guid ContractId, string ContractNumber, string Status, string TechnicalReviewStatus, int Round, DateTimeOffset? SubmittedAt,
+    decimal TotalAmount, string Currency, int Revision);
+
+public sealed record InstallmentSummary(int Sequence, string Kind, decimal Amount, string Status, DateTimeOffset? DueAt);
+
+public enum ContractReviewer
+{
+    Technician,
+    Manager,
+    Staff,
+    /// <summary>The contract's own customer (read only; signing package).</summary>
+    Customer,
+}
+
+/// <summary>
+/// Manager technical approval of a contract draft (Business V3): the technician who made the on-site sale reviews the generated draft, supplements the
+/// contractual particulars and submits it; a Manager approves it or returns it with a reason. The deposit and the paper signature require the approval
+/// (<see cref="InstallmentPaymentHandlers.PayableProblem"/>, <see cref="PaperSignatureHandlers"/>). A change after approval invalidates it. Contracts
+/// created before this lifecycle (no review status) are never forced through it.
+/// </summary>
+public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork contracts, IWarrantyUnitOfWork warranty, WorkingCalendar calendar, TimeProvider time,
+    OnSiteSurveys.IPreSurveyEstimateQuery? estimates = null)
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,49}$")]
+    private static partial Regex KeyPattern();
+
+    /// <summary>Supplement keys that would override agreed commercial or warranty terms are refused.</summary>
+    private static readonly string[] ForbiddenKeys = ["price", "unitprice", "amount", "total", "totalamount", "discount", "tax", "quantity", "warranty", "warrantymonths", "terms"];
+
+    public async Task<OperationResult<ContractTechnicalReviewView>> GetAsync(ContractReviewer reviewer, Guid actorUserId, Guid contractId, CancellationToken cancellationToken)
+    {
+        var contract = await VisibleAsync(reviewer, actorUserId, contractId, cancellationToken);
+        return contract is null ? NotFound() : OperationResult<ContractTechnicalReviewView>.Ok(await ViewAsync(contract, reviewer, cancellationToken));
+    }
+
+    /// <summary>Technician: supplements contractual particulars (identity document, representative, site access…); a change after approval invalidates it.</summary>
+    public async Task<OperationResult<ContractTechnicalReviewView>> SupplementAsync(Guid technicianUserId, Guid contractId, int expectedRevision, JsonElement? supplement,
+        CancellationToken cancellationToken)
+    {
+        var existing = await contracts.FindAsync(contractId, false, cancellationToken);
+        var (json, error) = ValidateSupplement(supplement, existing?.CustomerSnapshot);
+        if (error is not null) return OperationResult<ContractTechnicalReviewView>.Fail(CommonErrorCodes.ValidationFailed, "One or more fields are invalid.",
+            new Dictionary<string, string[]> { ["supplement"] = [error] });
+        return await MutateAsync(ContractReviewer.Technician, technicianUserId, contractId, expectedRevision, async (c, now, token) =>
+        {
+            if (Editable(c) is { } problem) return problem;
+            if (await InvalidateApprovalAsync(c, technicianUserId, "supplement changed", now, token) is { } blocked) return blocked;
+            c.SupplementJson = json;
+            c.CanonicalHash = ContractHandlers.CanonicalHash(c);
+            Event(c, "SUPPLEMENT_UPDATED", c.Status, c.Status, technicianUserId, $"technical review {c.TechnicalReviewStatus}", now);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Technician: submits the draft (DRAFT or RETURNED) for the Manager's review. The warranty schedule is re-copied from the policies active now (the draft is
+    /// unsigned and unapproved). Refused for a survey that is not completed or concluded NOT_FEASIBLE.
+    /// </summary>
+    public Task<OperationResult<ContractTechnicalReviewView>> SubmitAsync(Guid technicianUserId, Guid contractId, int expectedRevision, CancellationToken cancellationToken)
+        => MutateAsync(ContractReviewer.Technician, technicianUserId, contractId, expectedRevision, async (c, now, token) =>
+        {
+            if (Editable(c) is { } problem) return problem;
+            if (c.TechnicalReviewStatus is not (ContractTechnicalReviewStatuses.Draft or ContractTechnicalReviewStatuses.Returned))
+                return Fail(ContractErrorCodes.InvalidState, $"Only a draft or returned contract can be submitted; the review is {c.TechnicalReviewStatus}.");
+            if (await SurveyProblemAsync(c, token) is { } survey) return survey;
+            var schedule = await ContractWarrantySchedule.RebuildAsync(warranty, c.Id, c.QuotationId, now, token);
+            if (schedule.FirstOrDefault(i => i.Category == WarrantyCategories.InstallationWorkmanship) is { DurationMonths: { } months }) c.WarrantyMonths = months;
+            c.CanonicalHash = ContractHandlers.CanonicalHash(c);
+            var from = c.TechnicalReviewStatus;
+            c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.PendingReview;
+            c.TechnicalReviewRound++;
+            c.TechnicalSubmittedByUserId = technicianUserId;
+            c.TechnicalSubmittedAt = now;
+            c.TechnicalReviewedByUserId = null;
+            c.TechnicalReviewedAt = null;
+            c.TechnicalApprovedFingerprint = null;
+            c.TechnicalApprovedRevision = null;
+            var missing = schedule.Count(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing);
+            Event(c, "TECHNICAL_REVIEW_SUBMITTED", c.Status, c.Status, technicianUserId,
+                $"round {c.TechnicalReviewRound} (from {from}); warranty schedule {schedule.Count} line(s), {missing} without policy", now);
+            foreach (var manager in await warranty.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token))
+                contracts.AddNotification(manager, "CONTRACT_TECHNICAL_REVIEW_REQUESTED",
+                    $"Contract {c.ContractNumber} is waiting for technical review (round {c.TechnicalReviewRound}).", now);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Manager: approves the submitted draft after checking the survey, the configuration, the pricing and the warranty schedule. Refused while a warranty
+    /// line has no policy or the survey is not feasible; bound to the exact content reviewed (stale revision → 409).
+    /// </summary>
+    public Task<OperationResult<ContractTechnicalReviewView>> ApproveAsync(Guid managerUserId, Guid contractId, int expectedRevision, string? note,
+        CancellationToken cancellationToken)
+        => MutateAsync(ContractReviewer.Manager, managerUserId, contractId, expectedRevision, async (c, now, token) =>
+        {
+            if (c.TechnicalReviewStatus != ContractTechnicalReviewStatuses.PendingReview)
+                return Fail(ContractErrorCodes.InvalidState, $"Only a contract pending review can be approved; the review is {c.TechnicalReviewStatus ?? "not applicable"}.");
+            if (c.Status != ContractStatuses.Draft) return Fail(ContractErrorCodes.InvalidState, $"The contract is {c.Status}; it is no longer a draft.");
+            if (await SurveyProblemAsync(c, token) is { } survey) return survey;
+            var schedule = await warranty.ListContractItemsAsync(c.Id, token);
+            var missing = schedule.Where(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing).Select(i => i.Name).ToList();
+            if (schedule.Count == 0 || missing.Count > 0)
+                return OperationResult<bool>.Fail(ContractErrorCodes.WarrantyPolicyMissing,
+                    "Every equipment line and the installation workmanship need an active warranty policy: an Admin configures it, a Manager activates it, then the technician resubmits.",
+                    new { missingPolicyLines = missing });
+            c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Approved;
+            c.TechnicalReviewedByUserId = managerUserId;
+            c.TechnicalReviewedAt = now;
+            c.TechnicalReviewReason = Trim(note, 1000);
+            c.TechnicalApprovedFingerprint = Fingerprint(c, schedule);
+            // The revision the approval is bound to (the transaction increments it once after this change); signatures bind to it.
+            c.TechnicalApprovedRevision = c.Revision + 1;
+            Event(c, "TECHNICAL_REVIEW_APPROVED", c.Status, c.Status, managerUserId, $"round {c.TechnicalReviewRound}" + (c.TechnicalReviewReason is null ? "" : $": {c.TechnicalReviewReason}"), now);
+            await NotifyTechnicianAsync(c, "CONTRACT_TECHNICAL_REVIEW_APPROVED", $"Hợp đồng {c.ContractNumber} đã được Quản lý kỹ thuật phê duyệt; có thể thu đặt cọc 30%.", now, token);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+
+    /// <summary>Manager: returns the submitted draft for correction; a reason is mandatory.</summary>
+    public async Task<OperationResult<ContractTechnicalReviewView>> ReturnAsync(Guid managerUserId, Guid contractId, int expectedRevision, string? reason,
+        CancellationToken cancellationToken)
+    {
+        var text = Trim(reason, 1000);
+        if (text is null) return OperationResult<ContractTechnicalReviewView>.Fail(ContractErrorCodes.ReasonRequired, "A reason (at most 1000 characters) is required.");
+        return await MutateAsync(ContractReviewer.Manager, managerUserId, contractId, expectedRevision, async (c, now, token) =>
+        {
+            if (c.TechnicalReviewStatus != ContractTechnicalReviewStatuses.PendingReview)
+                return Fail(ContractErrorCodes.InvalidState, $"Only a contract pending review can be returned; the review is {c.TechnicalReviewStatus ?? "not applicable"}.");
+            c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Returned;
+            c.TechnicalReviewedByUserId = managerUserId;
+            c.TechnicalReviewedAt = now;
+            c.TechnicalReviewReason = text;
+            c.TechnicalApprovedFingerprint = null;
+            c.TechnicalApprovedRevision = null;
+            Event(c, "TECHNICAL_REVIEW_RETURNED", c.Status, c.Status, managerUserId, $"round {c.TechnicalReviewRound}: {text}", now);
+            await NotifyTechnicianAsync(c, "CONTRACT_TECHNICAL_REVIEW_RETURNED", $"Hợp đồng {c.ContractNumber} cần chỉnh sửa: {text}", now, token);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+    }
+
+    /// <summary>The contract's warranty schedule for any authorised reader (customer, technician, staff).</summary>
+    public async Task<ContractWarrantyScheduleView> ScheduleAsync(Guid contractId, CancellationToken cancellationToken)
+    {
+        var items = await warranty.ListContractItemsAsync(contractId, cancellationToken);
+        return new ContractWarrantyScheduleView(items.Count == 0 ? "NOT_RECORDED" : items.Any(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing) ? "INCOMPLETE" : "COMPLETE",
+            items.OrderBy(i => i.LineNumber ?? int.MaxValue).Select(ContractWarrantyItemView.From).ToList(),
+            items.Where(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing).Select(i => i.LineKey).ToList());
+    }
+
+    /// <summary>Manager queue: contracts in a review state (default PENDING_REVIEW), summarised.</summary>
+    public async Task<Common.Paging.PagedResult<TechnicalReviewSummary>> PageAsync(string? status, Common.Paging.PageRequest page, CancellationToken cancellationToken)
+    {
+        var wanted = status?.Trim().ToUpperInvariant() is { Length: > 0 } s && ContractTechnicalReviewStatuses.All.Contains(s) ? s : ContractTechnicalReviewStatuses.PendingReview;
+        var (rows, total) = await contracts.PageByTechnicalReviewStatusAsync(wanted, page.Skip, page.PageSize, cancellationToken);
+        return page.Result(rows.Select(c => new TechnicalReviewSummary(c.Id, c.ContractNumber, c.Status, c.TechnicalReviewStatus!, c.TechnicalReviewRound,
+            LocalOrNull(c.TechnicalSubmittedAt), c.TotalAmount, c.Currency, c.Revision)).ToList(), total);
+    }
+
+    /// <summary>The customer's own contract warranty schedule (visible contracts only).</summary>
+    public async Task<OperationResult<ContractWarrantyScheduleView>> CustomerScheduleAsync(Guid customerUserId, Guid contractId, CancellationToken cancellationToken)
+    {
+        var contract = await contracts.FindAsync(contractId, false, cancellationToken);
+        return contract is null || contract.CustomerUserId != customerUserId || !ContractStatuses.IsCustomerVisible(contract)
+            ? OperationResult<ContractWarrantyScheduleView>.Fail(ContractErrorCodes.NotFound, "Contract was not found.")
+            : OperationResult<ContractWarrantyScheduleView>.Ok(await ScheduleAsync(contractId, cancellationToken));
+    }
+
+    public async Task<OperationResult<ContractWarrantyScheduleView>> StaffScheduleAsync(Guid contractId, CancellationToken cancellationToken)
+        => await contracts.FindAsync(contractId, false, cancellationToken) is null
+            ? OperationResult<ContractWarrantyScheduleView>.Fail(ContractErrorCodes.NotFound, "Contract was not found.")
+            : OperationResult<ContractWarrantyScheduleView>.Ok(await ScheduleAsync(contractId, cancellationToken));
+
+    // ------------------------------------------------------------------ internals
+
+    private static OperationResult<bool>? Editable(CustomerContract c)
+    {
+        if (c.TechnicalReviewStatus is null)
+            return Fail(PaymentPlanErrorCodes.NotApplicable, "This contract was created before the technical approval lifecycle; it is not reviewed again.");
+        if (c.Status != ContractStatuses.Draft) return Fail(ContractErrorCodes.InvalidState, $"The contract is {c.Status}; signed or paid contracts are never edited.");
+        return c.TechnicalReviewStatus == ContractTechnicalReviewStatuses.PendingReview
+            ? Fail(ContractErrorCodes.InvalidState, "The contract is under the Manager's review; wait for the decision.")
+            : null;
+    }
+
+    /// <summary>A material change after approval puts the draft back to DRAFT (refused while a deposit payment is open).</summary>
+    private async Task<OperationResult<bool>?> InvalidateApprovalAsync(CustomerContract c, Guid actorUserId, string why, DateTimeOffset now, CancellationToken token)
+    {
+        if (c.TechnicalReviewStatus != ContractTechnicalReviewStatuses.Approved) return null;
+        foreach (var installment in await contracts.GetInstallmentsAsync(c.Id, false, token))
+            if (await contracts.HasPayableInstallmentAttemptAsync(installment.Id, token))
+                return Fail(ContractErrorCodes.PaymentOpen, "A deposit payment is open on the approved contract; cancel it before changing the contract.");
+        c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Draft;
+        c.TechnicalApprovedFingerprint = null;
+        c.TechnicalApprovedRevision = null;
+        Event(c, "TECHNICAL_APPROVAL_INVALIDATED", c.Status, c.Status, actorUserId, why, now);
+        return null;
+    }
+
+    private async Task<OperationResult<bool>?> SurveyProblemAsync(CustomerContract c, CancellationToken token)
+    {
+        var survey = await contracts.GetSurveyConclusionAsync(c.SurveyRequestId, token);
+        if (survey is null) return Fail(ContractErrorCodes.SurveyNotFeasible, "The technical survey is not completed.");
+        if (survey.MissingAssessment() is { Count: > 0 } missing)
+            return OperationResult<bool>.Fail(ContractErrorCodes.SurveyNotFeasible,
+                "The mandatory technical assessment of the survey is incomplete: amend the survey first.", new { missingAssessment = missing });
+        return survey.Blocks
+            ? Fail(ContractErrorCodes.SurveyNotFeasible,
+                "The technical survey concluded NOT_FEASIBLE (or an unsuitable structure / electrical connection): revise the survey (amendment) before the contract can proceed.")
+            : null;
+    }
+
+    private static string Fingerprint(CustomerContract c, IEnumerable<ContractWarrantyItem> schedule)
+        => $"{c.CanonicalHash}:{ContractWarrantySchedule.Fingerprint(schedule)}";
+
+    private static (string? Json, string? Error) ValidateSupplement(JsonElement? supplement, string? customerSnapshot)
+    {
+        // Only MISSING particulars: a key the generated customer / site snapshot already holds is never re-entered or overridden.
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(customerSnapshot) && JsonDocument.Parse(customerSnapshot).RootElement is { ValueKind: JsonValueKind.Object } root)
+                foreach (var p in root.EnumerateObject()) if (p.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) known.Add(p.Name);
+        }
+        catch (JsonException) { }
+        if (supplement is null || supplement.Value.ValueKind == JsonValueKind.Null) return (null, null);
+        if (supplement.Value.ValueKind != JsonValueKind.Object) return (null, "Must be a JSON object of short texts.");
+        var values = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in supplement.Value.EnumerateObject())
+        {
+            if (!KeyPattern().IsMatch(property.Name)) return (null, $"Invalid key '{property.Name}' (letters, digits, '_', at most 50).");
+            if (known.Contains(property.Name))
+                return (null, $"'{property.Name}' is already in the contract's customer / site data; only missing particulars are supplemented.");
+            if (ForbiddenKeys.Contains(property.Name.Replace("_", "").ToLowerInvariant()))
+                return (null, $"'{property.Name}' cannot be supplemented: agreed prices, quantities and warranty terms come from the quotation and policies.");
+            if (property.Value.ValueKind != JsonValueKind.String || property.Value.GetString()!.Trim().Length is 0 or > 500)
+                return (null, $"'{property.Name}' must be a non-empty text of at most 500 characters.");
+            values[property.Name] = property.Value.GetString()!.Trim();
+        }
+        return values.Count > 30 ? (null, "At most 30 entries.") : (values.Count == 0 ? null : JsonSerializer.Serialize(values, Json), null);
+    }
+
+    private async Task<CustomerContract?> VisibleAsync(ContractReviewer reviewer, Guid actorUserId, Guid contractId, CancellationToken token)
+    {
+        var contract = await contracts.FindAsync(contractId, false, token);
+        if (contract is null) return null;
+        if (reviewer == ContractReviewer.Customer)
+            return contract.CustomerUserId == actorUserId && ContractStatuses.IsCustomerVisible(contract) ? contract : null;
+        return reviewer == ContractReviewer.Technician && await contracts.GetSurveyTechnicianAsync(contract.SurveyRequestId, token) != actorUserId ? null : contract;
+    }
+
+    private async Task<OperationResult<ContractTechnicalReviewView>> MutateAsync(ContractReviewer reviewer, Guid actorUserId, Guid contractId, int expectedRevision,
+        Func<CustomerContract, DateTimeOffset, CancellationToken, Task<OperationResult<bool>>> change, CancellationToken cancellationToken)
+    {
+        if (await VisibleAsync(reviewer, actorUserId, contractId, cancellationToken) is null) return NotFound();
+        var role = reviewer == ContractReviewer.Manager ? RoleCodes.Manager : RoleCodes.Technician;
+        if (await ActorRoles.RequireAsync(warranty, actorUserId, role, cancellationToken) is { } forbidden) return forbidden.As<ContractTechnicalReviewView>();
+        OperationResult<bool> outcome;
+        try
+        {
+            outcome = await contracts.ExecuteInTransactionAsync<OperationResult<bool>>(async token =>
+            {
+                // Same lock as the deposit checkout and the signature: a review decision never races a payment start or another review step.
+                await contracts.LockContractAsync(contractId, token);
+                var c = (await contracts.FindAsync(contractId, true, token))!;
+                if (c.Revision != expectedRevision)
+                    return (OperationResult<bool>.Fail(ContractErrorCodes.StaleRevision, "The contract was changed meanwhile. Reload and try again.", new { currentRevision = c.Revision }), false);
+                var now = time.GetUtcNow();
+                var result = await change(c, now, token);
+                if (!result.Succeeded) return (result, false);
+                c.UpdatedAt = now;
+                c.Revision++;
+                await contracts.SaveChangesAsync(token);
+                return (result, true);
+            }, cancellationToken);
+        }
+        catch (PersistenceConflictException)
+        {
+            return OperationResult<ContractTechnicalReviewView>.Fail(ContractErrorCodes.StaleRevision, "The contract was changed meanwhile. Reload and try again.");
+        }
+        if (!outcome.Succeeded) return outcome.As<ContractTechnicalReviewView>();
+        return await GetAsync(reviewer, actorUserId, contractId, cancellationToken);
+    }
+
+    private async Task<ContractTechnicalReviewView> ViewAsync(CustomerContract c, ContractReviewer reviewer, CancellationToken token)
+    {
+        var schedule = await ScheduleAsync(c.Id, token);
+        var items = await warranty.ListContractItemsAsync(c.Id, token);
+        var installments = await contracts.GetInstallmentsAsync(c.Id, false, token);
+        var approvalCurrent = c.TechnicalReviewStatus == ContractTechnicalReviewStatuses.Approved && c.TechnicalApprovedFingerprint == Fingerprint(c, items);
+        var editable = Editable(c) is null;
+        var actions = new ContractReviewActions(
+            CanSupplement: reviewer == ContractReviewer.Technician && editable,
+            CanSubmit: reviewer == ContractReviewer.Technician && editable && c.TechnicalReviewStatus is ContractTechnicalReviewStatuses.Draft or ContractTechnicalReviewStatuses.Returned,
+            CanApprove: reviewer == ContractReviewer.Manager && c.TechnicalReviewStatus == ContractTechnicalReviewStatuses.PendingReview && c.Status == ContractStatuses.Draft,
+            CanReturn: reviewer == ContractReviewer.Manager && c.TechnicalReviewStatus == ContractTechnicalReviewStatuses.PendingReview);
+        var survey = await contracts.GetSurveyConclusionAsync(c.SurveyRequestId, token);
+        var lines = await warranty.ListScheduleLinesAsync(c.QuotationId, token);
+        var panels = lines.Where(l => l.ProductType is { } t && Catalog.Constants.ProductTypes.Normalize(t) == Catalog.Constants.ProductTypes.SolarPanel).ToList();
+        var configuration = new ApprovedConfiguration(OnSiteSurveys.TechnicalDataSources.ApprovedConfiguration, panels.Sum(l => l.Quantity),
+            panels.Count > 0 && panels.All(l => l.RatedPowerW is not null) ? Math.Round(panels.Sum(l => l.Quantity * l.RatedPowerW!.Value) / 1000m, 3) : null,
+            lines.Select(l => new ConfigurationLine(l.LineNumber, l.ProductId, l.Name, l.Brand, l.Model, l.ProductType, l.Quantity, l.RatedPowerW)).ToList());
+        var references = new ContractReferences(c.QuotationId, c.QuotationVersion, c.SurveyRequestId, survey?.ReportId, survey?.Version);
+        var estimate = estimates is null ? null : await estimates.GetForSurveyRequestAsync(c.SurveyRequestId, token);
+        return new ContractTechnicalReviewView(c.Id, c.ContractNumber, c.Version, c.Status, c.PaymentPlan, c.Currency, c.TotalAmount, c.InstallationTotal,
+            c.ServicePackagesTotal, c.WarrantyMonths, Parse(c.CustomerSnapshot), Parse(c.PricingSnapshot), survey,
+            installments.OrderBy(i => i.Sequence).Select(i => new InstallmentSummary(i.Sequence, i.Kind, i.Amount, i.Status, LocalOrNull(i.DueAt))).ToList(),
+            schedule, c.Terms, c.SupplementJson is null ? null : Parse(c.SupplementJson),
+            new TechnicalReviewState(c.TechnicalReviewStatus, c.TechnicalReviewRound, LocalOrNull(c.TechnicalSubmittedAt), LocalOrNull(c.TechnicalReviewedAt),
+                c.TechnicalReviewReason, approvalCurrent),
+            actions, c.Revision, references, estimate, configuration);
+    }
+
+    private async Task NotifyTechnicianAsync(CustomerContract c, string type, string message, DateTimeOffset now, CancellationToken token)
+    {
+        var technician = c.TechnicalSubmittedByUserId ?? await contracts.GetSurveyTechnicianAsync(c.SurveyRequestId, token);
+        if (technician is { } id) contracts.AddNotification(id, type, message, now);
+    }
+
+    private void Event(CustomerContract c, string type, string? from, string? to, Guid actor, string? detail, DateTimeOffset now)
+        => contracts.AddEvent(new ContractEvent { Id = Guid.NewGuid(), ContractId = c.Id, EventType = type, FromStatus = from, ToStatus = to, ActorUserId = actor,
+            Detail = Trim(detail, 500), CreatedAt = now });
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json).RootElement.Clone();
+
+    private DateTimeOffset? LocalOrNull(DateTimeOffset? instant) => instant is { } value ? TimeZoneInfo.ConvertTime(value, calendar.TimeZone) : null;
+
+    private static string? Trim(string? value, int max)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed.Length > max ? trimmed[..max] : trimmed;
+    }
+
+    private static OperationResult<bool> Fail(string code, string message) => OperationResult<bool>.Fail(code, message);
+
+    private static OperationResult<ContractTechnicalReviewView> NotFound()
+        => OperationResult<ContractTechnicalReviewView>.Fail(ContractErrorCodes.NotFound, "Contract was not found.");
+}

@@ -75,7 +75,8 @@ public sealed partial class InstallationHandlers(
     WorkingCalendar calendar,
     InstallationOptions options,
     TimeProvider time,
-    IInstallationAcceptanceHook? acceptanceHook = null)
+    IInstallationAcceptanceHook? acceptanceHook = null,
+    Warranty.IWarrantyUnitOfWork? warranty = null)
 {
     /// <summary>Change outcome meaning "already in the requested state": success without a write.</summary>
     private const string Noop = "NOOP";
@@ -105,6 +106,9 @@ public sealed partial class InstallationHandlers(
         Guid? actorUserId = null)
     {
         var actor = managerUserId ?? actorUserId ?? throw new ArgumentException("A project is created by a Manager/Admin or for a technician-agreed schedule.");
+        // Business V3: staff-created projects are Admin dispatch (the technician-agreed schedule path creates its own, readiness-gated).
+        if (managerUserId is { } staff && await Warranty.ActorRoles.RequireAsync(warranty, staff, Identity.Constants.RoleCodes.Admin, cancellationToken) is { } forbidden)
+            return forbidden.As<InstallationStaffView>();
         var contract = await unitOfWork.GetContractAsync(contractId, cancellationToken);
         if (contract is null) return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.ContractNotFound, "Contract was not found.");
         // Explicit readiness: a legacy contract fully PAID, or a 30/70 contract signed on paper after its verified deposit (100% is not required).
@@ -139,11 +143,14 @@ public sealed partial class InstallationHandlers(
                     {
                         Id = projectId, ContractId = contractId, SurveyRequestId = contract.SurveyRequestId, CustomerUserId = contract.CustomerUserId,
                         PropertySiteId = contract.PropertySiteId, ManagerUserId = managerUserId, Status = InstallationStatuses.PendingAssignment,
-                        OperationalZoneId = inLock.Zone?.Id, CreatedAt = now, UpdatedAt = now,
+                        OperationalZoneId = inLock.Zone?.Id, CreatedAt = now, UpdatedAt = now, ReadinessStatus = ReadinessStatuses.Pending,
                     });
                     foreach (var (code, title) in DefaultInstallationPlan.Checklist)
                         unitOfWork.Add(new InstallationChecklistItem { Id = Guid.NewGuid(), ProjectId = projectId, Code = code, Title = title,
                             IsRequired = options.PrerequisitesRequiredByDefault, Status = ChecklistStatuses.Pending });
+                    foreach (var (code, title) in DefaultInstallationPlan.ReadinessChecklist)
+                        unitOfWork.Add(new InstallationChecklistItem { Id = Guid.NewGuid(), ProjectId = projectId, Code = code, Title = title,
+                            IsRequired = true, Status = ChecklistStatuses.Pending });
                     Event(projectId, InstallationEventTypes.ProjectCreated, actor, null, InstallationStatuses.PendingAssignment,
                         managerUserId is null ? $"contract {contract.ContractNumber}; created automatically: paid with an agreed installation schedule" : $"contract {contract.ContractNumber}", now);
                     await unitOfWork.SaveChangesAsync(token);
@@ -215,8 +222,12 @@ public sealed partial class InstallationHandlers(
     /// REPLACED and the new one is PENDING until the technician accepts. Eligibility is checked, then re-checked under the
     /// technician locks; the exclusion constraint is the database backstop.
     /// </summary>
-    public async Task<OperationResult<InstallationStaffView>> AssignAsync(Guid managerUserId, Guid projectId, AssignTechnicianInput input, CancellationToken cancellationToken)
+    /// <param name="systemInitiated">True only for the technician-agreed installation schedule (existing flow); every staff call is Admin dispatch.</param>
+    public async Task<OperationResult<InstallationStaffView>> AssignAsync(Guid managerUserId, Guid projectId, AssignTechnicianInput input, CancellationToken cancellationToken,
+        bool systemInitiated = false)
     {
+        if (!systemInitiated && await Warranty.ActorRoles.RequireAsync(warranty, managerUserId, Identity.Constants.RoleCodes.Admin, cancellationToken) is { } forbidden)
+            return forbidden.As<InstallationStaffView>();
         var startsAt = input.StartsAt.ToUniversalTime();
         var endsAt = input.EndsAt.ToUniversalTime();
         if (await planner.ValidateIntervalAsync(startsAt, endsAt, time.GetUtcNow(), cancellationToken) is { } invalid)
@@ -365,6 +376,7 @@ public sealed partial class InstallationHandlers(
     /// <summary>PENDING_ASSIGNMENT / PENDING_TECHNICIAN_ACCEPTANCE / SCHEDULED → CANCELLED (reason required). The contract and payment are untouched.</summary>
     public async Task<OperationResult<InstallationStaffView>> CancelAsync(Guid managerUserId, Guid projectId, int expectedRevision, string? reason, CancellationToken cancellationToken)
     {
+        if (await Warranty.ActorRoles.RequireAsync(warranty, managerUserId, Identity.Constants.RoleCodes.Admin, cancellationToken) is { } forbidden) return forbidden.As<InstallationStaffView>();
         var why = Trim(reason, 500);
         if (why is null) return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.ReasonRequired, "A cancellation reason is required.");
         var result = await MutateAsync(projectId, expectedRevision, null, async (p, now, token) =>
@@ -400,6 +412,7 @@ public sealed partial class InstallationHandlers(
     public async Task<OperationResult<InstallationStaffView>> ReturnToReworkAsync(Guid managerUserId, Guid projectId, int expectedRevision, string? reason,
         CancellationToken cancellationToken)
     {
+        if (await Warranty.ActorRoles.RequireAsync(warranty, managerUserId, Identity.Constants.RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<InstallationStaffView>();
         var why = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
         if (why is null) return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.ReasonRequired, "A reason is required to return the installation to rework.");
         if (why.Length > 500) return OperationResult<InstallationStaffView>.Fail(CommonErrorCodes.ValidationFailed, "The reason must be at most 500 characters.");
@@ -426,14 +439,21 @@ public sealed partial class InstallationHandlers(
 
     public async Task<OperationResult<InstallationStaffView>> UpdateChecklistItemAsync(Guid managerUserId, Guid projectId, Guid itemId, int revision, ChecklistUpdate update, CancellationToken cancellationToken)
     {
+        if (await Warranty.ActorRoles.RequireAsync(warranty, managerUserId, Identity.Constants.RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<InstallationStaffView>();
         var status = update.Status?.Trim().ToUpperInvariant();
         if (status is not (ChecklistStatuses.Pending or ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable))
             return OperationResult<InstallationStaffView>.Fail(CommonErrorCodes.ValidationFailed, "Status must be PENDING, SATISFIED or NOT_APPLICABLE.");
         // SATISFIED is the staff member's confirmation (2026-12-10): a document is optional, but a supplied one must be a verified project document.
         if (status is ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable && update.EvidenceFileId is { } documentId)
         {
-            var verified = await files.RequireVerifiedAsync([documentId], FilePurposes.ProjectDocument, null, cancellationToken);
-            if (!verified.Succeeded) return verified.As<InstallationStaffView>();
+            // Business V3: an attachment of this project's verified on-site survey is reused as is (no duplicate upload); anything else is a project document.
+            var project = await unitOfWork.FindProjectAsync(projectId, false, cancellationToken);
+            var surveyFile = project is not null && (await unitOfWork.ListSurveyEvidenceAsync(project.SurveyRequestId, cancellationToken)).Any(e => e.FileId == documentId);
+            if (!surveyFile)
+            {
+                var verified = await files.RequireVerifiedAsync([documentId], FilePurposes.ProjectDocument, null, cancellationToken);
+                if (!verified.Succeeded) return verified.As<InstallationStaffView>();
+            }
         }
         var result = await MutateAsync(projectId, revision, null, async (project, now, token) =>
         {
@@ -461,6 +481,12 @@ public sealed partial class InstallationHandlers(
                 if (update.EvidenceFileId is null)
                     return Fail(InstallationErrorCodes.ExemptionEvidenceRequired, $"Attach the verified document that supports the exemption of {item.Code}.");
             }
+            // A checklist change after the Manager's readiness approval invalidates it (the start was approved on the previous state).
+            if (project.ReadinessStatus == ReadinessStatuses.Approved)
+            {
+                project.ReadinessStatus = ReadinessStatuses.Pending;
+                Event(projectId, "READINESS_INVALIDATED", managerUserId, null, null, $"checklist item {item.Code} changed after approval", now);
+            }
             item.IsRequired = mandatory || update.IsRequired;
             item.Status = status!;
             item.EvidenceFileId = status is ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable ? update.EvidenceFileId : null;
@@ -472,6 +498,86 @@ public sealed partial class InstallationHandlers(
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         return await ThenAsync(result, () => StaffViewAsync(projectId, cancellationToken));
+    }
+
+    /// <summary>
+    /// Manager: technical readiness decision of the pre-installation checklist (Business V3). Approval requires the contract to be ready for installation
+    /// (approved, deposit verified, signed) and no blocking checklist item; a rejection needs a reason. Any later checklist change resets it to PENDING.
+    /// Admin scheduling and dispatch never replace this decision: the technician cannot start without it.
+    /// </summary>
+    public async Task<OperationResult<InstallationReadinessView>> DecideReadinessAsync(Guid managerUserId, Guid projectId, int revision, bool approve, string? reason,
+        CancellationToken cancellationToken)
+    {
+        if (await Warranty.ActorRoles.RequireAsync(warranty, managerUserId, Identity.Constants.RoleCodes.Manager, cancellationToken) is { } forbidden)
+            return forbidden.As<InstallationReadinessView>();
+        var text = Trim(reason, 1000);
+        if (!approve && text is null)
+            return OperationResult<InstallationReadinessView>.Fail(InstallationErrorCodes.WaiverReasonRequired, "A reason is required to reject the readiness.");
+        var result = await MutateAsync(projectId, revision, null, async (project, now, token) =>
+        {
+            if (InstallationStatuses.IsFinal(project.Status) || project.StartedAt is not null)
+                return Fail(InstallationErrorCodes.InvalidState, "Readiness is decided before the installation starts.");
+            var contract = await unitOfWork.GetContractAsync(project.ContractId, token);
+            if (project.ReadinessStatus is null && contract?.IsV3 != true)
+                return Fail(InstallationErrorCodes.InvalidState, "This project was created before the readiness gate (legacy contract); its checklist alone governs the start.");
+            if (approve)
+            {
+                if (contract is null || !contract.ReadyForInstallation)
+                    return Fail(InstallationErrorCodes.ContractNotPaid, "The contract is not approved, deposit-verified and signed yet.");
+                if (contract.IsV3 && contract.TechnicalReviewStatus != CustomerContracts.ContractTechnicalReviewStatuses.Approved)
+                    return Fail(InstallationErrorCodes.ContractNotPaid, "The contract has no current technical approval of a Manager.");
+                var survey = await unitOfWork.GetSurveyConclusionAsync(project.SurveyRequestId, token);
+                if (survey is null || survey.MissingAssessment() is { Count: > 0 } || survey.Blocks)
+                    return OperationResult<bool>.Fail(InstallationErrorCodes.ReadinessNotApproved,
+                        "The technical survey assessment is incomplete or concluded an unsuitable / not feasible installation: amend the survey first.",
+                        new { missingAssessment = survey?.MissingAssessment() ?? ["survey"], blocking = survey?.Blocks ?? true });
+                var blocking = BlockingChecklist(await unitOfWork.GetChecklistAsync(projectId, false, token));
+                if (blocking.Count > 0)
+                    return OperationResult<bool>.Fail(InstallationErrorCodes.ChecklistIncomplete, "Required checklist items are not resolved.", new { blocking });
+            }
+            project.ReadinessStatus = approve ? ReadinessStatuses.Approved : ReadinessStatuses.Rejected;
+            project.ReadinessRound++;
+            project.ReadinessDecidedByUserId = managerUserId;
+            project.ReadinessDecidedAt = now;
+            project.ReadinessReason = text;
+            Event(projectId, approve ? "READINESS_APPROVED" : "READINESS_REJECTED", managerUserId, null, null, $"round {project.ReadinessRound}" + (text is null ? "" : $": {text}"), now);
+            if (project.ResponsibleTechnicianUserId is { } technician)
+                unitOfWork.AddNotification(technician, approve ? "INSTALLATION_READINESS_APPROVED" : "INSTALLATION_READINESS_REJECTED",
+                    approve ? "The installation readiness was approved by the technical Manager." : $"The installation readiness was rejected: {text}", now);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        return await ThenAsync(result, () => ReadinessViewAsync(projectId, cancellationToken));
+    }
+
+    /// <summary>
+    /// The start gate (every start path): a project with a readiness status needs APPROVED; a NULL status is accepted only for a legacy contract (created
+    /// before Business V3, no technical review) — a V3 contract's project is gated even when an older API instance created it without a status.
+    /// </summary>
+    private async Task<OperationResult<bool>?> ReadinessGateAsync(InstallationProject p, CancellationToken token)
+    {
+        if (p.ReadinessStatus == ReadinessStatuses.Approved) return null;
+        if (p.ReadinessStatus is null && (await unitOfWork.GetContractAsync(p.ContractId, token))?.IsV3 != true) return null;
+        return Fail(InstallationErrorCodes.ReadinessNotApproved, "A Manager must approve the technical readiness before the installation starts.");
+    }
+
+    /// <summary>Readiness state, checklist and what still blocks it (staff).</summary>
+    public async Task<OperationResult<InstallationReadinessView>> GetReadinessAsync(Guid projectId, CancellationToken cancellationToken)
+        => await unitOfWork.FindProjectAsync(projectId, false, cancellationToken) is null
+            ? OperationResult<InstallationReadinessView>.Fail(InstallationErrorCodes.ProjectNotFound, "Project was not found.")
+            : OperationResult<InstallationReadinessView>.Ok(await ReadinessViewAsync(projectId, cancellationToken));
+
+    private async Task<InstallationReadinessView> ReadinessViewAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        var project = (await unitOfWork.FindProjectAsync(projectId, false, cancellationToken))!;
+        var checklist = await unitOfWork.GetChecklistAsync(projectId, false, cancellationToken);
+        var contract = await unitOfWork.GetContractAsync(project.ContractId, cancellationToken);
+        var survey = await unitOfWork.GetSurveyConclusionAsync(project.SurveyRequestId, cancellationToken);
+        var gated = project.ReadinessStatus is not null || contract?.IsV3 == true;
+        return new InstallationReadinessView(project.Id, project.ReadinessStatus ?? (gated ? ReadinessStatuses.Pending : null), project.ReadinessRound,
+            Local(project.ReadinessDecidedAt), project.ReadinessReason, contract?.ReadyForInstallation == true, BlockingChecklist(checklist),
+            checklist.Select(i => new ChecklistItemView(i.Id, i.Code, i.Title, i.IsRequired, i.Status, i.EvidenceFileId, i.Note, Local(i.VerifiedAt))).ToList(),
+            project.Revision, contract?.TechnicalReviewStatus, survey, survey?.MissingAssessment() ?? ["survey"],
+            await unitOfWork.ListSurveyEvidenceAsync(project.SurveyRequestId, cancellationToken), gated);
     }
 
     // ================================================================== Responsible technician
@@ -565,6 +671,7 @@ public sealed partial class InstallationHandlers(
             if (p.Status != InstallationStatuses.Scheduled) return Fail(InstallationErrorCodes.InvalidState, "Only scheduled projects can start.");
             var blocking = BlockingChecklist(await unitOfWork.GetChecklistAsync(projectId, false, token));
             if (blocking.Count > 0) return OperationResult<bool>.Fail(InstallationErrorCodes.ChecklistIncomplete, "Required checklist items are not satisfied.", new { blocking });
+            if (await ReadinessGateAsync(p, token) is { } notReady) return notReady;
             p.Status = InstallationStatuses.InProgress;
             p.StartedAt = now;
             Event(projectId, InstallationEventTypes.ProjectStarted, technicianUserId, InstallationStatuses.Scheduled, p.Status, null, now);
@@ -643,7 +750,14 @@ public sealed partial class InstallationHandlers(
             if (keys.FirstOrDefault(registered.Contains) is { Item1: not null } clash)
                 return OperationResult<bool>.Fail(InstallationErrorCodes.DuplicateSerial, $"Serial {clash.Item2} from {clash.Item1} is already registered.");
             if (await AuthorizedQuantityProblemAsync(p, assets, token) is { } exceeded) return exceeded;
+            // Business V3: each device is linked to its contract warranty line (same catalog product) and takes the contractual duration; a contract
+            // without a schedule (legacy) keeps the catalog behaviour and no link.
+            var schedule = warranty is null ? [] : (await warranty.ListContractItemsAsync(p.ContractId, token))
+                .Where(i => i.Category == Warranty.WarrantyCategories.Manufacturer && i.ProductId is not null).OrderBy(i => i.LineNumber).ToList();
             foreach (var a in assets)
+            {
+                var line = a.ProductId is { } lineProduct ? schedule.FirstOrDefault(i => i.ProductId == lineProduct) : null;
+                var contractual = line is { Status: Warranty.ContractWarrantyItemStatuses.Snapshotted, DurationMonths: { } contractMonths } ? contractMonths : (int?)null;
                 unitOfWork.Add(new InstalledAsset
                 {
                     Id = Guid.NewGuid(), ProjectId = projectId, AssetType = a.AssetType.Trim().ToUpperInvariant(), ProductId = a.ProductId,
@@ -653,7 +767,9 @@ public sealed partial class InstallationHandlers(
                     // The source of the duration; its start (and so its end) stays unset until the start rule is decided.
                     WarrantySource = a.ProductId is { } pid && products.TryGetValue(pid, out var source) && source.WarrantyMonths is not null
                         ? EquipmentWarrantySources.CatalogProduct : null,
-                });
+                    ContractWarrantyItemId = line?.Id,
+                } is var asset && contractual is { } agreed ? WithContractualWarranty(asset, agreed) : asset);
+            }
             if (assets.Any(a => a.AssetType.Trim().ToUpperInvariant() is AssetTypes.Panel or AssetTypes.Inverter))
                 await SupersedeActiveSubstitutionAsync(projectId, now, token);
             Event(projectId, InstallationEventTypes.AssetsRegistered, technicianUserId, null, null,
@@ -995,6 +1111,14 @@ public sealed partial class InstallationHandlers(
                     && !string.IsNullOrWhiteSpace(i.Note) && options.ExemptiblePrerequisiteCodes.Contains(i.Code, StringComparer.Ordinal)))
                 : i.IsRequired && i.Status == ChecklistStatuses.Pending)
             .Select(i => i.Code).ToList();
+
+    /// <summary>The contractual (policy snapshot) duration replaces the catalog duration; its start keeps the existing acceptance / activation rule.</summary>
+    private static InstalledAsset WithContractualWarranty(InstalledAsset asset, int months)
+    {
+        asset.WarrantyMonths = months;
+        asset.WarrantySource = EquipmentWarrantySources.CatalogProduct;
+        return asset;
+    }
 
     /// <summary>Approval times in the business time zone; the customer sees the Manager's reason but no staff identity.</summary>
     private EquipmentComparisonView LocalSteps(EquipmentComparisonView view, bool forCustomer = false) => view with

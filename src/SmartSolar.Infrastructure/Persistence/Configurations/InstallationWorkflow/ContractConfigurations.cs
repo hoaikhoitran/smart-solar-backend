@@ -16,6 +16,14 @@ public sealed class CustomerContractConfiguration : IEntityTypeConfiguration<Cus
         {
             t.HasCheckConstraint("ck_customer_contract_status", $"status IN ({string.Join(", ", ContractStatuses.All.Select(s => $"'{s}'"))})");
             t.HasCheckConstraint("ck_customer_contract_amount", "total_amount > 0 AND currency = 'VND'");
+            t.HasCheckConstraint("ck_customer_contract_technical_review_status",
+                $"technical_review_status IS NULL OR technical_review_status IN ({string.Join(", ", ContractTechnicalReviewStatuses.All.Select(s => $"'{s}'"))})");
+            // An approval always names its Manager, time and the content fingerprint it approved; a return always has its reason.
+            t.HasCheckConstraint("ck_customer_contract_technical_approval",
+                $"technical_review_status IS NULL OR technical_review_status <> '{ContractTechnicalReviewStatuses.Approved}' "
+                + "OR (technical_reviewed_by_user_id IS NOT NULL AND technical_reviewed_at IS NOT NULL AND technical_approved_fingerprint IS NOT NULL)");
+            t.HasCheckConstraint("ck_customer_contract_technical_return",
+                $"technical_review_status IS NULL OR technical_review_status <> '{ContractTechnicalReviewStatuses.Returned}' OR technical_review_reason IS NOT NULL");
             t.HasCheckConstraint("ck_customer_contract_package_breakdown",
                 "(installation_total IS NULL) = (service_packages_total IS NULL) AND (installation_total IS NULL OR "
                 + "(installation_total > 0 AND service_packages_total > 0 AND installation_total + service_packages_total = total_amount))");
@@ -78,6 +86,21 @@ public sealed class CustomerContractConfiguration : IEntityTypeConfiguration<Cus
         builder.Property(x => x.DiscardReason).HasColumnName("discard_reason").HasMaxLength(1000);
         builder.Property(x => x.PaymentPlan).HasColumnName("payment_plan").HasMaxLength(30);
         builder.Property(x => x.TermsVersion).HasColumnName("terms_version").HasMaxLength(60);
+        builder.Property(x => x.TechnicalReviewStatus).HasColumnName("technical_review_status").HasMaxLength(20);
+        builder.Property(x => x.TechnicalReviewRound).HasColumnName("technical_review_round").HasDefaultValue(0).IsRequired();
+        builder.Property(x => x.TechnicalSubmittedByUserId).HasColumnName("technical_submitted_by_user_id");
+        builder.Property(x => x.TechnicalSubmittedAt).HasColumnName("technical_submitted_at");
+        builder.Property(x => x.TechnicalReviewedByUserId).HasColumnName("technical_reviewed_by_user_id");
+        builder.Property(x => x.TechnicalReviewedAt).HasColumnName("technical_reviewed_at");
+        builder.Property(x => x.TechnicalReviewReason).HasColumnName("technical_review_reason").HasMaxLength(1000);
+        builder.Property(x => x.TechnicalApprovedFingerprint).HasColumnName("technical_approved_fingerprint").HasMaxLength(200);
+        builder.Property(x => x.SupplementJson).HasColumnName("supplement_json").HasMaxLength(20000);
+        builder.Property(x => x.TechnicalApprovedRevision).HasColumnName("technical_approved_revision");
+        builder.Property(x => x.SigningSession).HasColumnName("signing_session").HasDefaultValue(1).IsRequired();
+        builder.Property(x => x.SigningResetRequestId).HasColumnName("signing_reset_request_id");
+        builder.Property(x => x.SigningResetRequestedAt).HasColumnName("signing_reset_requested_at");
+        builder.Property(x => x.SigningResetRequestedByUserId).HasColumnName("signing_reset_requested_by_user_id");
+        builder.Property(x => x.SigningResetReason).HasColumnName("signing_reset_reason").HasMaxLength(500);
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();

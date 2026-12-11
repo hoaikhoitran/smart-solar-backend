@@ -7,12 +7,17 @@ using SmartSolar.Modules.Scheduling.Domain;
 
 namespace SmartSolar.Modules.AfterSales;
 
-public sealed record DiagnosedItemInput(Guid? AssetId, string? Description, string? Diagnosis, string? RequiredParts);
+/// <param name="FaultCode">Registered, active fault code applicable to the asset (Business V3); free text never replaces it.</param>
+/// <param name="Unresolved">The fault is not in the catalog: record <paramref name="ObservedCondition"/>; a Manager classifies it (no code, no decision).</param>
+/// <param name="RepairMethod">Proposed technical method (ON_SITE, OFF_SITE, REPLACEMENT); the Manager confirms it with the coverage decision.</param>
+public sealed record DiagnosedItemInput(Guid? AssetId, string? Description, string? Diagnosis, string? RequiredParts, string? FaultCode = null,
+    bool Unresolved = false, string? ObservedCondition = null, string? Cause = null, string? RepairMethod = null);
 
 public sealed record ItemResultInput(Guid ItemId, string? WorkResult, string? PartsUsed);
 
 /// <summary>A complete replacement of an installed asset: the old record is kept, the new one waits for the customer's acceptance.</summary>
-public sealed record ReplacementInput(Guid ReplacedAssetId, string? Manufacturer, string? Model, string? SerialNumber, string? Specifications);
+/// <param name="ProductId">A PURCHASED (chargeable) replacement: the catalog product sold, whose active manufacturer policy becomes the new device's warranty.</param>
+public sealed record ReplacementInput(Guid ReplacedAssetId, string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, Guid? ProductId = null);
 
 public sealed record TechnicianVisitView(Guid VisitId, Guid RequestId, string RequestNumber, string RequestKind, string Purpose, string Status, string? AssignmentStatus,
     DateTimeOffset StartsAt, DateTimeOffset EndsAt, bool CustomerConfirmationRequired, DateTimeOffset? CustomerConfirmedAt, string? SiteAddress, string Description,
@@ -24,7 +29,8 @@ public sealed record TechnicianVisitView(Guid VisitId, Guid RequestId, string Re
 /// replacements) and report customer absence. A technician only sees
 /// and changes visits assigned to them.
 /// </summary>
-public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileService files, WorkingCalendar calendar, TimeProvider time)
+public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileService files, WorkingCalendar calendar, TimeProvider time,
+    WarrantyDiagnosisService? diagnosis = null)
 {
     /// <summary>How long before the planned start the technician may start the visit.</summary>
     public static readonly TimeSpan EarlyStart = TimeSpan.FromHours(2);
@@ -73,7 +79,7 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             assignment.ClosedAt = now;
             visit.Status = VisitStatuses.Declined;
             AfterSalesWorkflow.Move(data, request, StatusBefore(visit, request), technicianUserId, $"visit declined: {why}", now);
-            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "VISIT_DECLINED",
+            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "VISIT_DECLINED",
                 $"{request.RequestNumber}: the technician declined the visit ({why}).", now, request.Id);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
@@ -138,8 +144,11 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                 var diagnosis = Text.Trim(input.Diagnosis, 2000);
                 if (description is null || diagnosis is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "Every item needs a description and a diagnosis.");
                 if (input.AssetId is { } assetId && assets.All(a => a.Id != assetId)) return OperationResult<bool>.Fail(AfterSalesErrorCodes.AssetNotFound, "Asset was not found.");
-                data.Add(NewItem(request.Id, input, description, diagnosis, technicianUserId, supplementary: false, now));
+                var item = NewItem(request.Id, input, description, diagnosis, technicianUserId, supplementary: false, now);
+                if (await StructuredDiagnosisAsync(request, item, assets, input, token) is { } invalid) return invalid;
+                data.Add(item);
             }
+            await NotifyUnresolvedAsync(request, items, now, token);
             if (stayOnSite)
             {
                 // The diagnosis is recorded, the visit and its reserved interval stay open.
@@ -236,7 +245,13 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             var additionalWorkAllowed = visit.Purpose is VisitPurposes.Repair or VisitPurposes.Rework
                                         || visit.Purpose == VisitPurposes.Maintenance && request.Kind == ServiceRequestKinds.OneTimeMaintenance;
             if (!additionalWorkAllowed || visit.Status != VisitStatuses.InProgress) return Bad("Additional faults are reported during a repair.");
-            data.Add(NewItem(request.Id, input, description, diagnosis, technicianUserId, supplementary: true, now));
+            var assets = await data.ListAssetsAsync(request.ProjectId, false, token);
+            if (input.AssetId is { } assetId && assets.All(a => a.Id != assetId)) return OperationResult<bool>.Fail(AfterSalesErrorCodes.AssetNotFound, "Asset was not found.");
+            var item = NewItem(request.Id, input, description, diagnosis, technicianUserId, supplementary: true, now);
+            // A supplementary fault is diagnosed and re-evaluated like any other: the authorized scope never grows silently.
+            if (await StructuredDiagnosisAsync(request, item, assets, input, token) is { } invalid) return invalid;
+            data.Add(item);
+            await NotifyUnresolvedAsync(request, [input], now, token);
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "SUPPLEMENTARY_ITEM_FOUND", technicianUserId, description, now);
             AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "SUPPLEMENTARY_ITEM_FOUND",
                 $"{request.RequestNumber}: an additional fault needs a coverage decision.", now, request.Id);
@@ -279,13 +294,19 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                 item.WorkResult = Text.Trim(result.WorkResult, 2000);
                 item.PartsUsed = Text.Trim(result.PartsUsed, 1000);
                 item.UpdatedAt = now;
-                repairedPaidWork |= ItemCoverages.NeedsQuotation(item.Coverage);
+                repairedPaidWork |= ItemCoverages.NeedsQuotation(item);
             }
+            // Business V3: on a request diagnosed with fault codes, a device is replaced only under a Manager-approved REPLACEMENT method for that device.
+            if (items.Any(i => i.DiagnosisState is not null)
+                && replacements.FirstOrDefault(r => !items.Any(i => i.AssetId == r.ReplacedAssetId && i.RepairMethod == RepairMethods.Replacement
+                    && i.RepairMethodApprovedAt is not null && i.Status is ItemStatuses.Authorized or ItemStatuses.Done)) is { } unapproved)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.RepairMethodNotApproved,
+                    $"Asset {unapproved.ReplacedAssetId}: replacement is not an approved, authorized repair method of a diagnosed item of this request.");
             var replacementError = await AddReplacementsAsync(request, replacements, technicianUserId, now, token);
             if (replacementError is not null) return replacementError;
 
             // A same-visit repair keeps the inspection report in front of the work report.
-            CloseVisit(visit, assignment, visit.Report is { } diagnosis ? $"{diagnosis}\n\n{text}" : text, now);
+            CloseVisit(visit, assignment, visit.Report is { } inspectionReport ? $"{inspectionReport}\n\n{text}" : text, now);
             visit.FindingNote = Text.Trim(findingNote, 2000);
             if (request.Kind == ServiceRequestKinds.Maintenance || request.Kind == ServiceRequestKinds.OneTimeMaintenance && items.Count == 0)
             {
@@ -308,7 +329,13 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                     request.RepairWarrantyMonths = m;
                     request.RepairWarrantyStartsAt = now;
                     request.RepairWarrantyEndsAt = AfterSalesRules.AddMonths(now, m, calendar.TimeZone);
+                    // Item-level repair warranty (Business V3): it covers the repaired item's equipment and fault only, never unrelated equipment, and never
+                    // restarts the equipment's manufacturer warranty.
                 }
+                // Item-level repair warranty (Business V3): each completed structured item from its own repair-policy snapshot (paid or covered work alike);
+                // it covers that item's equipment / workmanship and fault only and never restarts the equipment's manufacturer warranty.
+                if (diagnosis is not null)
+                    await diagnosis.StartRepairWarrantiesAsync(items.Where(i => results.Any(r => r.ItemId == i.Id)), now, token);
                 var next = AfterSalesWorkflow.NextStatus(items);
                 if (next == ServiceRequestStatuses.PendingCustomerAcceptance) request.Outcome = ServiceOutcomes.Repaired;
                 AfterSalesWorkflow.Move(data, request, next, technicianUserId, "work reported", now);
@@ -350,7 +377,7 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             else
             {
                 AfterSalesWorkflow.Move(data, request, StatusBefore(visit, request), technicianUserId, $"customer absent: {text}", now);
-                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "VISIT_MISSED",
+                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "VISIT_MISSED",
                     $"{request.RequestNumber}: the customer was absent; plan another visit.", now, request.Id);
             }
             return OperationResult<bool>.Ok(true);
@@ -364,7 +391,11 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
     {
         // Several devices (e.g. serialized panels) may be replaced in one report: serials are unique in the batch too, and a device is never replaced
         // more times than its units (already pending replacements of earlier reports included).
+        // Concurrent reports replacing the same device serialise on the installation's contract row (the pending-replacement count is read under it).
+        if (replacements.Count > 0 && await data.GetInstallationAsync(request.ProjectId, token) is { } installation)
+            await data.LockContractAsync(installation.ContractId, token);
         var projectAssets = replacements.Count == 0 ? [] : await data.ListAssetsAsync(request.ProjectId, false, token);
+        var requestItems = replacements.Count == 0 ? [] : await data.ListItemsAsync(request.Id, false, token);
         var batchSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var batchUnits = new Dictionary<Guid, int>();
         foreach (var input in replacements)
@@ -390,19 +421,50 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, $"Serial {serial} of {manufacturer} is listed twice in this report.");
             if (await data.SerialExistsAsync(manufacturer, serial, null, token))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, $"Serial {serial} of {manufacturer} is already registered.");
+            // Warranty replacement (the item's coverage is a warranty) keeps the original's remaining warranty; a PURCHASED one (chargeable / disaster-supported
+            // structured item) gets the sold product's agreed commitment or stays unknown — never the old device's warranty.
+            var replacingItem = requestItems.FirstOrDefault(i => i.AssetId == old.Id && i.RepairMethod == RepairMethods.Replacement && i.DiagnosisState is not null);
+            var purchased = replacingItem is not null && ItemCoverages.NeedsQuotation(replacingItem.Coverage);
+            var newAssetId = Guid.NewGuid();
+            var purchasedWarranty = purchased && input.ProductId is { } soldProduct && diagnosis is not null
+                ? await diagnosis.SnapshotReplacementProductAsync(request, newAssetId, soldProduct, old.AssetType, now, token) : null;
+            if (purchased && purchasedWarranty is null)
+                AfterSalesHistory.Record(data, EventSubjects.Asset, newAssetId, "REPLACEMENT_WARRANTY_NOT_DETERMINED", technicianUserId,
+                    "purchased replacement without an agreed product warranty policy: no warranty is assumed", now);
             data.Add(new InstalledAsset
             {
-                Id = Guid.NewGuid(), ProjectId = request.ProjectId, AssetType = old.AssetType, ProductId = null, Manufacturer = manufacturer, Model = model,
+                Id = newAssetId, ProjectId = request.ProjectId, AssetType = old.AssetType, ProductId = purchased ? input.ProductId : null, Manufacturer = manufacturer, Model = model,
                 SerialNumber = serial, PositionCode = old.PositionCode, Status = InstalledAssetStatuses.PendingAcceptance, ReplacesAssetId = old.Id,
                 // The replacement is registered by the technician who installed it, not by the original installer.
                 ServiceRequestId = request.Id, Specifications = specifications, RegisteredByUserId = technicianUserId, RegisteredAt = now,
                 // Owner rule 2026-12-08: a replacement continues the original's remaining warranty (same end); unknown stays unknown.
-                WarrantyMonths = old.WarrantyMonths, WarrantySource = old.WarrantySource, WarrantyStartsAt = old.WarrantyStartsAt, WarrantyEndsAt = old.WarrantyEndsAt,
+                WarrantyMonths = purchased ? purchasedWarranty?.DurationMonths : old.WarrantyMonths,
+                WarrantySource = purchased ? (purchasedWarranty is null ? null : EquipmentWarrantySources.CatalogProduct) : old.WarrantySource,
+                WarrantyStartsAt = purchased ? null : old.WarrantyStartsAt, WarrantyEndsAt = purchased ? null : old.WarrantyEndsAt,
+                // Original lineage for a warranty replacement (same contractual line); the purchased device's own snapshot otherwise.
+                ContractWarrantyItemId = purchased ? purchasedWarranty?.Id : old.ContractWarrantyItemId,
+                // WARRANTY replacement of a structured item keeps the original's warranty and extension; PURCHASED does not; legacy stays unknown (null).
+                ReplacementFunding = purchased ? ReplacementFundings.Purchased : replacingItem is not null ? ReplacementFundings.Warranty : null,
             });
             AfterSalesHistory.Record(data, EventSubjects.Asset, old.Id, "ASSET_REPLACEMENT_RECORDED", technicianUserId,
                 $"{old.SerialNumber ?? $"one of {old.Quantity} {old.AssetType} units without serial"} → {serial} ({request.RequestNumber})", now);
         }
         return null;
+    }
+
+    /// <summary>Structured diagnosis of a new item (registered fault code or unresolved observation, evaluated by the backend).</summary>
+    private async Task<OperationResult<bool>?> StructuredDiagnosisAsync(ServiceRequest request, ServiceItem item, IReadOnlyList<InstalledAsset> assets,
+        DiagnosedItemInput input, CancellationToken token)
+        => diagnosis is null ? null
+            : await diagnosis.ApplyDiagnosisAsync(request, item, assets, input.FaultCode, input.Unresolved, input.ObservedCondition, input.Cause, input.RepairMethod, token);
+
+    /// <summary>An unlisted fault: the Managers classify it technically and the Admins register the fault code (the item stays undecided meanwhile).</summary>
+    private async Task NotifyUnresolvedAsync(ServiceRequest request, IReadOnlyList<DiagnosedItemInput> items, DateTimeOffset now, CancellationToken token)
+    {
+        if (diagnosis is null || !items.Any(i => i.Unresolved)) return;
+        var recipients = (await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token)).Concat(await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token)).Distinct();
+        AfterSalesHistory.NotifyAll(data, recipients, "UNLISTED_FAULT_REPORTED",
+            $"{request.RequestNumber}: a fault outside the diagnostic catalog was reported; classify it and register the fault code.", now, request.Id);
     }
 
     private static ServiceItem NewItem(Guid requestId, DiagnosedItemInput input, string description, string diagnosis, Guid technicianUserId, bool supplementary, DateTimeOffset now)

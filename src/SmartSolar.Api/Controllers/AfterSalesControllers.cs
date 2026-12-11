@@ -521,7 +521,8 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
     public async Task<IActionResult> Inspection(Guid visitId, [FromBody] InspectionReportRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await visits.ReportInspectionAsync(user, visitId, body.Report, body.NoFaultFound,
-                (body.Items ?? []).Select(i => new DiagnosedItemInput(i.AssetId, i.Description, i.Diagnosis, i.RequiredParts)).ToList(), body.StayOnSite, cancellationToken))
+                (body.Items ?? []).Select(i => new DiagnosedItemInput(i.AssetId, i.Description, i.Diagnosis, i.RequiredParts, i.FaultCode, i.Unresolved,
+                    i.ObservedCondition, i.Cause, i.RepairMethod)).ToList(), body.StayOnSite, cancellationToken))
             : UnauthorizedFailure();
 
     /// <summary>Same-visit repair: continue the inspection visit as the repair once the work is authorized and paid.</summary>
@@ -542,7 +543,8 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Supplementary(Guid visitId, [FromBody] DiagnosedItemRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await visits.AddSupplementaryItemAsync(user, visitId, new DiagnosedItemInput(body.AssetId, body.Description, body.Diagnosis, body.RequiredParts), cancellationToken))
+            ? Respond(await visits.AddSupplementaryItemAsync(user, visitId, new DiagnosedItemInput(body.AssetId, body.Description, body.Diagnosis, body.RequiredParts,
+                body.FaultCode, body.Unresolved, body.ObservedCondition, body.Cause, body.RepairMethod), cancellationToken))
             : UnauthorizedFailure();
 
     [HttpPost("{visitId:guid}/work-report")]
@@ -551,7 +553,7 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
         => CurrentUserId() is { } user
             ? Respond(await visits.ReportWorkAsync(user, visitId, body.Report,
                 (body.Results ?? []).Select(r => new ItemResultInput(r.ItemId, r.WorkResult, r.PartsUsed)).ToList(),
-                (body.Replacements ?? []).Select(r => new ReplacementInput(r.ReplacedAssetId, r.Manufacturer, r.Model, r.SerialNumber, r.Specifications)).ToList(),
+                (body.Replacements ?? []).Select(r => new ReplacementInput(r.ReplacedAssetId, r.Manufacturer, r.Model, r.SerialNumber, r.Specifications, r.ProductId)).ToList(),
                 body.FindingNote, cancellationToken))
             : UnauthorizedFailure();
 
@@ -624,7 +626,7 @@ public sealed class SalesAfterSalesController(SalesTaskHandlers tasks, ServiceQu
     public async Task<IActionResult> Quote(Guid requestId, [FromBody] IssueQuotationRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await quotations.IssueAsync(user, requestId, new IssueQuotationInput(
-                (body.Lines ?? []).Select(l => new QuotationLineInput(l.ItemId, l.Description, l.PartsAmount, l.LaborAmount)).ToList(), body.RepairWarrantyMonths, body.Note),
+                (body.Lines ?? []).Select(l => new QuotationLineInput(l.ItemId, l.Description, l.PartsAmount, l.LaborAmount, l.TransportAmount)).ToList(), body.RepairWarrantyMonths, body.Note),
                 cancellationToken), StatusCodes.Status201Created)
             : UnauthorizedFailure();
 }
@@ -663,6 +665,8 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
         => Respond(await pickups.ListForStaffAsync(requestId, cancellationToken));
 
     /// <summary>Off-site tracking of an acknowledged receipt: the destination's reference number and the expected return (audited).</summary>
+    // Business V3 role split: Admin tracks off-site logistics (workshop, RMA, return date).
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPut("pickup-receipts/{receiptId:guid}/tracking")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> PickupTracking(Guid receiptId, [FromBody] OffSiteTrackingRequest body, CancellationToken cancellationToken)
@@ -672,6 +676,8 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
             : UnauthorizedFailure();
 
     /// <summary>The device is back at the company: REPAIRED or NOT_REPAIRED (nothing is charged automatically).</summary>
+    // Business V3 role split: the Manager confirms technical repair outcomes.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("pickup-items/{pickupItemId:guid}/outcome")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> PickupOutcome(Guid pickupItemId, [FromBody] OffSiteOutcomeRequest body, CancellationToken cancellationToken)
@@ -681,12 +687,14 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
             : UnauthorizedFailure();
 
     /// <summary>Approves a manufacturer replacement of an off-site device, with the manufacturer's evidence (verified SERVICE_EVIDENCE file uploaded by the approver).</summary>
+    // Business V3 role split: the Manager approves manufacturer replacements.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("pickup-items/{pickupItemId:guid}/replacement")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> PickupReplacement(Guid pickupItemId, [FromBody] ReplacementApprovalRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await pickups.ApproveReplacementAsync(user, pickupItemId, new ReplacementApprovalInput(body.Manufacturer, body.Model, body.SerialNumber,
-                body.Specifications, body.Reason, body.EvidenceFileId), cancellationToken))
+                body.Specifications, body.Reason, body.EvidenceFileId, body.ProductId), cancellationToken))
             : UnauthorizedFailure();
 
     /// <summary>Per-panel packages bundled into installation contracts and their state (COMMITTED, PROVISIONED, RECONCILIATION_REQUIRED, DISCARDED). Paged.</summary>
@@ -734,6 +742,8 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
         return Respond(await evidenceUrls.ForStaffAsync(requestId, evidenceId, parsed, cancellationToken));
     }
 
+    // Business V3 role split: Admin schedules after-sales visits and assigns technicians.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("requests/{requestId:guid}/visits")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> Schedule(Guid requestId, [FromBody] ScheduleVisitRequest body, CancellationToken cancellationToken)
@@ -742,24 +752,32 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
                 body.ExpectedRevision, body.CrossZoneAuthorized, body.CompanyCaused, body.AfterHoursAuthorized), cancellationToken))
             : UnauthorizedFailure();
 
+    // Business V3 role split: coverage is a technical decision of the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/coverage")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Coverage(Guid requestId, [FromBody] CoverageRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await requests.DecideCoverageAsync(user, requestId, (body.Decisions ?? []).Select(d => new CoverageDecision(d.ItemId, d.Coverage ?? "", d.Reason)).ToList(),
-                cancellationToken))
+            ? Respond(await requests.DecideCoverageAsync(user, requestId, (body.Decisions ?? []).Select(d => new CoverageDecision(d.ItemId, d.Coverage ?? "", d.Reason, d.RepairMethod)).ToList(),
+                cancellationToken, body.ExpectedRevision))
             : UnauthorizedFailure();
 
+    // Business V3 role split: disaster claims are decided by the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/claim-decision")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> ClaimDecision(Guid requestId, [FromBody] DecisionRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await requests.DecideClaimAsync(user, requestId, body.Approve, body.Reason, cancellationToken)) : UnauthorizedFailure();
 
+    // Business V3 role split: ticket intake verification belongs to Admin.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("requests/{requestId:guid}/duplicate")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Duplicate(Guid requestId, [FromBody] DuplicateRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await requests.MarkDuplicateAsync(user, requestId, body.OriginalRequestId, body.Reason, cancellationToken)) : UnauthorizedFailure();
 
+    // Business V3 role split: disputes and rework are technical decisions of the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/dispute-review")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> DisputeReview(Guid requestId, [FromBody] DisputeReviewRequest body, CancellationToken cancellationToken)
@@ -773,11 +791,15 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
             ? Respond(await requests.DecideCancellationAsync(user, requestId, body.Approve, body.Note, cancellationToken))
             : UnauthorizedFailure();
 
+    // Business V3 role split: stopping work is a technical decision of the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/stop")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Stop(Guid requestId, [FromBody] StopWorkRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await requests.StopWorkAsync(user, requestId, body.Reason, cancellationToken)) : UnauthorizedFailure();
 
+    // Business V3 role split: confirming a technical impossibility belongs to the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/not-fulfilled")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> NotFulfilled(Guid requestId, [FromBody] ReasonRequest body, CancellationToken cancellationToken)

@@ -5,6 +5,7 @@ using SmartSolar.Modules.Installations;
 using SmartSolar.Modules.Scheduling.Contracts.Persistence;
 using SmartSolar.Modules.Scheduling.Domain;
 using SmartSolar.Modules.SystemSettings;
+using SmartSolar.Modules.Identity.Constants;
 
 namespace SmartSolar.Modules.AfterSales;
 
@@ -29,7 +30,8 @@ public static class AfterHoursRules
     public const string EventType = "VISIT_AFTER_HOURS_AUTHORIZED";
 }
 
-public sealed record CoverageDecision(Guid ItemId, string Coverage, string? Reason);
+/// <param name="RepairMethod">The technical repair method the Manager confirms (ON_SITE, OFF_SITE, REPLACEMENT); omitted = the technician's proposal.</param>
+public sealed record CoverageDecision(Guid ItemId, string Coverage, string? Reason, string? RepairMethod = null);
 
 public sealed record AssetCorrection(string? Manufacturer, string? Model, string? SerialNumber, string? PositionCode, string? Specifications, string Reason);
 
@@ -46,7 +48,8 @@ public sealed class ServiceManagerHandlers(
     AfterSalesViews views,
     WorkingCalendar calendar,
     SmartSolar.Modules.Files.FileService files,
-    TimeProvider time)
+    TimeProvider time,
+    WarrantyDiagnosisService? diagnosis = null)
 {
     // ================================================================== queries
 
@@ -88,6 +91,8 @@ public sealed class ServiceManagerHandlers(
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> ScheduleVisitAsync(Guid managerUserId, Guid requestId, ScheduleVisitInput input, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Admin, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var request = await data.FindRequestAsync(requestId, false, cancellationToken);
         if (request is null) return NotFound();
         var visits = await data.ListVisitsAsync(requestId, false, cancellationToken);
@@ -277,13 +282,19 @@ public sealed class ServiceManagerHandlers(
     /// the others wait for a Sales quotation.
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> DecideCoverageAsync(Guid managerUserId, Guid requestId, IReadOnlyList<CoverageDecision> decisions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int? expectedRevision = null)
     {
         if (decisions.Count == 0) return Fail(AfterSalesErrorCodes.ValidationFailed, "Give a decision for at least one item.");
-        return await MutateAsync(requestId, null, async (request, now, token) =>
+        return await MutateAsync(requestId, expectedRevision, async (request, now, token) =>
         {
             if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is closed.");
+            if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, token) is { } forbidden) return forbidden;
             var items = await data.ListItemsAsync(requestId, true, token);
+            // Business V3: a structured diagnosis is decided on the exact request revision the Manager reviewed (a correction or re-evaluation bumps it).
+            if (expectedRevision is null && items.Any(i => i.DiagnosisState is not null && decisions.Any(d => d.ItemId == i.Id)))
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "expectedRevision is required to decide items with a structured diagnosis.");
+            request.Revision++;
+            request.UpdatedAt = now;
             var claim = await data.FindClaimForRequestAsync(requestId, false, token);
             foreach (var decision in decisions)
             {
@@ -303,6 +314,27 @@ public sealed class ServiceManagerHandlers(
                     _ => "Unknown coverage.",
                 };
                 if (problem is not null) return Bad(problem);
+                // Business V3: a structured diagnosis is re-evaluated on the server and the coverage must be supported by its contractual evaluation.
+                if (diagnosis is not null && await diagnosis.CoverageProblemAsync(request, item, decision.Coverage, decision.Reason, token,
+                        decision.RepairMethod?.Trim().ToUpperInvariant()) is { } unsupported)
+                    return unsupported;
+                if (item.DiagnosisState is not null)
+                {
+                    var method = decision.RepairMethod?.Trim().ToUpperInvariant() ?? item.RepairMethod;
+                    if (method is null || !RepairMethods.All.Contains(method))
+                        return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed,
+                            $"Item {item.Id}: confirm the repair method ({string.Join(", ", RepairMethods.All)}).");
+                    item.RepairMethod = method;
+                    item.RepairMethodApprovedByUserId = managerUserId;
+                    item.RepairMethodApprovedAt = now;
+                }
+                item.CoverageDecidedByUserId = managerUserId;
+                item.CoverageDecidedAt = now;
+                // A covered (free) V3 repair commits its repair warranty now from the active repair policy; without one, none is committed (recorded).
+                if (diagnosis is not null && item.DiagnosisState is not null && !ItemCoverages.NeedsQuotation(decision.Coverage) && decision.Coverage != ItemCoverages.Pending
+                    && await diagnosis.SnapshotRepairPolicyAsync(request, item, now, token) is { } noRepairPolicy)
+                    AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "REPAIR_POLICY_MISSING", managerUserId,
+                        $"item {item.Id}: {noRepairPolicy.Message} No repair warranty is committed for this covered repair.", now);
                 var asset = item.AssetId is { } linked ? await data.FindAssetAsync(linked, false, token) : null;
                 // Manufacturer warranty (owner policy 2026-12-08): free for the customer when the item's device has a dated catalog warranty (it starts at the
                 // customer's acceptance of the installation) that covered the fault's report time. Unknown or unverified warranties are never assumed.
@@ -380,7 +412,7 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
                 item.EquipmentWarrantyEndsAt = asset?.WarrantyEndsAt;
                 item.Coverage = decision.Coverage;
                 item.CoverageReason = Text.Trim(decision.Reason, 1000);
-                if (!ItemCoverages.NeedsQuotation(item.Coverage)) item.Status = ItemStatuses.Authorized;
+                if (!ItemCoverages.NeedsQuotation(item)) item.Status = ItemStatuses.Authorized;
                 item.UpdatedAt = now;
                 // The decision names the category it used; the item's equipment (manufacturer) warranty is recorded as a separate fact, so an
                 // ended installation warranty is never mistaken for an ended equipment warranty. Who handles a manufacturer claim is not defined yet.
@@ -391,12 +423,12 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
                             : $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), start not determined, asset registered {asset.RegisteredAt:yyyy-MM-dd} UTC"
                         : "equipment warranty unknown (no catalog warranty)";
                 AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "COVERAGE_DECIDED", managerUserId,
-                    $"item {item.Id}: {item.Coverage}; {item.CoverageReason}; considered: {equipment}", now);
+                    $"item {item.Id}: {item.Coverage}{(item.ChargeableRemedies is { } payable ? $" (partial: payable {payable})" : "")}; {item.CoverageReason}; considered: {equipment}", now);
             }
             // Work already on site (a supplementary item found during repair) does not change the request status until the report.
             if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
                 AfterSalesWorkflow.Move(data, request, AfterSalesWorkflow.NextStatus(items), managerUserId, "coverage decided", now);
-            if (items.Any(i => ItemCoverages.NeedsQuotation(i.Coverage) && i.Status == ItemStatuses.Open))
+            if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open))
                 await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, requestId, null, "Prepare the repair quotation.", now, token);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "COVERAGE_DECIDED", $"The diagnosis of {request.RequestNumber} was reviewed.", now, requestId);
             return OperationResult<bool>.Ok(true);
@@ -432,6 +464,8 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> DecideClaimAsync(Guid managerUserId, Guid requestId, bool approve, string? reason, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var why = Text.Trim(reason, 1000);
         if (!approve && why is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A rejection reason is required.");
         return await MutateAsync(requestId, null, async (request, now, token) =>
@@ -462,6 +496,8 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     public async Task<OperationResult<ServiceRequestView>> MarkDuplicateAsync(Guid managerUserId, Guid requestId, Guid originalRequestId, string? reason,
         CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Admin, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var original = await data.FindRequestAsync(originalRequestId, false, cancellationToken);
         if (original is null || originalRequestId == requestId) return Fail(AfterSalesErrorCodes.RequestNotFound, "The original request was not found.");
         return await MutateAsync(requestId, null, async (request, now, token) =>
@@ -488,6 +524,8 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     public async Task<OperationResult<ServiceRequestView>> ReviewDisputeAsync(Guid managerUserId, Guid requestId, bool requireRework, string? note,
         CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var why = Text.Trim(note, 1000);
         if (why is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "Explain the decision to the customer.");
         return await MutateAsync(requestId, null, (request, now, _) =>
@@ -541,6 +579,8 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> StopWorkAsync(Guid managerUserId, Guid requestId, string? reason, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var why = Text.Trim(reason, 1000);
         if (why is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A reason is required.");
         return await MutateAsync(requestId, null, async (request, now, token) =>
@@ -564,6 +604,8 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> ConfirmCannotFulfillAsync(Guid managerUserId, Guid requestId, string? reason, CancellationToken cancellationToken)
     {
+        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
+        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
         var why = Text.Trim(reason, 1000);
         if (why is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A reason is required.");
         return await MutateAsync(requestId, null, async (request, now, token) =>
@@ -707,6 +749,11 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     }
 
     /// <summary>Loads the request tracked, checks the revision when given, applies <paramref name="change"/> and commits.</summary>
+    /// <summary>Business V3 role ownership: null when the actor is an active holder of <paramref name="role"/>.</summary>
+    private async Task<OperationResult<bool>?> RoleProblemAsync(Guid userId, string role, CancellationToken token)
+        => await data.IsActiveUserWithRoleAsync(userId, role, token) ? null
+            : OperationResult<bool>.Fail(AfterSalesErrorCodes.RoleNotAuthorized, $"Only an active {role} can perform this step.");
+
     private async Task<OperationResult<ServiceRequestView>> MutateAsync(Guid requestId, int? expectedRevision,
         Func<ServiceRequest, DateTimeOffset, CancellationToken, Task<OperationResult<bool>>> change, CancellationToken cancellationToken)
     {

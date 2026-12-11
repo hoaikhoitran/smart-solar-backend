@@ -14,6 +14,10 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
     {
         builder.ToTable("onsite_survey_report", t =>
         {
+            t.HasCheckConstraint("ck_onsite_survey_report_structural_suitability",
+                $"structural_suitability IS NULL OR structural_suitability IN ({string.Join(", ", OnSiteSurveyVocabulary.Suitability.Select(s => $"'{s}'"))})");
+            t.HasCheckConstraint("ck_onsite_survey_report_electrical_suitability",
+                $"electrical_suitability IS NULL OR electrical_suitability IN ({string.Join(", ", OnSiteSurveyVocabulary.Suitability.Select(s => $"'{s}'"))})");
             t.HasCheckConstraint("ck_onsite_survey_report_status",
                 $"status IN ('{OnSiteSurveyStatuses.Draft}', '{OnSiteSurveyStatuses.InProgress}', '{OnSiteSurveyStatuses.Completed}')");
             t.HasCheckConstraint("ck_onsite_survey_report_completed",
@@ -43,6 +47,11 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.Property(x => x.ElectricalCabinetNotes).HasColumnName("electrical_cabinet_notes").HasMaxLength(2000);
         builder.Property(x => x.ElectricalConnectionNotes).HasColumnName("electrical_connection_notes").HasMaxLength(2000);
         builder.Property(x => x.InstallationFeasibility).HasColumnName("installation_feasibility").HasMaxLength(30);
+        builder.Property(x => x.StructuralSuitability).HasColumnName("structural_suitability").HasMaxLength(30);
+        builder.Property(x => x.StructuralAssessmentNotes).HasColumnName("structural_assessment_notes").HasMaxLength(2000);
+        builder.Property(x => x.ElectricalSuitability).HasColumnName("electrical_suitability").HasMaxLength(30);
+        builder.Property(x => x.SafetyRequirements).HasColumnName("safety_requirements").HasMaxLength(2000);
+        builder.Property(x => x.FeasibilityReasons).HasColumnName("feasibility_reasons").HasMaxLength(2000);
         builder.Property(x => x.ProposedInverterLocation).HasColumnName("proposed_inverter_location").HasMaxLength(500);
         builder.Property(x => x.ProposedPanelLayoutNotes).HasColumnName("proposed_panel_layout_notes").HasMaxLength(2000);
         builder.Property(x => x.MeasuredLatitude).HasColumnName("measured_latitude").HasPrecision(9, 6);

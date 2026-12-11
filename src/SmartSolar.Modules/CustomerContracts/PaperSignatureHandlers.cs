@@ -214,6 +214,8 @@ public sealed class PaperSignatureHandlers(IContractUnitOfWork contracts, FileSe
 
     private static OperationResult<bool>? StateProblem(CustomerContract c) => c.Status switch
     {
+        ContractStatuses.AwaitingSignature when !ContractTechnicalReviewStatuses.AllowsProgress(c.TechnicalReviewStatus)
+            => Fail<bool>(ContractErrorCodes.TechnicalApprovalRequired, "The contract must be technically approved by a Manager before it is signed."),
         ContractStatuses.AwaitingSignature => null,
         ContractStatuses.Draft => Fail<bool>(PaymentPlanErrorCodes.DepositRequired, "The paper contract is signed after the deposit (30%) is verified."),
         ContractStatuses.Signed or ContractStatuses.Paid => Fail<bool>(PaymentPlanErrorCodes.SignatureFinalized, "The paper contract was already signed and finalized."),
@@ -230,6 +232,9 @@ public sealed class PaperSignatureHandlers(IContractUnitOfWork contracts, FileSe
                 await contracts.LockContractAsync(contractId, token);
                 var c = await contracts.FindAsync(contractId, true, token);
                 if (c is null) return (Fail<bool>(ContractErrorCodes.NotFound, "Contract was not found."), false);
+                // Business V3: one signing method per contract — once a party signed in the app, no paper pages are taken (checked under the contract lock).
+                if ((await contracts.GetInAppSignaturesAsync(contractId, token)).Any(s => s.Status == InAppSignatureStatuses.Valid))
+                    return (Fail<bool>(ContractSigningErrorCodes.MethodConflict, "The contract is being signed in the app; the paper-page flow is closed for it."), false);
                 var now = time.GetUtcNow();
                 var result = await change(c, now, token);
                 if (!result.Succeeded) return (result, false);

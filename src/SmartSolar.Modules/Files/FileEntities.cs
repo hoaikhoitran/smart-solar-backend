@@ -68,6 +68,12 @@ public static class FilePurposes
     /// <summary>One photographed page of the paper contract signed on site (technician; Manager/Admin support). JPEG/PNG/WebP/PDF.</summary>
     public const string SignedContractPage = "SIGNED_CONTRACT_PAGE";
 
+    /// <summary>Business V3: the image of a handwritten signature drawn in the app by the contract's customer or an authorized company signatory.</summary>
+    public const string ContractSignature = "CONTRACT_SIGNATURE";
+
+    /// <summary>Business V3: the finalized signed contract PDF rendered and stored by the backend (never uploaded by a client).</summary>
+    public const string FinalizedContract = "FINALIZED_CONTRACT";
+
     /// <summary>Photos / documents the customer attaches when requesting rework of an installation instead of accepting it.</summary>
     public const string AcceptanceEvidence = "ACCEPTANCE_EVIDENCE";
 
@@ -76,7 +82,7 @@ public static class FilePurposes
 
     public static readonly IReadOnlyList<string> All =
         [OnSiteSurveyEvidence, QuotationDocument, ContractDocument, SignedContract, InstallationEvidence, KnowledgeDocument, ProjectDocument, ServiceEvidence, ProductImage, PackageImage,
-         PaymentEvidence, SignedContractPage, AcceptanceEvidence, CollectionEvidence];
+         PaymentEvidence, SignedContractPage, AcceptanceEvidence, CollectionEvidence, ContractSignature, FinalizedContract];
 
     /// <summary>The only purposes an anonymous visitor may read (catalog pictures). Every other purpose is served after authorization only.</summary>
     public static readonly IReadOnlyList<string> PublicImagePurposes = [ProductImage, PackageImage];

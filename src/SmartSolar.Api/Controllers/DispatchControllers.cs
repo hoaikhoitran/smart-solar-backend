@@ -102,6 +102,8 @@ public sealed class AdminDispatchRequestsController(DispatchService service) : S
         return Respond(await service.CandidatesAsync(dispatchRequestId, start, cancellationToken));
     }
 
+    // Business V3 role split: Admin owns survey dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{dispatchRequestId:guid}/assign")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Assign(Guid dispatchRequestId, [FromBody] DispatchTechnicianRequest request, CancellationToken cancellationToken)
@@ -111,6 +113,8 @@ public sealed class AdminDispatchRequestsController(DispatchService service) : S
         return Respond(await service.AssignAsync(command!, cancellationToken));
     }
 
+    // Business V3 role split: Admin owns survey dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{dispatchRequestId:guid}/proposals")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Propose(Guid dispatchRequestId, [FromBody] DispatchTechnicianRequest request, CancellationToken cancellationToken)
@@ -120,6 +124,8 @@ public sealed class AdminDispatchRequestsController(DispatchService service) : S
         return Respond(await service.ProposeAsync(command!, cancellationToken), StatusCodes.Status201Created);
     }
 
+    // Business V3 role split: Admin owns survey dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{dispatchRequestId:guid}/proposals/{proposalId:guid}/withdraw")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Withdraw(Guid dispatchRequestId, Guid proposalId, [FromBody] WithdrawDispatchProposalRequest? request, CancellationToken cancellationToken)
@@ -127,6 +133,8 @@ public sealed class AdminDispatchRequestsController(DispatchService service) : S
             ? Respond(await service.WithdrawProposalAsync(new WithdrawProposalCommand(userId, dispatchRequestId, proposalId, request?.Reason), cancellationToken))
             : UnauthorizedFailure();
 
+    // Business V3 role split: Admin owns survey dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{dispatchRequestId:guid}/unserviceable")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Unserviceable(Guid dispatchRequestId, [FromBody] ResolveDispatchRequestRequest? request, CancellationToken cancellationToken)
@@ -134,6 +142,8 @@ public sealed class AdminDispatchRequestsController(DispatchService service) : S
             ? Respond(await service.MarkUnserviceableAsync(new ResolveDispatchCommand(userId, dispatchRequestId, request?.Reason, request?.ExpectedRevision), cancellationToken))
             : UnauthorizedFailure();
 
+    // Business V3 role split: Admin owns survey dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("{dispatchRequestId:guid}/close")]
     [EnableRateLimiting(RateLimitingExtensions.SchedulingWritePolicy)]
     public async Task<IActionResult> Close(Guid dispatchRequestId, [FromBody] ResolveDispatchRequestRequest? request, CancellationToken cancellationToken)

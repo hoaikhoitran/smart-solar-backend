@@ -58,7 +58,7 @@ public static class AfterSalesWorkflow
     public static string NextStatus(IReadOnlyList<ServiceItem> items)
     {
         if (items.Any(i => i.Coverage == ItemCoverages.Pending && i.Status == ItemStatuses.Open)) return ServiceRequestStatuses.AwaitingDecision;
-        if (items.Any(i => ItemCoverages.NeedsQuotation(i.Coverage) && i.Status == ItemStatuses.Open)) return ServiceRequestStatuses.AwaitingQuotation;
+        if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open)) return ServiceRequestStatuses.AwaitingQuotation;
         if (items.Any(i => i.Status == ItemStatuses.Quoted)) return ServiceRequestStatuses.AwaitingCustomer;
         if (items.Any(i => i.Status == ItemStatuses.Authorized)) return ServiceRequestStatuses.ReadyForWork;
         if (items.Count > 0 && items.All(i => i.Status == ItemStatuses.Declined)) return ServiceRequestStatuses.Cancelled;
@@ -147,6 +147,11 @@ public static class AfterSalesWorkflow
         quotation.Revision++;
         foreach (var item in (await data.ListItemsAsync(quotation.RequestId, true, token)).Where(i => i.QuotationId == quotation.Id && i.Status == ItemStatuses.Quoted))
         {
+            // Partial warranty: declining the payable portion stops the item's inseparable work (one repair job), but its warranty coverage is kept as decided —
+            // a refusal is never recorded as a loss of entitlement; other items of the request (independently executable) continue.
+            if (itemStatus == ItemStatuses.Declined && !string.IsNullOrEmpty(item.ChargeableRemedies))
+                AfterSalesHistory.Record(data, EventSubjects.Request, quotation.RequestId, "PAYABLE_PORTION_DECLINED", actorUserId,
+                    $"item {item.Id}: payable {item.ChargeableRemedies} not accepted ({status}); its inseparable work is stopped; warranty coverage {item.Coverage} unchanged", now);
             item.Status = itemStatus;
             if (itemStatus == ItemStatuses.Open) item.QuotationId = null;
             item.UpdatedAt = now;
@@ -224,7 +229,7 @@ public static class AfterSalesWorkflow
             var next = request.Kind == ServiceRequestKinds.OneTimeMaintenance ? ServiceRequestStatuses.ReadyForWork : NextStatus(items);
             Move(data, request, next, actorUserId, "quotation paid", now);
         }
-        AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(Identity.Constants.RoleCodes.Manager, token), "WORK_AUTHORIZED",
+        AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(Identity.Constants.RoleCodes.Admin, token), "WORK_AUTHORIZED",
             $"{request.RequestNumber}: paid work can be scheduled.", now, request.Id);
     }
 

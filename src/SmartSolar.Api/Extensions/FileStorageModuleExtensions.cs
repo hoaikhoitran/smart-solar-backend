@@ -37,12 +37,14 @@ public static class FileStorageModuleExtensions
             services.AddSingleton<IStorageObjectVerifier, S3StorageObjectVerifier>();
             services.AddSingleton<IStorageUrlSigner, S3StorageUrlSigner>();
             services.AddSingleton<IStorageUploadUrlSigner, S3StorageUploadUrlSigner>();
+            services.AddSingleton<IServerStorageObjects, S3ServerStorageObjects>();
         }
         else
         {
             services.AddSingleton<IStorageObjectVerifier, DisabledStorageObjectVerifier>();
             services.AddSingleton<IStorageUrlSigner, DisabledStorageUrlSigner>();
             services.AddSingleton<IStorageUploadUrlSigner, DisabledStorageUploadUrlSigner>();
+            services.AddSingleton<IServerStorageObjects, DisabledServerStorageObjects>();
         }
         services.AddScoped<IFileStore, FileStore>();
         services.AddScoped<FileService>();

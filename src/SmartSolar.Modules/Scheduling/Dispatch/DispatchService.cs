@@ -949,10 +949,16 @@ public static class DispatchHistory
         return entry;
     }
 
+    /// <summary>
+    /// Who is told about a dispatch event that may need manual coordination. Business V3: manual dispatch / assignment belongs to Admin, so the active Admins are
+    /// always told (they can act); the zone's responsible Manager keeps being informed. Only without any active Admin do all Managers receive it (never lost).
+    /// Automatic dispatch, claims, escalation timing and assignment rules are unchanged.
+    /// </summary>
     public static async Task<IReadOnlyList<Guid>> StaffRecipientsAsync(IDispatchUnitOfWork dispatch, DispatchRequest request, CancellationToken token)
     {
-        if (request.OperationalZoneId is { } zoneId && await dispatch.GetActiveResponsibleManagerAsync(zoneId, token) is { } responsible) return [responsible];
-        var managers = await dispatch.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token);
-        return managers.Count > 0 ? managers : await dispatch.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token);
+        var recipients = (await dispatch.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token)).ToList();
+        if (request.OperationalZoneId is { } zoneId && await dispatch.GetActiveResponsibleManagerAsync(zoneId, token) is { } responsible && !recipients.Contains(responsible))
+            recipients.Add(responsible);
+        return recipients.Count > 0 ? recipients : await dispatch.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token);
     }
 }

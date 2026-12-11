@@ -109,7 +109,7 @@ public sealed class ServiceCustomerHandlers(
                 data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = request.Id, FileId = fileId, AddedByUserId = customerUserId, AddedAt = now });
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "REQUEST_CREATED", customerUserId,
                 $"warranty until {warrantyEnd:O}; within warranty: {request.WithinInstallationWarranty}" + (claim is null ? "" : $"; disaster claim {claim.Status}"), now);
-            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "FAULT_REPORTED",
+            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "FAULT_REPORTED",
                 $"New fault request {request.RequestNumber}.", now, request.Id);
             await data.SaveChangesAsync(token);
             return (true, true);
@@ -286,6 +286,8 @@ public sealed class ServiceCustomerHandlers(
                 if (request.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("Nothing is waiting for your acceptance."), false);
                 if (accept && await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
+                if (accept && await FinancialResolutionPendingAsync(requestId, token))
+                    return (FinancialPending(), false);
                 var now = time.GetUtcNow();
                 request.CustomerDecisionReason = why;
                 foreach (var fileId in evidence.Value!)
@@ -339,6 +341,7 @@ public sealed class ServiceCustomerHandlers(
                 if (tracked.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("The work is not waiting for the customer's confirmation."), false);
                 if (await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
+                if (await FinancialResolutionPendingAsync(requestId, token)) return (FinancialPending(), false);
                 var now = time.GetUtcNow();
                 foreach (var fileId in evidence.Value!)
                     data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = requestId, FileId = fileId, Caption = "on-site confirmation", AddedByUserId = technicianUserId, AddedAt = now });
@@ -358,6 +361,72 @@ public sealed class ServiceCustomerHandlers(
             return Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.");
         }
     }
+
+    /// <summary>
+    /// Moves the replaced panel's remaining protection to its accepted replacement (Business V3): the SAME subscription term, coverage and limits (reserved and
+    /// consumed support live on the term, untouched), no new subscription, no extra unit, never both assets at once. DISASTER_PROTECTION allocations always move
+    /// for a replacement within the installation; WARRANTY_EXTENSION only for a WARRANTY replacement (a purchased device gets its own product warranty; legacy
+    /// replacements of unknown funding keep the extension on the original). Only terms still holding (paid / active / cancellation requested, not ended); an
+    /// expired term or a historical claim is never changed. A serialised device's allocation is re-pointed; for a unit of a count-based lot a unit moves only
+    /// when the lot's remaining quantity can no longer hold the allocation (i.e. the replaced unit was necessarily covered). Each move is audited.
+    /// </summary>
+    private async Task TransferCoverageAsync(InstalledAsset replacement, InstalledAsset old, bool fromLot, Guid actorUserId, DateTimeOffset now, CancellationToken token)
+    {
+        var allocations = await data.ListCoverageAllocationsForAssetAsync(old.Id, true, token);
+        if (allocations.Count == 0) return;
+        await data.LockContractAsync(allocations[0].ContractId, token);
+        var existing = (await data.ListCoverageAllocationsForAssetAsync(replacement.Id, false, token)).Select(a => a.SubscriptionId).ToHashSet();
+        foreach (var allocation in allocations.Where(a => a.Kind is ServicePackageKinds.DisasterProtection or ServicePackageKinds.WarrantyExtension).ToList())
+        {
+            if (allocation.Kind == ServicePackageKinds.WarrantyExtension && replacement.ReplacementFunding != ReplacementFundings.Warranty) continue;
+            if (existing.Contains(allocation.SubscriptionId)) continue;   // already moved (idempotent)
+            var term = await data.FindSubscriptionAsync(allocation.SubscriptionId, false, token);
+            if (term is null || !SubscriptionStatuses.HoldsTerm(term.Status) || term.EndsAt is { } ends && ends <= now) continue;
+            string moved;
+            if (!fromLot)
+            {
+                // The original allocation stays on the original panel as ended history (claim references keep their meaning); the same units of the same term
+                // continue on the replacement through a new allocation.
+                var continued = new ServiceCoverageAllocation
+                {
+                    Id = Guid.NewGuid(), SubscriptionId = allocation.SubscriptionId, ContractId = allocation.ContractId, InstalledAssetId = replacement.Id,
+                    Kind = allocation.Kind, UnitCount = allocation.UnitCount, CreatedAt = now,
+                };
+                data.Add(continued);
+                allocation.EndedAt = now;
+                allocation.TransferredToAllocationId = continued.Id;
+                moved = $"allocation {allocation.Id} ended on the original and continued as allocation {continued.Id}";
+            }
+            else if (allocation.UnitCount > old.Quantity)
+            {
+                allocation.UnitCount -= 1;
+                var unit = new ServiceCoverageAllocation
+                {
+                    Id = Guid.NewGuid(), SubscriptionId = allocation.SubscriptionId, ContractId = allocation.ContractId, InstalledAssetId = replacement.Id,
+                    Kind = allocation.Kind, UnitCount = 1, CreatedAt = now,
+                };
+                data.Add(unit);
+                moved = $"1 unit of allocation {allocation.Id} moved to allocation {unit.Id}";
+            }
+            else continue;   // the lot still holds every covered unit: the replaced unit is not shown to have been covered
+            existing.Add(allocation.SubscriptionId);
+            AfterSalesHistory.Record(data, EventSubjects.Asset, replacement.Id, "COVERAGE_TRANSFERRED_ON_REPLACEMENT", actorUserId,
+                $"{allocation.Kind} term {term.Id}: {moved} from asset {old.Id} to {replacement.Id} ({replacement.ReplacementFunding ?? "funding unknown"}); term dates, limits and support unchanged",
+                now);
+        }
+    }
+
+    /// <summary>A failed paid repair's refund or financial review is still open (Business V3): the request is not closed before it is settled.</summary>
+    private async Task<bool> FinancialResolutionPendingAsync(Guid requestId, CancellationToken token)
+    {
+        var receipts = await data.ListPickupReceiptsAsync(requestId, false, token);
+        return receipts.Count > 0
+               && (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token)).Any(i => FinancialResolutionStatuses.BlocksClosure(i.FinancialResolutionStatus));
+    }
+
+    private static OperationResult<bool> FinancialPending()
+        => OperationResult<bool>.Fail(AfterSalesErrorCodes.FinancialResolutionPending,
+            "A refund or financial review of a failed paid repair of this request is still open: Sales settles it before the request is closed.");
 
     private async Task FinalizeAcceptedAsync(ServiceRequest request, Guid customerUserId, DateTimeOffset now, CancellationToken token)
     {
@@ -386,8 +455,15 @@ public sealed class ServiceCustomerHandlers(
         foreach (var replacement in assets.Where(a => a.ServiceRequestId == request.Id && a.Status == InstalledAssetStatuses.PendingAcceptance))
         {
             replacement.Status = InstalledAssetStatuses.Active;
+            // A PURCHASED replacement's agreed product warranty starts at this acceptance (a warranty replacement already carries the original's dates).
+            if (replacement.WarrantyStartsAt is null && replacement.WarrantyMonths is { } purchasedMonths && replacement.ContractWarrantyItemId is not null)
+            {
+                replacement.WarrantyStartsAt = now;
+                replacement.WarrantyEndsAt = AfterSalesRules.AddMonths(now, purchasedMonths, calendar.TimeZone);
+            }
             if (assets.FirstOrDefault(a => a.Id == replacement.ReplacesAssetId) is { } old)
             {
+                var fromLot = old.Quantity > 1;
                 if (old.Quantity > 1)
                 {
                     old.Quantity -= 1;
@@ -396,12 +472,14 @@ public sealed class ServiceCustomerHandlers(
                         Id = Guid.NewGuid(), ProjectId = old.ProjectId, AssetType = old.AssetType, ProductId = old.ProductId, Manufacturer = old.Manufacturer, Model = old.Model,
                         SerialNumber = null, Quantity = 1, PositionCode = old.PositionCode, WarrantyMonths = old.WarrantyMonths, WarrantySource = old.WarrantySource,
                         WarrantyStartsAt = old.WarrantyStartsAt, WarrantyEndsAt = old.WarrantyEndsAt, RegisteredByUserId = old.RegisteredByUserId, RegisteredAt = old.RegisteredAt,
-                        Status = InstalledAssetStatuses.Replaced,
+                        Status = InstalledAssetStatuses.Replaced, ContractWarrantyItemId = old.ContractWarrantyItemId,
                     };
                     data.Add(unit);
                     replacement.ReplacesAssetId = unit.Id;
                 }
                 else old.Status = InstalledAssetStatuses.Replaced;
+                // Business V3: protection of the replaced panel position continues on the accepted replacement (same transaction, idempotent).
+                await TransferCoverageAsync(replacement, old, fromLot, customerUserId, now, token);
             }
             AfterSalesHistory.Record(data, EventSubjects.Asset, replacement.Id, "ASSET_REPLACEMENT_ACTIVATED", customerUserId,
                 $"{replacement.SerialNumber} replaces {replacement.ReplacesAssetId}", now);
@@ -512,7 +590,7 @@ public sealed class ServiceCustomerHandlers(
                     followUp.Revision++;
                 }
                 AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "MAINTENANCE_BOOKED", customerUserId, $"plan month {tracked.PlanMonth}, preferred {start:O}", now);
-                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "MAINTENANCE_BOOKED",
+                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "MAINTENANCE_BOOKED",
                     $"Maintenance booking {request.RequestNumber} needs a technician.", now, request.Id);
                 await data.SaveChangesAsync(token);
                 return (true, true);
@@ -624,7 +702,7 @@ public sealed class ServiceCustomerHandlers(
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "ONE_TIME_MAINTENANCE_REQUESTED", customerUserId,
                 $"preferred {start:O}; {(inspectionRequired ? "inspection and technician pricing" : "Sales pricing without inspection")}", now);
             if (inspectionRequired)
-                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(Identity.Constants.RoleCodes.Manager, token), "INSPECTION_NEEDED",
+                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(Identity.Constants.RoleCodes.Admin, token), "INSPECTION_NEEDED",
                     $"{request.RequestNumber}: one-time maintenance requested; schedule an inspection.", now, request.Id);
             else
                 await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceQuotation, customerUserId, request.Id, null, "Price the one-time maintenance.", now, token);

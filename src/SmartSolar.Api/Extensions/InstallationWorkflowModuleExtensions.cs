@@ -32,6 +32,18 @@ public static class InstallationWorkflowModuleExtensions
         if (paymentPlan.BalanceDueHours is < 1 or > SmartSolar.Modules.CustomerContracts.PaymentPlanCalculator.MaxBalanceDueHours)
             throw new InvalidOperationException("'PaymentPlan:BalanceDueHours' must be between 1 and 72 (the balance is due at most 3 days after acceptance).");
         services.AddSingleton(paymentPlan);
+        // Business V3: structured warranty (fault catalog, versioned policies, contract warranty schedules) and the Manager's contract technical review.
+        services.AddScoped<SmartSolar.Modules.Warranty.IWarrantyUnitOfWork, SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork>();
+        services.AddScoped<SmartSolar.Modules.Warranty.WarrantyCatalogHandlers>();
+        services.AddScoped<SmartSolar.Modules.OnSiteSurveys.IPreSurveyEstimateQuery, SmartSolar.Infrastructure.Persistence.Warranty.PreSurveyEstimateQuery>();
+        services.AddScoped<SmartSolar.Modules.CustomerContracts.ContractTechnicalReviewHandlers>();
+        // Business V3 finalized contract PDF: company identity from configuration (never invented), PDFsharp/MigraDoc renderer, bounded retries.
+        services.AddSingleton(ConfigurationBinding.Bind<SmartSolar.Modules.CustomerContracts.ContractDocumentOptions>(configuration,
+            SmartSolar.Modules.CustomerContracts.ContractDocumentOptions.SectionName));
+        services.AddSingleton<SmartSolar.Modules.CustomerContracts.IContractPdfRenderer, SmartSolar.Infrastructure.Documents.MigraDocContractPdfRenderer>();
+        services.AddScoped<SmartSolar.Modules.CustomerContracts.ContractFinalDocumentService>();
+        services.AddScoped<SmartSolar.Modules.Warranty.BusinessV3ReadinessQuery>();
+        services.AddScoped<SmartSolar.Modules.CustomerContracts.ContractSigningHandlers>();
         services.AddScoped<SmartSolar.Modules.CustomerContracts.PaymentPlanLedger>();
         services.AddScoped<SmartSolar.Modules.Quotations.IAgreedQuotationContracts>(sp => sp.GetRequiredService<SmartSolar.Modules.CustomerContracts.PaymentPlanLedger>());
         services.AddScoped<SmartSolar.Modules.Installations.IInstallationAcceptanceHook>(sp => sp.GetRequiredService<SmartSolar.Modules.CustomerContracts.PaymentPlanLedger>());

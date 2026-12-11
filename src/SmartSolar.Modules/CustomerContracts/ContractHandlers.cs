@@ -510,6 +510,8 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
             issuedAt = c.IssuedAt?.UtcDateTime.ToString("O"),
             // Only present for contracts with a warranty snapshot, so hashes of contracts issued before Flow 3 stay unchanged.
             warrantyMonths = c.WarrantyMonths,
+            // Business V3: present only when the technician supplemented contractual particulars (older hashes unchanged).
+            supplement = c.SupplementJson is null ? (JsonElement?)null : JsonDocument.Parse(c.SupplementJson).RootElement,
         }, CanonicalJson);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
     }

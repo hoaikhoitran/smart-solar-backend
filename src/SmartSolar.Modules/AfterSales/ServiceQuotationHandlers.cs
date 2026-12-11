@@ -7,7 +7,8 @@ using SmartSolar.Modules.SystemSettings;
 namespace SmartSolar.Modules.AfterSales;
 
 /// <summary>One quotation line. FAULT quotations reference a diagnosed item; one-time maintenance lines describe the job.</summary>
-public sealed record QuotationLineInput(Guid? ItemId, string? Description, decimal PartsAmount, decimal LaborAmount);
+/// <param name="TransportAmount">Identifiable transport charges (Business V3), kept apart from parts and labor; 0 when none.</param>
+public sealed record QuotationLineInput(Guid? ItemId, string? Description, decimal PartsAmount, decimal LaborAmount, decimal TransportAmount = 0);
 
 public sealed record IssueQuotationInput(IReadOnlyList<QuotationLineInput> Lines, int? RepairWarrantyMonths, string? Note);
 
@@ -22,9 +23,19 @@ public sealed partial class ServiceQuotationHandlers(
     PaymentService payments,
     ISchedulingPolicyProvider policies,
     AfterSalesViews views,
-    TimeProvider time)
+    TimeProvider time,
+    WarrantyDiagnosisService? diagnosis = null,
+    Warranty.IWarrantyUnitOfWork? warranty = null)
 {
     // ================================================================== Sales
+
+    /// <summary>The remedy components a partly covered item's warranty pays for (shown next to the payable ones); null for fully chargeable items.</summary>
+    private static IReadOnlyList<string>? CoveredOf(IReadOnlyList<ServiceItem> items, Guid? itemId)
+        => items.FirstOrDefault(i => i.Id == itemId) is { ChargeableRemedies: { Length: > 0 } } partial
+            ? WarrantyDiagnosisService.RequiredRemedies(partial.RepairMethod, partial).Except(ItemCoverages.ChargeableOf(partial)).ToList() : null;
+
+    private static IReadOnlyList<string>? PayableOf(IReadOnlyList<ServiceItem> items, Guid? itemId)
+        => items.FirstOrDefault(i => i.Id == itemId) is { ChargeableRemedies: { Length: > 0 } } partial ? ItemCoverages.ChargeableOf(partial) : null;
 
     public async Task<OperationResult<ServiceRequestView>> IssueAsync(Guid salesUserId, Guid requestId, IssueQuotationInput input, CancellationToken cancellationToken)
     {
@@ -64,19 +75,38 @@ public sealed partial class ServiceQuotationHandlers(
         if (input.Lines.Count is 0 or > 50) return Invalid("lines", "Give between 1 and 50 lines.");
         foreach (var line in input.Lines)
         {
-            if (line.PartsAmount < 0 || line.LaborAmount < 0 || line.PartsAmount + line.LaborAmount <= 0
-                || decimal.Truncate(line.PartsAmount) != line.PartsAmount || decimal.Truncate(line.LaborAmount) != line.LaborAmount)
+            if (line.PartsAmount < 0 || line.LaborAmount < 0 || line.TransportAmount < 0 || line.PartsAmount + line.LaborAmount + line.TransportAmount <= 0
+                || decimal.Truncate(line.PartsAmount) != line.PartsAmount || decimal.Truncate(line.LaborAmount) != line.LaborAmount
+                || decimal.Truncate(line.TransportAmount) != line.TransportAmount)
                 return Invalid("lines", "Amounts are whole VND, not negative, and every line costs something.");
         }
         var items = await data.ListItemsAsync(requestId, false, cancellationToken);
+        // Business V3: an unresolved diagnosis (or one returned for correction) never becomes chargeable work.
+        if (items.Any(i => DiagnosisStates.BlocksDecision(i.DiagnosisState)))
+            return Fail(AfterSalesErrorCodes.DiagnosisUnresolved, "An item's diagnosis is unresolved or waits for correction; it must be classified and decided before any quotation.");
         // FAULT requests and inspected one-time maintenance price their diagnosed items; a legacy one-time maintenance (no inspection) has free lines.
         if (request.Kind == ServiceRequestKinds.Fault || items.Count > 0)
         {
             // The customer accepts the WHOLE chargeable part: every open chargeable / disaster item must be priced exactly once.
-            var quotable = items.Where(i => ItemCoverages.NeedsQuotation(i.Coverage) && i.Status is ItemStatuses.Open or ItemStatuses.Quoted).Select(i => i.Id).ToHashSet();
+            var quotable = items.Where(i => ItemCoverages.NeedsQuotation(i) && i.Status is ItemStatuses.Open or ItemStatuses.Quoted).Select(i => i.Id).ToHashSet();
             var priced = input.Lines.Select(l => l.ItemId).ToList();
             if (priced.Any(id => id is null) || priced.Distinct().Count() != priced.Count || !quotable.SetEquals(priced.Select(id => id!.Value)))
                 return Invalid("lines", "Price every chargeable item of the diagnosis once (and nothing else).");
+            // Partial warranty: a partly covered item is priced ONLY for the components its policy does not cover (server-computed at the decision).
+            foreach (var line in input.Lines)
+            {
+                var item = items.First(i => i.Id == line.ItemId);
+                if (string.IsNullOrEmpty(item.ChargeableRemedies)) continue;
+                var payable = WarrantyDiagnosisService.PayableKinds(item);
+                var charged = new List<string>();
+                if (line.PartsAmount > 0) charged.Add(Warranty.RemedyScopes.Parts);
+                if (line.LaborAmount > 0) charged.Add(Warranty.RemedyScopes.Labor);
+                if (line.TransportAmount > 0) charged.Add(Warranty.RemedyScopes.Transport);
+                if (charged.Except(payable).ToList() is { Count: > 0 } covered)
+                    return Fail(AfterSalesErrorCodes.CoveredComponentCharged,
+                        $"Item {item.Id}: {string.Join(", ", covered)} is covered by the warranty and cannot be charged; only {string.Join(", ", payable)} is payable "
+                        + $"(uncovered remedies {item.ChargeableRemedies}).");
+            }
         }
         else if (input.Lines.Any(l => l.ItemId is not null || Text.Trim(l.Description, 300) is null))
         {
@@ -84,7 +114,19 @@ public sealed partial class ServiceQuotationHandlers(
         }
 
         int? warrantyMonths = null;
-        if (request.Kind == ServiceRequestKinds.Fault)
+        // Business V3: a request diagnosed with fault codes gets its repair warranty from the ACTIVE repair-workmanship policy (never typed months).
+        var structured = items.Any(i => i.DiagnosisState is not null) && warranty is not null && diagnosis is not null;
+        if (structured)
+        {
+            var repairPolicy = await warranty!.FindActivePolicyAsync(Warranty.WarrantyCategories.RepairWorkmanship, false, cancellationToken);
+            if (repairPolicy is null)
+                return Fail(AfterSalesErrorCodes.RepairPolicyMissing,
+                    "No active repair-workmanship warranty policy exists: an Admin must configure it and a Manager activate it before repair quotations are issued.");
+            if (input.RepairWarrantyMonths is { } typed && typed != repairPolicy.DurationMonths)
+                return Invalid("repairWarrantyMonths", $"The repair warranty comes from the active repair policy ({repairPolicy.DurationMonths} months); omit the field.");
+            warrantyMonths = repairPolicy.DurationMonths;
+        }
+        else if (request.Kind == ServiceRequestKinds.Fault)
         {
             var options = (await data.ListWarrantyOptionsAsync(WarrantyOptionKinds.Repair, false, cancellationToken)).Where(o => o.IsActive).ToList();
             warrantyMonths = input.RepairWarrantyMonths ?? options.FirstOrDefault(o => o.IsDefault)?.Months;
@@ -105,6 +147,9 @@ public sealed partial class ServiceQuotationHandlers(
                 // Free the "one open quotation" slot (and the released support) before the new version is inserted.
                 await data.SaveChangesAsync(token);
                 var trackedItems = await data.ListItemsAsync(requestId, true, token);
+                if (structured)
+                    foreach (var quoted in trackedItems.Where(i => i.DiagnosisState is not null && input.Lines.Any(l => l.ItemId == i.Id)))
+                        if (await diagnosis!.SnapshotRepairPolicyAsync(tracked, quoted, now, token) is { } missingPolicy) return (missingPolicy, false);
                 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
                 var linesJson = componentsByItem is null
                     ? JsonSerializer.Serialize(input.Lines.Select(l => new
@@ -113,6 +158,9 @@ public sealed partial class ServiceQuotationHandlers(
                         description = Text.Trim(l.Description, 300) ?? trackedItems.First(i => i.Id == l.ItemId).Description,
                         partsAmount = l.PartsAmount,
                         laborAmount = l.LaborAmount,
+                        transportAmount = l.TransportAmount,
+                        coveredRemedies = CoveredOf(trackedItems, l.ItemId),
+                        chargeableRemedies = PayableOf(trackedItems, l.ItemId),
                     }).ToList(), json)
                     : JsonSerializer.Serialize(input.Lines.Select(l => new
                     {
@@ -120,6 +168,9 @@ public sealed partial class ServiceQuotationHandlers(
                         description = Text.Trim(l.Description, 300) ?? trackedItems.First(i => i.Id == l.ItemId).Description,
                         partsAmount = l.PartsAmount,
                         laborAmount = l.LaborAmount,
+                        transportAmount = l.TransportAmount,
+                        coveredRemedies = CoveredOf(trackedItems, l.ItemId),
+                        chargeableRemedies = PayableOf(trackedItems, l.ItemId),
                         components = componentsByItem[l.ItemId!.Value],
                     }).ToList(), json);
 
@@ -129,14 +180,14 @@ public sealed partial class ServiceQuotationHandlers(
                     IsSupplementary = quotations.Any(q => q.Status == QuotationStatuses.Paid),
                     SupersedesQuotationId = quotations.Where(q => q.Status == QuotationStatuses.Superseded).OrderByDescending(q => q.Version).FirstOrDefault()?.Id,
                     Status = QuotationStatuses.Issued, SalesUserId = salesUserId, IssuedByRole = issuerRole, LinesJson = linesJson,
-                    PartsAmount = input.Lines.Sum(l => l.PartsAmount), LaborAmount = input.Lines.Sum(l => l.LaborAmount), RepairWarrantyMonths = warrantyMonths,
+                    PartsAmount = input.Lines.Sum(l => l.PartsAmount), LaborAmount = input.Lines.Sum(l => l.LaborAmount), TransportAmount = input.Lines.Sum(l => l.TransportAmount), RepairWarrantyMonths = warrantyMonths,
                     Note = Text.Trim(input.Note, 1000), IssuedAt = now, ExpiresAt = now.AddDays(policy.Get(AfterSalesSettingKeys.QuotationValidityDays)), UpdatedAt = now,
                 };
-                quotation.TotalAmount = quotation.PartsAmount + quotation.LaborAmount;
+                quotation.TotalAmount = quotation.PartsAmount + quotation.LaborAmount + quotation.TransportAmount;
 
                 // Disaster support for the protected items, capped by the incident's and the term's remaining limits; reserved now.
                 var disasterAmount = input.Lines.Where(l => trackedItems.FirstOrDefault(i => i.Id == l.ItemId)?.Coverage == ItemCoverages.DisasterProtection)
-                    .Sum(l => l.PartsAmount + l.LaborAmount);
+                    .Sum(l => l.PartsAmount + l.LaborAmount + l.TransportAmount);
                 if (disasterAmount > 0)
                 {
                     var claim = await data.FindClaimForRequestAsync(requestId, true, token);

@@ -74,6 +74,34 @@ public sealed class ContractDocumentHandlers(IContractUnitOfWork contracts, IFil
         return signed;
     }
 
+    /// <summary>The image of an in-app handwritten signature of this contract (owning customer or staff); short-lived URL, audited.</summary>
+    public async Task<OperationResult<AttachedFileUrlView>> InAppSignatureUrlAsync(ContractViewer viewer, Guid actorUserId, string actorRole, Guid contractId, Guid signatureId,
+        StorageUrlDisposition disposition, CancellationToken cancellationToken)
+    {
+        var contract = await VisibleAsync(viewer, actorUserId, true, contractId, cancellationToken);
+        if (contract is null) return NotFound();
+        var signature = (await contracts.GetInAppSignaturesAsync(contractId, cancellationToken)).FirstOrDefault(s => s.Id == signatureId);
+        if (signature is null) return OperationResult<AttachedFileUrlView>.Fail(ContractSigningErrorCodes.SignatureNotFound, "The signature was not found.");
+        var signed = await SignAsync(contract, signature.SignatureFileId, FilePurposes.ContractSignature, disposition, cancellationToken);
+        if (signed.Succeeded) await AuditAsync(contractId, actorUserId, actorRole, ContractAccessActions.SignatureUrl, $"{signature.Party} signature {signature.Id}", cancellationToken);
+        return signed;
+    }
+
+    /// <summary>The finalized signed contract PDF (owning customer or staff); 409 until it is GENERATED; short-lived URL, audited.</summary>
+    public async Task<OperationResult<AttachedFileUrlView>> FinalDocumentUrlAsync(ContractViewer viewer, Guid actorUserId, string actorRole, Guid contractId,
+        StorageUrlDisposition disposition, CancellationToken cancellationToken)
+    {
+        var contract = await VisibleAsync(viewer, actorUserId, true, contractId, cancellationToken);
+        if (contract is null) return NotFound();
+        var document = await contracts.FindFinalDocumentAsync(contractId, false, cancellationToken);
+        if (document is null) return OperationResult<AttachedFileUrlView>.Fail(ContractSigningErrorCodes.FinalDocumentNotFound, "No finalized document exists for this contract.");
+        if (document.Status != ContractFinalDocumentStatuses.Generated || document.FileId is not { } fileId)
+            return OperationResult<AttachedFileUrlView>.Fail(ContractSigningErrorCodes.FinalDocumentNotReady, $"The finalized PDF is {document.Status}.");
+        var signed = await SignAsync(contract, fileId, FilePurposes.FinalizedContract, disposition, cancellationToken);
+        if (signed.Succeeded) await AuditAsync(contractId, actorUserId, actorRole, ContractAccessActions.FinalDocumentUrl, $"pdf sha256={document.PdfSha256}", cancellationToken);
+        return signed;
+    }
+
     /// <summary>Records one read in the contract access audit (own short transaction; the read itself never fails because of it).</summary>
     public async Task AuditAsync(Guid? contractId, Guid actorUserId, string actorRole, string action, string? detail, CancellationToken cancellationToken)
     {
