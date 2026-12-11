@@ -43,6 +43,87 @@ public sealed partial class ContractUnitOfWork
     public void AddSignatureSet(ContractSignatureSet set) => Db.ContractSignatureSets.Add(set);
     public void AddSignedPage(ContractSignedPage page) => Db.ContractSignedPages.Add(page);
 
+    public async Task<IReadOnlyList<ContractInAppSignature>> GetInAppSignaturesAsync(Guid contractId, CancellationToken cancellationToken)
+        => await Db.ContractInAppSignatures.AsNoTracking().Where(s => s.ContractId == contractId).OrderBy(s => s.SignedAt).ToListAsync(cancellationToken);
+
+    public void AddInAppSignature(ContractInAppSignature signature) => Db.ContractInAppSignatures.Add(signature);
+
+    public async Task WithdrawSignatureAsync(Guid signatureId, Guid actorUserId, string reason, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var signature = await Db.ContractInAppSignatures.FirstAsync(s => s.Id == signatureId && s.Status == ContractInAppSignatureStatusValid, cancellationToken);
+        signature.Status = InAppSignatureStatuses.Withdrawn;
+        signature.WithdrawnAt = now;
+        signature.WithdrawnByUserId = actorUserId;
+        signature.WithdrawalReason = reason;
+    }
+
+    private const string ContractInAppSignatureStatusValid = InAppSignatureStatuses.Valid;
+
+    public Task<bool> IsSignatureFileUsedAsync(Guid fileId, CancellationToken cancellationToken)
+        => Db.ContractInAppSignatures.AsNoTracking().AnyAsync(s => s.SignatureFileId == fileId, cancellationToken);
+
+    public Task<ContractSignatory?> FindActiveSignatoryAsync(Guid userId, CancellationToken cancellationToken)
+        => Db.ContractSignatories.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId && s.RevokedAt == null, cancellationToken);
+
+    public Task<ContractSignatory?> FindSignatoryAsync(Guid signatoryId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.ContractSignatories : Db.ContractSignatories.AsNoTracking()).FirstOrDefaultAsync(s => s.Id == signatoryId, cancellationToken);
+
+    public async Task<IReadOnlyList<ContractSignatory>> ListSignatoriesAsync(bool includeRevoked, CancellationToken cancellationToken)
+        => await Db.ContractSignatories.AsNoTracking().Where(s => includeRevoked || s.RevokedAt == null).OrderByDescending(s => s.AuthorizedAt).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Guid>> ListActiveSignatoryUserIdsAsync(CancellationToken cancellationToken)
+        => await Db.ContractSignatories.AsNoTracking().Where(s => s.RevokedAt == null).Select(s => s.UserId).Distinct().ToListAsync(cancellationToken);
+
+    public void AddSignatory(ContractSignatory signatory) => Db.ContractSignatories.Add(signatory);
+
+    public Task<ContractFinalDocument?> FindFinalDocumentAsync(Guid contractId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.ContractFinalDocuments : Db.ContractFinalDocuments.AsNoTracking()).FirstOrDefaultAsync(d => d.ContractId == contractId, cancellationToken);
+
+    public void AddFinalDocument(ContractFinalDocument document) => Db.ContractFinalDocuments.Add(document);
+
+    public Task<DateTimeOffset?> LatestGeneratedFinalDocumentAtAsync(CancellationToken cancellationToken)
+        => Db.ContractFinalDocuments.AsNoTracking().Where(d => d.Status == ContractFinalDocumentStatuses.Generated).MaxAsync(d => d.GeneratedAt, cancellationToken);
+
+    public async Task<ContractSigningSnapshot?> FindSigningSnapshotAsync(Guid contractId, int signingSession, CancellationToken cancellationToken)
+        => Db.ContractSigningSnapshots.Local.FirstOrDefault(s => s.ContractId == contractId && s.SigningSession == signingSession)
+           ?? await Db.ContractSigningSnapshots.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contractId && s.SigningSession == signingSession, cancellationToken);
+
+    public void AddSigningSnapshot(ContractSigningSnapshot snapshot) => Db.ContractSigningSnapshots.Add(snapshot);
+
+    public async Task<IReadOnlyList<Guid>> ListFinalDocumentsToGenerateAsync(DateTimeOffset attemptedBefore, int maxAttempts, int take, CancellationToken cancellationToken)
+        => await Db.ContractFinalDocuments.AsNoTracking()
+            .Where(d => d.Status != ContractFinalDocumentStatuses.Generated && d.Attempts < maxAttempts && (d.LastAttemptAt == null || d.LastAttemptAt < attemptedBefore))
+            .OrderBy(d => d.RequestedAt).Select(d => d.ContractId).Take(take).ToListAsync(cancellationToken);
+
+    public Task<bool> IsActiveStaffAsync(Guid userId, IReadOnlyCollection<string> roleCodes, CancellationToken cancellationToken)
+        => Db.UserAccounts.AsNoTracking().AnyAsync(u => u.Id == userId && u.DeletedAt == null && u.Status == SmartSolar.Modules.Identity.Enums.UserStatus.Active
+            && u.UserRoles.Any(r => roleCodes.Contains(r.Role.Code)), cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, string>> GetUserNamesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken cancellationToken)
+    {
+        var ids = userIds.Distinct().ToList();
+        return ids.Count == 0 ? new Dictionary<Guid, string>()
+            : await Db.UserAccounts.AsNoTracking().Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+    }
+
+    public async Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take,
+        CancellationToken cancellationToken)
+    {
+        var query = Db.CustomerContracts.AsNoTracking().Where(c => c.TechnicalReviewStatus == status);
+        var total = await query.CountAsync(cancellationToken);
+        var rows = await query.OrderBy(c => c.TechnicalSubmittedAt ?? c.CreatedAt).ThenBy(c => c.Id).Skip(skip).Take(take).ToListAsync(cancellationToken);
+        return (rows, total);
+    }
+
+    public async Task<SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => await Db.OnSiteSurveyReports.AsNoTracking().Where(r => r.SurveyRequestId == surveyRequestId)
+            .OrderByDescending(r => r.Status == SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed).ThenByDescending(r => r.UpdatedAt)
+            .Select(r => new SurveyConclusion(r.Id, r.Version, r.Status, r.InstallationFeasibility, r.CompletedAt, r.TechnicianUserId, r.RoofType, r.RoofMaterial,
+                r.RoofCondition, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.ElectricalConnectionNotes, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes, r.Notes,
+                r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
+                SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement))
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task<Guid?> GetSurveyTechnicianAsync(Guid surveyRequestId, CancellationToken cancellationToken)
         => await Db.OnSiteSurveyReports.AsNoTracking()
             .Where(r => r.SurveyRequestId == surveyRequestId && r.Status == SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed)

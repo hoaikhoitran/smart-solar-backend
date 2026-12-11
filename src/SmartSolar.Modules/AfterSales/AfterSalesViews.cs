@@ -4,7 +4,8 @@ using SmartSolar.Modules.Installations;
 namespace SmartSolar.Modules.AfterSales;
 
 public sealed record ServiceItemView(Guid ItemId, Guid? AssetId, string Description, string Diagnosis, string? RequiredParts, string Coverage, string? CoverageReason,
-    string Status, bool IsSupplementary, Guid? QuotationId, string? WorkResult, string? PartsUsed);
+    string Status, bool IsSupplementary, Guid? QuotationId, string? WorkResult, string? PartsUsed,
+    IReadOnlyList<string>? CoveredRemedies = null, IReadOnlyList<string>? PayableRemedies = null);
 
 public sealed record ServiceVisitView(Guid VisitId, string Purpose, string Status, Guid? TechnicianUserId, string? TechnicianName, DateTimeOffset StartsAt,
     DateTimeOffset EndsAt, string? AssignmentStatus, bool CustomerConfirmationRequired, DateTimeOffset? CustomerConfirmedAt, DateTimeOffset? StartedAt,
@@ -12,7 +13,7 @@ public sealed record ServiceVisitView(Guid VisitId, string Purpose, string Statu
 
 public sealed record ServiceQuotationView(Guid QuotationId, int Version, bool IsSupplementary, string Status, JsonElement Lines, decimal PartsAmount, decimal LaborAmount,
     decimal TotalAmount, decimal DisasterSupportAmount, decimal CustomerAmount, int? RepairWarrantyMonths, string? Note, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
-    DateTimeOffset? AcceptedAt, DateTimeOffset? PaidAt, Guid? CurrentPaymentAttemptId, string IssuedByRole = QuotationIssuers.Sales);
+    DateTimeOffset? AcceptedAt, DateTimeOffset? PaidAt, Guid? CurrentPaymentAttemptId, string IssuedByRole = QuotationIssuers.Sales, decimal TransportAmount = 0);
 
 public sealed record DisasterClaimView(Guid ClaimId, string DisasterType, DateTimeOffset IncidentOccurredAt, string Status, string? DecisionReason,
     DateTimeOffset? ReconsiderationRequestedAt, bool CanRequestReconsideration, Guid? SubscriptionId, decimal CoveragePercent, decimal PerIncidentLimit,
@@ -220,11 +221,14 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         => new(r.Id, r.RequestNumber, r.Kind, r.Status, r.ProjectId, r.Description, L(r.PreferredStartsAt), L(r.CreatedAt));
 
     public static ServiceItemView Item(ServiceItem i)
-        => new(i.Id, i.AssetId, i.Description, i.Diagnosis, i.RequiredParts, i.Coverage, i.CoverageReason, i.Status, i.IsSupplementary, i.QuotationId, i.WorkResult, i.PartsUsed);
+        => new(i.Id, i.AssetId, i.Description, i.Diagnosis, i.RequiredParts, i.Coverage, i.CoverageReason, i.Status, i.IsSupplementary, i.QuotationId, i.WorkResult, i.PartsUsed,
+            // Partial warranty: what the warranty covers is shown apart from what the customer pays.
+            string.IsNullOrEmpty(i.ChargeableRemedies) ? null : WarrantyDiagnosisService.RequiredRemedies(i.RepairMethod, i).Except(ItemCoverages.ChargeableOf(i)).ToList(),
+            string.IsNullOrEmpty(i.ChargeableRemedies) ? null : ItemCoverages.ChargeableOf(i));
 
     public ServiceQuotationView Quotation(ServiceQuotation q)
         => new(q.Id, q.Version, q.IsSupplementary, q.Status, JsonDocument.Parse(q.LinesJson).RootElement.Clone(), q.PartsAmount, q.LaborAmount, q.TotalAmount,
-            q.DisasterSupportAmount, q.CustomerAmount, q.RepairWarrantyMonths, q.Note, L(q.IssuedAt), L(q.ExpiresAt), L(q.AcceptedAt), L(q.PaidAt), q.CurrentPaymentAttemptId, q.IssuedByRole);
+            q.DisasterSupportAmount, q.CustomerAmount, q.RepairWarrantyMonths, q.Note, L(q.IssuedAt), L(q.ExpiresAt), L(q.AcceptedAt), L(q.PaidAt), q.CurrentPaymentAttemptId, q.IssuedByRole, q.TransportAmount);
 
     public DisasterClaimView Claim(DisasterClaim c)
         => new(c.Id, c.DisasterType, L(c.IncidentOccurredAt), c.Status, c.DecisionReason, L(c.ReconsiderationRequestedAt),

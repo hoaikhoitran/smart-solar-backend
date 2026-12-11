@@ -25,6 +25,8 @@ public static class AfterSalesModuleExtensions
         // settlement registered as IPaymentItemSettlement in AddInstallationWorkflow).
         services.AddScoped<AfterSalesPaymentSettlement>();
         services.AddScoped<ServiceCustomerHandlers>();
+        services.AddScoped<WarrantyDiagnosisService>();
+        services.AddScoped<FailedRepairRefunds>();
         services.AddScoped<ServiceManagerHandlers>();
         services.AddScoped<TechnicianServiceHandlers>();
         services.AddScoped<EquipmentPickupHandlers>();

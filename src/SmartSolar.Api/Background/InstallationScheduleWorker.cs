@@ -38,6 +38,16 @@ public sealed class InstallationScheduleWorker(IServiceScopeFactory scopes, Feat
             {
                 logger.LogWarning(ex, "Overdue installment sweep failed; retrying on the next tick.");
             }
+            // Business V3: finalized contract PDFs still PENDING / FAILED are retried (bounded attempts; the signatures never depend on it).
+            try
+            {
+                using var scope = scopes.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<SmartSolar.Modules.CustomerContracts.ContractFinalDocumentService>().RetryPendingAsync(10, stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Finalized contract document sweep failed; retrying on the next tick.");
+            }
         }
     }
 }

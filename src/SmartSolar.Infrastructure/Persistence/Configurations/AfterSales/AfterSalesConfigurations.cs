@@ -169,6 +169,7 @@ public sealed class ServiceCoverageAllocationConfiguration : IEntityTypeConfigur
         builder.ToTable("service_coverage_allocation", t =>
         {
             t.HasCheckConstraint("ck_service_coverage_allocation_kind", $"kind IN ({AfterSalesSql.In(ServicePackageKinds.All)})");
+            t.HasCheckConstraint("ck_service_coverage_allocation_transfer", "(ended_at IS NULL) = (transferred_to_allocation_id IS NULL)");
             t.HasCheckConstraint("ck_service_coverage_allocation_units", "unit_count > 0");
         });
         builder.HasKey(x => x.Id);
@@ -179,6 +180,10 @@ public sealed class ServiceCoverageAllocationConfiguration : IEntityTypeConfigur
         builder.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(30).IsRequired();
         builder.Property(x => x.UnitCount).HasColumnName("unit_count").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+        builder.Property(x => x.EndedAt).HasColumnName("ended_at");
+        builder.Property(x => x.TransferredToAllocationId).HasColumnName("transferred_to_allocation_id");
+        builder.HasOne<ServiceCoverageAllocation>().WithMany().HasForeignKey(x => x.TransferredToAllocationId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_service_coverage_allocation_transferred_to");
         builder.HasIndex(x => new { x.SubscriptionId, x.InstalledAssetId }).IsUnique().HasDatabaseName("ux_service_coverage_allocation_subscription_asset");
         builder.HasIndex(x => new { x.InstalledAssetId, x.Kind }).HasDatabaseName("ix_service_coverage_allocation_asset_kind");
         builder.HasIndex(x => new { x.ContractId, x.Kind }).HasDatabaseName("ix_service_coverage_allocation_contract_kind");
@@ -311,6 +316,13 @@ public sealed class ServiceItemConfiguration : IEntityTypeConfiguration<ServiceI
             // Manufacturer coverage only with a computed equipment warranty end, never on a guessed or missing date.
             t.HasCheckConstraint("ck_service_item_manufacturer_warranty",
                 $"coverage <> '{ItemCoverages.ManufacturerWarranty}' OR equipment_warranty_ends_at IS NOT NULL");
+            t.HasCheckConstraint("ck_service_item_diagnosis_state",
+                $"diagnosis_state IS NULL OR diagnosis_state IN ({AfterSalesSql.In(DiagnosisStates.All)})");
+            t.HasCheckConstraint("ck_service_item_classified_fault",
+                $"diagnosis_state IS NULL OR diagnosis_state <> '{DiagnosisStates.Classified}' OR fault_id IS NOT NULL");
+            t.HasCheckConstraint("ck_service_item_repair_method", $"repair_method IS NULL OR repair_method IN ({AfterSalesSql.In(RepairMethods.All)})");
+            t.HasCheckConstraint("ck_service_item_eligibility_result",
+                $"eligibility_result IS NULL OR eligibility_result IN ({AfterSalesSql.In(SmartSolar.Modules.Warranty.EligibilityResults.All)})");
             t.HasCheckConstraint("ck_service_item_equipment_warranty_source",
                 $"equipment_warranty_source IS NULL OR equipment_warranty_source IN ({AfterSalesSql.In(SmartSolar.Modules.Installations.EquipmentWarrantySources.All)})");
         });
@@ -331,6 +343,37 @@ public sealed class ServiceItemConfiguration : IEntityTypeConfiguration<ServiceI
         builder.Property(x => x.EquipmentWarrantyEndsAt).HasColumnName("equipment_warranty_ends_at");
         builder.Property(x => x.WorkResult).HasColumnName("work_result").HasMaxLength(2000);
         builder.Property(x => x.PartsUsed).HasColumnName("parts_used").HasMaxLength(1000);
+        builder.Property(x => x.FaultId).HasColumnName("fault_id");
+        builder.Property(x => x.FaultCode).HasColumnName("fault_code").HasMaxLength(60);
+        builder.Property(x => x.ObservedCondition).HasColumnName("observed_condition").HasMaxLength(2000);
+        builder.Property(x => x.DiagnosedCause).HasColumnName("diagnosed_cause").HasMaxLength(1000);
+        builder.Property(x => x.DiagnosisState).HasColumnName("diagnosis_state").HasMaxLength(30);
+        builder.Property(x => x.DiagnosisReviewNote).HasColumnName("diagnosis_review_note").HasMaxLength(1000);
+        builder.Property(x => x.EligibilityResult).HasColumnName("eligibility_result").HasMaxLength(20);
+        builder.Property(x => x.EligibilityWarrantyType).HasColumnName("eligibility_warranty_type").HasMaxLength(30);
+        builder.Property(x => x.EligibilityPolicySnapshotId).HasColumnName("eligibility_policy_snapshot_id");
+        builder.Property(x => x.EligibilityJson).HasColumnName("eligibility_json");
+        builder.Property(x => x.EligibilityEvaluatedAt).HasColumnName("eligibility_evaluated_at");
+        builder.Property(x => x.RepairMethod).HasColumnName("repair_method").HasMaxLength(20);
+        builder.Property(x => x.RepairMethodApprovedByUserId).HasColumnName("repair_method_approved_by_user_id");
+        builder.Property(x => x.RepairMethodApprovedAt).HasColumnName("repair_method_approved_at");
+        builder.Property(x => x.CoverageDecidedByUserId).HasColumnName("coverage_decided_by_user_id");
+        builder.Property(x => x.CoverageDecidedAt).HasColumnName("coverage_decided_at");
+        builder.Property(x => x.RepairWarrantyMonths).HasColumnName("repair_warranty_months");
+        builder.Property(x => x.RepairWarrantyStartsAt).HasColumnName("repair_warranty_starts_at");
+        builder.Property(x => x.RepairWarrantyEndsAt).HasColumnName("repair_warranty_ends_at");
+        builder.Property(x => x.RepairWarrantySourceItemId).HasColumnName("repair_warranty_source_item_id");
+        builder.Property(x => x.RepairWarrantySnapshotId).HasColumnName("repair_warranty_snapshot_id");
+        builder.Property(x => x.ChargeableRemedies).HasColumnName("chargeable_remedies").HasMaxLength(60);
+        builder.HasOne<SmartSolar.Modules.Warranty.ContractWarrantyItem>().WithMany().HasForeignKey(x => x.RepairWarrantySnapshotId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_service_item_repair_warranty_snapshot");
+        builder.HasOne<SmartSolar.Modules.Warranty.DiagnosticFault>().WithMany().HasForeignKey(x => x.FaultId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_service_item_fault");
+        builder.HasOne<SmartSolar.Modules.Warranty.ContractWarrantyItem>().WithMany().HasForeignKey(x => x.EligibilityPolicySnapshotId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_service_item_policy_snapshot");
+        builder.HasOne<ServiceItem>().WithMany().HasForeignKey(x => x.RepairWarrantySourceItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_service_item_repair_warranty_source");
+        builder.HasIndex(x => x.FaultId).HasDatabaseName("ix_service_item_fault");
         builder.Property(x => x.ReportedByUserId).HasColumnName("reported_by_user_id").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
@@ -420,7 +463,7 @@ public sealed class ServiceQuotationConfiguration : IEntityTypeConfiguration<Ser
         {
             t.HasCheckConstraint("ck_service_quotation_status", $"status IN ({AfterSalesSql.In(QuotationStatuses.All)})");
             t.HasCheckConstraint("ck_service_quotation_amounts",
-                "parts_amount >= 0 AND labor_amount >= 0 AND total_amount = parts_amount + labor_amount AND total_amount > 0 "
+                "parts_amount >= 0 AND labor_amount >= 0 AND transport_amount >= 0 AND total_amount = parts_amount + labor_amount + transport_amount AND total_amount > 0 "
                 + "AND disaster_support_amount >= 0 AND disaster_support_amount <= total_amount AND customer_amount = total_amount - disaster_support_amount");
             t.HasCheckConstraint("ck_service_quotation_expiry", "expires_at > issued_at");
             t.HasCheckConstraint("ck_service_quotation_paid", $"status <> '{QuotationStatuses.Paid}' OR paid_at IS NOT NULL");
@@ -439,6 +482,7 @@ public sealed class ServiceQuotationConfiguration : IEntityTypeConfiguration<Ser
         builder.Property(x => x.LinesJson).HasColumnName("lines").HasColumnType("jsonb").IsRequired();
         builder.Property(x => x.PartsAmount).HasColumnName("parts_amount").HasPrecision(18, 2).IsRequired();
         builder.Property(x => x.LaborAmount).HasColumnName("labor_amount").HasPrecision(18, 2).IsRequired();
+        builder.Property(x => x.TransportAmount).HasColumnName("transport_amount").HasPrecision(18, 2).HasDefaultValue(0m).IsRequired();
         builder.Property(x => x.TotalAmount).HasColumnName("total_amount").HasPrecision(18, 2).IsRequired();
         builder.Property(x => x.DisasterSupportAmount).HasColumnName("disaster_support_amount").HasPrecision(18, 2).IsRequired();
         builder.Property(x => x.CustomerAmount).HasColumnName("customer_amount").HasPrecision(18, 2).IsRequired();
@@ -590,6 +634,12 @@ public sealed class RefundRecordConfiguration : IEntityTypeConfiguration<RefundR
         builder.Property(x => x.RecordedByUserId).HasColumnName("recorded_by_user_id");
         builder.Property(x => x.RefundedAt).HasColumnName("refunded_at");
         builder.Property(x => x.RefundReference).HasColumnName("refund_reference").HasMaxLength(100);
+        builder.Property(x => x.ServiceItemId).HasColumnName("service_item_id");
+        builder.Property(x => x.EvidenceFileId).HasColumnName("evidence_file_id");
+        // One failed-repair refund per service item (Business V3).
+        builder.HasIndex(x => x.ServiceItemId).IsUnique().HasFilter("service_item_id IS NOT NULL").HasDatabaseName("ux_refund_record_service_item");
+        builder.HasOne<ServiceItem>().WithMany().HasForeignKey(x => x.ServiceItemId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_refund_record_service_item");
+        builder.HasOne<StoredFile>().WithMany().HasForeignKey(x => x.EvidenceFileId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_refund_record_evidence_file");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();

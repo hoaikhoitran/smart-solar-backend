@@ -49,6 +49,13 @@ public sealed class InstallationProject
     public string? CancellationReason { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    // ---- Manager technical readiness gate (Business V3, 2026-12-11). Null for projects created before it (not gated).
+    /// <summary><see cref="ReadinessStatuses"/>: the installation starts only once a Manager APPROVED the pre-installation checklist.</summary>
+    public string? ReadinessStatus { get; set; }
+    public int ReadinessRound { get; set; }
+    public Guid? ReadinessDecidedByUserId { get; set; }
+    public DateTimeOffset? ReadinessDecidedAt { get; set; }
+    public string? ReadinessReason { get; set; }
     public int Revision { get; set; }
 
     /// <summary>The evidence round the next completion report is judged on.</summary>
@@ -184,6 +191,15 @@ public sealed class InstalledAsset
     public DateTimeOffset? WarrantyStartsAt { get; set; }
 
     public DateTimeOffset? WarrantyEndsAt { get; set; }
+
+    /// <summary>
+    /// The contract warranty schedule line this device was sold under (Business V3): its contractual manufacturer policy. Kept by a lot unit identified later
+    /// and by a replacement (original lineage). Null for devices of contracts without a schedule (legacy) or not matching a contracted line.
+    /// </summary>
+    public Guid? ContractWarrantyItemId { get; set; }
+
+    /// <summary>A replacement's funding (Business V3): WARRANTY (keeps the original's remaining warranty and extension) or PURCHASED; null for originals / legacy.</summary>
+    public string? ReplacementFunding { get; set; }
 }
 
 /// <summary>
@@ -410,6 +426,15 @@ public static class AcceptanceDeciders
     public const string Staff = "STAFF";
 }
 
+/// <summary>The Manager's technical readiness decision of an installation project (Business V3).</summary>
+public static class ReadinessStatuses
+{
+    public const string Pending = "PENDING";
+    public const string Approved = "APPROVED";
+    public const string Rejected = "REJECTED";
+    public static readonly IReadOnlyList<string> All = [Pending, Approved, Rejected];
+}
+
 public static class ChecklistStatuses
 {
     public const string Pending = "PENDING";
@@ -515,6 +540,8 @@ public static class InstallationErrorCodes
     /// <summary>No longer returned since 2026-11-17: a start after the planned interval is allowed. Kept for client compatibility.</summary>
     public const string ScheduleExpired = "INSTALLATION_SCHEDULE_EXPIRED";
     public const string ChecklistIncomplete = "INSTALLATION_CHECKLIST_INCOMPLETE";
+    /// <summary>The Manager has not approved the technical readiness of this project (409).</summary>
+    public const string ReadinessNotApproved = "INSTALLATION_READINESS_NOT_APPROVED";
     public const string EvidenceRequired = "INSTALLATION_EVIDENCE_REQUIRED";
     public const string AssetsRequired = "INSTALLATION_ASSETS_REQUIRED";
     public const string DuplicateSerial = "INSTALLATION_DUPLICATE_SERIAL";
@@ -605,4 +632,16 @@ public static class DefaultInstallationPlan
 
     /// <summary>EVN, PCCC and structural assessment are mandatory prerequisites of every installation.</summary>
     public static bool IsMandatory(string code) => Checklist.Any(c => c.Code == code);
+
+    /// <summary>
+    /// Technical readiness items of projects created since Business V3 (required; the Manager confirms each, or records NOT_APPLICABLE with a reason). Contract
+    /// approval, deposit, signature and survey completion are verified from the system records at the readiness decision (no duplicate upload).
+    /// </summary>
+    public static readonly IReadOnlyList<(string Code, string Title)> ReadinessChecklist =
+    [
+        ("INSTALLATION_CONFIGURATION_VERIFIED", "Installation configuration verified against the approved contract and survey"),
+        ("ELECTRICAL_SAFETY_READINESS", "Electrical connection and safety readiness"),
+        ("EQUIPMENT_MATERIALS_AVAILABLE", "Required equipment and materials available"),
+        ("OUTSTANDING_CONDITIONS_RESOLVED", "Outstanding technical conditions resolved"),
+    ];
 }

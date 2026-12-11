@@ -31,6 +31,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     public async Task<IActionResult> ReadyContracts(CancellationToken cancellationToken)
         => Ok(ApiResponse<IReadOnlyList<PaidContractSource>>.Success(await handlers.ListReadyContractsAsync(cancellationToken), HttpContext.GetTraceId()));
 
+    // Business V3 role split: Admin owns installation dispatch (Manager reads).
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("contracts/{contractId:guid}/installation-project")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Create(Guid contractId, CancellationToken cancellationToken)
@@ -70,6 +72,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     }
 
     /// <summary>Assign, reassign or reschedule the responsible technician (the technician must accept again).</summary>
+    // Business V3 role split: Admin owns technician assignment and scheduling.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPut("installation-projects/{projectId:guid}/assignment")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> Assign(Guid projectId, [FromBody] AssignTechnicianRequest request, CancellationToken cancellationToken)
@@ -84,6 +88,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     }
 
     /// <summary>Cancel before work starts (reason required). Contract and payment are not changed; refunds are a manual business process.</summary>
+    // Business V3 role split: Admin owns installation dispatch.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("installation-projects/{projectId:guid}/cancel")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Cancel(Guid projectId, [FromBody] CancelInstallationRequest request, CancellationToken cancellationToken)
@@ -97,6 +103,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     /// Awaiting internal acceptance (stored PENDING_CUSTOMER_ACCEPTANCE) → REWORK_REQUIRED (reason required, ≤500): closes the pending acceptance
     /// round as REWORK_REQUESTED decided by the manager; the next completion report needs new evidence.
     /// </summary>
+    // Business V3 role split: rework is a technical decision of the Manager.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("installation-projects/{projectId:guid}/return-to-rework")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> ReturnToRework(Guid projectId, [FromBody] ReturnToReworkRequest request, CancellationToken cancellationToken)
@@ -132,6 +140,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
         return Respond(await handlers.ApproveSubstitutionAsync(user, projectId, revision, request.Reason, cancellationToken));
     }
 
+    // Business V3 role split: the Manager owns the technical readiness checklist.
+    [Authorize(Roles = RoleCodes.Manager)]
     [HttpPut("installation-projects/{projectId:guid}/checklist/{itemId:guid}")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Checklist(Guid projectId, Guid itemId, [FromBody] ChecklistRequest request, CancellationToken cancellationToken)

@@ -109,6 +109,13 @@ public sealed class ServiceCoverageAllocation
     public string Kind { get; set; } = null!;
     public int UnitCount { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>
+    /// Business V3: the allocation stopped protecting its asset because the protection moved to the accepted replacement (<see cref="TransferredToAllocationId"/>).
+    /// Kept on the ORIGINAL asset as history (claims referencing it still name the original panel); ended allocations never count as active protection.
+    /// </summary>
+    public DateTimeOffset? EndedAt { get; set; }
+    public Guid? TransferredToAllocationId { get; set; }
 }
 
 public static class ServicePackageKinds
@@ -387,6 +394,8 @@ public static class ServiceOutcomes
     public const string Repaired = "REPAIRED";
     public const string MaintenanceDone = "MAINTENANCE_DONE";
     public const string CustomerAbsent = "CUSTOMER_ABSENT";
+    /// <summary>An off-site repair failed and the customer refused the replacement: the original device was returned unrepaired (never "repaired").</summary>
+    public const string ReturnedUnrepaired = "RETURNED_UNREPAIRED";
 }
 
 /// <summary>
@@ -421,6 +430,49 @@ public sealed class ServiceItem
 
     public string? WorkResult { get; set; }
     public string? PartsUsed { get; set; }
+
+    // ---- structured diagnosis (Business V3, 2026-12-11). All null on items recorded before it (free-text diagnosis only, never re-evaluated).
+    /// <summary>The registered fault selected by the technician (null while UNRESOLVED; the code is copied for history).</summary>
+    public Guid? FaultId { get; set; }
+    public string? FaultCode { get; set; }
+    public string? ObservedCondition { get; set; }
+    public string? DiagnosedCause { get; set; }
+    /// <summary><see cref="DiagnosisStates"/>; null for legacy items.</summary>
+    public string? DiagnosisState { get; set; }
+    /// <summary>The Manager's request for a correction or more evidence (CORRECTION_REQUIRED).</summary>
+    public string? DiagnosisReviewNote { get; set; }
+
+    /// <summary>The backend evaluation used for the latest technical decision (re-evaluated at submission, correction and Manager decision).</summary>
+    public string? EligibilityResult { get; set; }
+    public string? EligibilityWarrantyType { get; set; }
+    public Guid? EligibilityPolicySnapshotId { get; set; }
+    /// <summary>The full evaluation (candidates, facts, reasons, policy references) as evaluated, JSON.</summary>
+    public string? EligibilityJson { get; set; }
+    public DateTimeOffset? EligibilityEvaluatedAt { get; set; }
+
+    /// <summary>Technical repair method (<see cref="RepairMethods"/>): proposed by the technician, confirmed by the Manager.</summary>
+    public string? RepairMethod { get; set; }
+    public Guid? RepairMethodApprovedByUserId { get; set; }
+    public DateTimeOffset? RepairMethodApprovedAt { get; set; }
+    public Guid? CoverageDecidedByUserId { get; set; }
+    public DateTimeOffset? CoverageDecidedAt { get; set; }
+
+    // ---- item-level repair warranty of THIS item's completed paid repair (starts at the verified completion report; never restarts the equipment warranty)
+    public int? RepairWarrantyMonths { get; set; }
+    public DateTimeOffset? RepairWarrantyStartsAt { get; set; }
+    public DateTimeOffset? RepairWarrantyEndsAt { get; set; }
+    /// <summary>The earlier item whose repair warranty this item was decided under (REPAIR_WARRANTY coverage).</summary>
+    public Guid? RepairWarrantySourceItemId { get; set; }
+    /// <summary>
+    /// Partial warranty (Business V3): the remedy components of the approved method that the item's contractual policy does NOT cover (comma list of PARTS,
+    /// LABOR, TRANSPORT), computed by the server at the coverage decision. Non-empty = the item keeps its warranty coverage for the rest, and only these
+    /// components are quoted and paid. Null for fully covered, chargeable, disaster and legacy items.
+    /// </summary>
+    public string? ChargeableRemedies { get; set; }
+
+    /// <summary>The repair-workmanship policy snapshot (contract_warranty_item REPAIR:{itemId}) this item's repair warranty is committed under.</summary>
+    public Guid? RepairWarrantySnapshotId { get; set; }
+
     public Guid ReportedByUserId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
@@ -463,6 +515,65 @@ public static class ItemCoverages
 
     /// <summary>Coverages that need a customer quotation.</summary>
     public static bool NeedsQuotation(string coverage) => coverage is Chargeable or DisasterProtection;
+
+    /// <summary>An item needs a quotation when its coverage does, or when a warranty covers it only partly (uncovered components are payable).</summary>
+    public static bool NeedsQuotation(ServiceItem item) => NeedsQuotation(item.Coverage) || !string.IsNullOrEmpty(item.ChargeableRemedies);
+
+    public static IReadOnlyList<string> ChargeableOf(ServiceItem item)
+        => string.IsNullOrEmpty(item.ChargeableRemedies) ? [] : item.ChargeableRemedies.Split(',', StringSplitOptions.RemoveEmptyEntries);
+}
+
+/// <summary>
+/// A Manager's structured confirmation of a warranty policy fact for a diagnosed item (Business V3): which warranty type and policy snapshot, which fact
+/// (CONDITIONS / EXCLUSIONS / EVIDENCE) and outcome, the supporting evidence rows, the reason, who and when. The latest CURRENT confirmation of a fact counts;
+/// earlier ones become SUPERSEDED (kept). A changed diagnosis supersedes all of the item's confirmations (they were made for another fault).
+/// </summary>
+public sealed class ServiceItemFactConfirmation
+{
+    public Guid Id { get; set; }
+    public Guid RequestId { get; set; }
+    public Guid ItemId { get; set; }
+    public Guid FaultId { get; set; }
+    public string WarrantyType { get; set; } = null!;
+    public Guid PolicySnapshotId { get; set; }
+    public string Fact { get; set; } = null!;
+    public string Outcome { get; set; } = null!;
+    /// <summary>Comma-separated service_evidence ids of this request the confirmation relies on.</summary>
+    public string? EvidenceIds { get; set; }
+    public string Reason { get; set; } = null!;
+    public Guid ConfirmedByUserId { get; set; }
+    public DateTimeOffset ConfirmedAt { get; set; }
+    public string Status { get; set; } = FactConfirmationStatuses.Current;
+    public DateTimeOffset? SupersededAt { get; set; }
+}
+
+public static class FactConfirmationStatuses
+{
+    public const string Current = "CURRENT";
+    public const string Superseded = "SUPERSEDED";
+    public static readonly IReadOnlyList<string> All = [Current, Superseded];
+}
+
+/// <summary>Structured diagnosis state of an item.</summary>
+public static class DiagnosisStates
+{
+    /// <summary>A registered, applicable fault code was selected and evaluated.</summary>
+    public const string Classified = "CLASSIFIED";
+    /// <summary>The fault is not in the catalog: observations recorded, Manager classifies, Admin registers the code; nothing is decided or quoted meanwhile.</summary>
+    public const string Unresolved = "UNRESOLVED";
+    /// <summary>The Manager asked for a corrected fault code or more evidence; nothing is decided or quoted meanwhile.</summary>
+    public const string CorrectionRequired = "CORRECTION_REQUIRED";
+    public static readonly IReadOnlyList<string> All = [Classified, Unresolved, CorrectionRequired];
+
+    public static bool BlocksDecision(string? state) => state is Unresolved or CorrectionRequired;
+}
+
+public static class RepairMethods
+{
+    public const string OnSite = "ON_SITE";
+    public const string OffSite = "OFF_SITE";
+    public const string Replacement = "REPLACEMENT";
+    public static readonly IReadOnlyList<string> All = [OnSite, OffSite, Replacement];
 }
 
 public static class ItemStatuses
@@ -583,6 +694,8 @@ public sealed class ServiceQuotation
 
     public decimal PartsAmount { get; set; }
     public decimal LaborAmount { get; set; }
+    /// <summary>Identifiable transport charges (Business V3; 0 for every earlier quotation). TotalAmount = parts + labor + transport.</summary>
+    public decimal TransportAmount { get; set; }
     public decimal TotalAmount { get; set; }
 
     /// <summary>Part of the total supported by disaster protection (reserved on the claim and subscription while open).</summary>
@@ -766,6 +879,10 @@ public sealed class RefundRecord
     public DateTimeOffset? RefundedAt { get; set; }
 
     public string? RefundReference { get; set; }
+    /// <summary>Business V3 failed paid repair: the service item whose unsuccessful work the refund is attributable to (one refund per item).</summary>
+    public Guid? ServiceItemId { get; set; }
+    /// <summary>Verified settlement evidence (PAYMENT_EVIDENCE file) recorded with the refund; required to mark it REFUNDED.</summary>
+    public Guid? EvidenceFileId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public int Revision { get; set; }
@@ -900,4 +1017,28 @@ public static class AfterSalesErrorCodes
     public const string ReplacementFundingUnresolved = "AFTER_SALES_REPLACEMENT_FUNDING_UNRESOLVED";
     /// <summary>The unit cannot be identified from that lot: not a count-based row of this installation, or no unidentified unit left (409).</summary>
     public const string LotIdentificationInvalid = "AFTER_SALES_LOT_IDENTIFICATION_INVALID";
+
+    // ---- structured diagnosis and coverage (Business V3, 2026-12-11)
+    /// <summary>An item's diagnosis is unresolved or waits for a correction: no coverage decision or quotation until it is classified (409).</summary>
+    public const string DiagnosisUnresolved = "AFTER_SALES_DIAGNOSIS_UNRESOLVED";
+    /// <summary>The chosen coverage is not supported by the contractual evaluation (fault excluded / not covered / outside the period) (409).</summary>
+    public const string CoverageNotSupported = "AFTER_SALES_COVERAGE_NOT_SUPPORTED";
+    /// <summary>The technical repair method (off-site, replacement) is not approved by a Manager for this device (409).</summary>
+    public const string RepairMethodNotApproved = "AFTER_SALES_REPAIR_METHOD_NOT_APPROVED";
+    /// <summary>The warranty evaluation is REQUIRES_REVIEW: the missing facts must be added and the item re-evaluated before any decision (409).</summary>
+    public const string EvaluationFactsMissing = "AFTER_SALES_EVALUATION_FACTS_MISSING";
+    /// <summary>No active repair-workmanship policy exists: an Admin configures it and a Manager activates it before repair warranties are committed (409).</summary>
+    public const string RepairPolicyMissing = "AFTER_SALES_REPAIR_POLICY_MISSING";
+    /// <summary>
+    /// The policy does not cover the core remedy of the approved method (REPAIR / REPLACEMENT) although it covers the fault: what is covered cannot be determined,
+    /// so neither free coverage nor charging is decided (409).
+    /// </summary>
+    public const string PartialRemedyUndetermined = "AFTER_SALES_PARTIAL_REMEDY_UNDETERMINED";
+    /// <summary>A quotation prices a component the item's warranty covers (409).</summary>
+    public const string CoveredComponentCharged = "AFTER_SALES_COVERED_COMPONENT_CHARGED";
+    /// <summary>A refund or financial review of this request is open: it is settled before the final closure (409).</summary>
+    public const string FinancialResolutionPending = "AFTER_SALES_FINANCIAL_RESOLUTION_PENDING";
+    public const string RefundNotFound = "AFTER_SALES_REFUND_NOT_FOUND";
+    /// <summary>The actor does not hold the role this decision belongs to (403).</summary>
+    public const string RoleNotAuthorized = "FORBIDDEN";
 }

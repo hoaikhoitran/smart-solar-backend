@@ -5,8 +5,12 @@ namespace SmartSolar.Modules.Installations;
 
 /// <param name="PaymentPlan">Non-null for a 30/70 contract (ready for installation once SIGNED after its deposit; 100% is not required).</param>
 public sealed record PaidContractSource(Guid ContractId, string ContractNumber, string Status, Guid SurveyRequestId, Guid CustomerUserId,
-    Guid PropertySiteId, decimal? Latitude, decimal? Longitude, decimal TotalAmount, DateTimeOffset? PaidAt, string? PaymentPlan = null)
+    Guid PropertySiteId, decimal? Latitude, decimal? Longitude, decimal TotalAmount, DateTimeOffset? PaidAt, string? PaymentPlan = null,
+    string? TechnicalReviewStatus = null)
 {
+    /// <summary>A Business V3 contract (it went through the Manager's technical review): its project is always readiness-gated.</summary>
+    public bool IsV3 => TechnicalReviewStatus is not null;
+
     public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan);
 }
 
@@ -86,6 +90,12 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     /// <summary>PAID contracts without any installation project (a cancelled project still counts: one project per contract).</summary>
     Task<IReadOnlyList<PaidContractSource>> ListPaidContractsWithoutProjectAsync(CancellationToken cancellationToken);
     Task<InstallationProject?> FindProjectAsync(Guid projectId, bool track, CancellationToken cancellationToken);
+
+    /// <summary>The survey request's latest on-site survey assessment (readiness facts, Business V3).</summary>
+    Task<CustomerContracts.SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
+    /// <summary>Verified on-site survey attachments of the request: reusable as readiness evidence (no duplicate upload).</summary>
+    Task<IReadOnlyList<SurveyEvidenceRef>> ListSurveyEvidenceAsync(Guid surveyRequestId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationProject>> ListProjectsAsync(string? status, CancellationToken cancellationToken);
 
     /// <summary>One page of projects (newest first, id as tie-breaker), status filtered in SQL, with the total.</summary>
@@ -170,3 +180,6 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
 
     Task<InstallationRequestKey?> FindRequestKeyAsync(Guid actorUserId, Guid projectId, string operation, string key, CancellationToken cancellationToken);
 }
+
+/// <summary>An on-site survey attachment usable as readiness evidence.</summary>
+public sealed record SurveyEvidenceRef(Guid FileId, string Category, string? Caption, DateTimeOffset AddedAt);

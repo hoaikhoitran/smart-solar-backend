@@ -22,6 +22,12 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
     public async Task<IActionResult> Get(Guid appointmentId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await handlers.GetForTechnicianAsync(user, appointmentId, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>The pre-survey simulation estimate (SIMULATION_ESTIMATE, not measured data) to compare with the actual site.</summary>
+    [HttpGet("pre-survey-estimate")]
+    [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyReadPolicy)]
+    public async Task<IActionResult> Estimate(Guid appointmentId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.GetEstimateForTechnicianAsync(user, appointmentId, cancellationToken)) : UnauthorizedFailure();
+
     [HttpPost("start")]
     [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
     public async Task<IActionResult> Start(Guid appointmentId, CancellationToken cancellationToken)
@@ -84,7 +90,8 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
         r.BillOfMaterials is { } bom
             ? new BillOfMaterialsInput(bom.Materials?.Select(i => new BillOfMaterialsItem(i.ProductId, i.Quantity)).ToList(),
                 bom.ServiceItems?.Select(i => new BillOfMaterialsItem(i.ProductId, i.Quantity)).ToList(), bom.InstallationNotes)
-            : null);
+            : null,
+        r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons);
 }
 
 /// <summary>Sales (owner of the request) and Managers/Admins: read the completed on-site survey.</summary>

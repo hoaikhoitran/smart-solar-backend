@@ -61,6 +61,14 @@ public sealed class EquipmentPickupItemConfiguration : IEntityTypeConfiguration<
         builder.ToTable("equipment_pickup_item", t =>
         {
             t.HasCheckConstraint("ck_equipment_pickup_item_status", $"status IN ({AfterSalesSql.In(PickupItemStatuses.All)})");
+            t.HasCheckConstraint("ck_equipment_pickup_item_financial_resolution",
+                "financial_resolution_status IS NULL OR financial_resolution_status IN ('UNRESOLVED_PAID_REPAIR', 'REFUND_PENDING', 'REFUNDED', 'NO_REFUND_DUE', 'REQUIRES_FINANCIAL_REVIEW')");
+            t.HasCheckConstraint("ck_equipment_pickup_item_replacement_funding",
+                $"replacement_funding IS NULL OR replacement_funding IN ({AfterSalesSql.In(ReplacementFundings.All)})");
+            // An unrepaired return is authorized only on a failed repair, with its Manager and reason.
+            t.HasCheckConstraint("ck_equipment_pickup_item_unrepaired_return",
+                $"unrepaired_return_authorized_at IS NULL OR (repair_outcome = '{OffSiteRepairOutcomes.NotRepaired}' AND unrepaired_return_authorized_by_user_id IS NOT NULL "
+                + "AND unrepaired_return_reason IS NOT NULL)");
             t.HasCheckConstraint("ck_equipment_pickup_item_outcome", $"repair_outcome IS NULL OR repair_outcome IN ({AfterSalesSql.In(OffSiteRepairOutcomes.All)})");
             t.HasCheckConstraint("ck_equipment_pickup_item_original_serial", "length(trim(original_serial_number)) > 0");
             // A manufacturer replacement is approved as a whole: serial, model, reason, evidence and approving actor together, and it is the outcome.
@@ -115,6 +123,21 @@ public sealed class EquipmentPickupItemConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.ReturnedByUserId).HasColumnName("returned_by_user_id");
         builder.Property(x => x.ReinstalledAt).HasColumnName("reinstalled_at");
         builder.Property(x => x.ReplacementAssetId).HasColumnName("replacement_asset_id");
+        builder.Property(x => x.ReplacementFunding).HasColumnName("replacement_funding").HasMaxLength(20);
+        builder.Property(x => x.ReplacementServiceItemId).HasColumnName("replacement_service_item_id");
+        builder.Property(x => x.ReplacementProductId).HasColumnName("replacement_product_id");
+        builder.Property(x => x.UnrepairedReturnAuthorizedAt).HasColumnName("unrepaired_return_authorized_at");
+        builder.Property(x => x.UnrepairedReturnAuthorizedByUserId).HasColumnName("unrepaired_return_authorized_by_user_id");
+        builder.Property(x => x.UnrepairedReturnReason).HasColumnName("unrepaired_return_reason").HasMaxLength(1000);
+        builder.Property(x => x.ReturnAcknowledgedAt).HasColumnName("return_acknowledged_at");
+        builder.Property(x => x.ReturnAcknowledgementNote).HasColumnName("return_acknowledgement_note").HasMaxLength(500);
+        builder.Property(x => x.FinancialResolutionStatus).HasColumnName("financial_resolution_status").HasMaxLength(40);
+        builder.HasOne<ServiceItem>().WithMany().HasForeignKey(x => x.ReplacementServiceItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_equipment_pickup_item_replacement_service_item");
+        builder.HasIndex(x => x.ReplacementServiceItemId).IsUnique().HasFilter("replacement_service_item_id IS NOT NULL")
+            .HasDatabaseName("ux_equipment_pickup_item_replacement_service_item");
+        builder.HasOne<SmartSolar.Modules.Catalog.Entities.Product>().WithMany().HasForeignKey(x => x.ReplacementProductId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_equipment_pickup_item_replacement_product");
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
 
         builder.HasIndex(x => x.ReceiptId).HasDatabaseName("ix_equipment_pickup_item_receipt");

@@ -101,6 +101,24 @@ public interface IStorageUploadUrlSigner
     Task<StorageUrlResult> CreateUploadUrlAsync(StorageObjectLocation location, string contentType, TimeSpan timeToLive, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Server-side object access for files the backend itself writes (the finalized contract PDF) or must embed (signature images): only the configured
+/// buckets, bounded reads, SHA-256-checked writes. Not used for client uploads.
+/// </summary>
+public interface IServerStorageObjects
+{
+    bool IsEnabled { get; }
+
+    /// <summary>Writes the object with a SHA-256 checksum the store verifies; returns its location (version id when versioned).</summary>
+    Task<StorageObjectLocation> PutAsync(string bucket, string objectKey, byte[] content, string contentType, CancellationToken cancellationToken);
+
+    /// <summary>Reads at most <paramref name="maxBytes"/>; null when missing or larger.</summary>
+    Task<byte[]?> GetAsync(StorageObjectLocation location, long maxBytes, CancellationToken cancellationToken);
+
+    /// <summary>Removes an object this backend wrote but could not register (compensation only; never a registered file).</summary>
+    Task DeleteAsync(StorageObjectLocation location, CancellationToken cancellationToken);
+}
+
 public interface IFileStore
 {
     Task<StoredFile?> FindAsync(Guid fileId, CancellationToken cancellationToken);

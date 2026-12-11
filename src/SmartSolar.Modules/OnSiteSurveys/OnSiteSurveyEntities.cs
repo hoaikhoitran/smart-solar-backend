@@ -27,6 +27,17 @@ public sealed class OnSiteSurveyReport
     public string? ElectricalCabinetNotes { get; set; }
     public string? ElectricalConnectionNotes { get; set; }
     public string? InstallationFeasibility { get; set; }
+
+    // ---- structured technical assessment (Business V3, 2026-12-11): measured / assessed on site, never simulation estimates. Null on older reports.
+    /// <summary><see cref="OnSiteSurveyVocabulary.Suitability"/>: the technician's structural assessment of the roof / mounting surface.</summary>
+    public string? StructuralSuitability { get; set; }
+    public string? StructuralAssessmentNotes { get; set; }
+    /// <summary><see cref="OnSiteSurveyVocabulary.Suitability"/>: the electrical connection assessment.</summary>
+    public string? ElectricalSuitability { get; set; }
+    /// <summary>Safety requirements identified on site (access, working at height, fire separation…).</summary>
+    public string? SafetyRequirements { get; set; }
+    /// <summary>Why the installation is not feasible or feasible only with conditions (mandatory for NOT_FEASIBLE).</summary>
+    public string? FeasibilityReasons { get; set; }
     public string? ProposedInverterLocation { get; set; }
     public string? ProposedPanelLayoutNotes { get; set; }
     public decimal? MeasuredLatitude { get; set; }
@@ -96,6 +107,8 @@ public static class OnSiteSurveyVocabulary
 {
     public static readonly IReadOnlyList<string> RoofConditions = ["GOOD", "FAIR", "POOR"];
     public static readonly IReadOnlyList<string> Feasibility = ["FEASIBLE", "FEASIBLE_WITH_CONDITIONS", "NOT_FEASIBLE"];
+    /// <summary>Structural / electrical assessment outcome (the technician's professional assessment; no universal threshold is applied by the system).</summary>
+    public static readonly IReadOnlyList<string> Suitability = ["SUITABLE", "SUITABLE_WITH_CONDITIONS", "NOT_SUITABLE"];
     public static readonly IReadOnlyList<string> AttachmentCategories = ["ROOF", "ELECTRICAL", "OBSTACLE", "SITE", "DOCUMENT"];
     public static readonly IReadOnlyList<string> ObstacleKinds = ["CHIMNEY", "WATER_TANK", "SKYLIGHT", "ANTENNA", "VENT", "TREE_SHADE", "BUILDING_SHADE", "OTHER"];
 }

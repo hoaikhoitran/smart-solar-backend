@@ -25,7 +25,9 @@ public sealed record OnSiteSurveyData(
     decimal? TiltDegree, decimal? AzimuthDegree, string? RoofCondition, string? ElectricalCabinetNotes,
     string? ElectricalConnectionNotes, string? InstallationFeasibility, string? ProposedInverterLocation,
     string? ProposedPanelLayoutNotes, decimal? MeasuredLatitude, decimal? MeasuredLongitude, string? Notes,
-    IReadOnlyList<ObstacleInput>? Obstacles, BillOfMaterialsInput? BillOfMaterials = null);
+    IReadOnlyList<ObstacleInput>? Obstacles, BillOfMaterialsInput? BillOfMaterials = null,
+    string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
+    string? FeasibilityReasons = null);
 
 public sealed record SaveOnSiteSurveyCommand(Guid TechnicianUserId, Guid AppointmentId, int? ExpectedRevision, OnSiteSurveyData Data);
 public sealed record AddOnSiteSurveyAttachmentCommand(Guid TechnicianUserId, Guid AppointmentId, Guid FileId, string Category, string? Caption);
@@ -63,7 +65,8 @@ public sealed class OnSiteSurveyOptions
 /// </summary>
 public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, FileService files, OnSiteSurveyOptions options,
     SmartSolar.Modules.SystemSettings.ISchedulingPolicyProvider policies, TimeProvider time,
-    Quotations.QuotationHandlers? quotations = null, Microsoft.Extensions.Logging.ILogger<OnSiteSurveyHandlers>? logger = null)
+    Quotations.QuotationHandlers? quotations = null, Microsoft.Extensions.Logging.ILogger<OnSiteSurveyHandlers>? logger = null,
+    IPreSurveyEstimateQuery? estimates = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -73,6 +76,17 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         if (error is not null) return error.As<OnSiteSurveyView?>();
         var report = await unitOfWork.FindReportBySurveyRequestAsync(context!.SurveyRequestId, false, cancellationToken);
         return OperationResult<OnSiteSurveyView?>.Ok(report is null ? null : await ViewAsync(report, cancellationToken));
+    }
+
+    /// <summary>
+    /// The pre-survey simulation estimate of the appointment's request, for comparison with the site during the survey (Business V3). Always labelled
+    /// SIMULATION_ESTIMATE; null data when the customer selected no simulation.
+    /// </summary>
+    public async Task<OperationResult<PreSurveyEstimate?>> GetEstimateForTechnicianAsync(Guid technicianUserId, Guid appointmentId, CancellationToken cancellationToken)
+    {
+        var (context, error) = await AuthorizeAsync(technicianUserId, appointmentId, requireConfirmed: false, cancellationToken);
+        if (error is not null) return error.As<PreSurveyEstimate?>();
+        return OperationResult<PreSurveyEstimate?>.Ok(estimates is null ? null : await estimates.GetForSurveyRequestAsync(context!.SurveyRequestId, cancellationToken));
     }
 
     public async Task<OperationResult<OnSiteSurveyView>> GetForStaffAsync(Guid surveyRequestId, Guid actorUserId, bool isManager, Func<Guid?, bool> isOwner, CancellationToken cancellationToken)
@@ -383,7 +397,8 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         r.ElectricalCabinetNotes, r.ElectricalConnectionNotes, r.InstallationFeasibility, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes,
         r.MeasuredLatitude, r.MeasuredLongitude, r.Notes,
         obstacles?.Select(o => new ObstacleInput(o.Kind, o.Description, o.HeightM, o.AreaM2)).ToList(),
-        ParseBillOfMaterials(r.BillOfMaterialsJson));
+        ParseBillOfMaterials(r.BillOfMaterialsJson), r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements,
+        r.FeasibilityReasons);
 
     private static void ApplyData(OnSiteSurveyReport r, OnSiteSurveyData d)
     {
@@ -394,6 +409,9 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         r.ElectricalCabinetNotes = Trim(d.ElectricalCabinetNotes, 2000); r.ElectricalConnectionNotes = Trim(d.ElectricalConnectionNotes, 2000);
         r.ProposedInverterLocation = Trim(d.ProposedInverterLocation, 500); r.ProposedPanelLayoutNotes = Trim(d.ProposedPanelLayoutNotes, 2000);
         r.MeasuredLatitude = d.MeasuredLatitude; r.MeasuredLongitude = d.MeasuredLongitude; r.Notes = Trim(d.Notes, 4000);
+        r.StructuralSuitability = d.StructuralSuitability?.Trim().ToUpperInvariant(); r.StructuralAssessmentNotes = Trim(d.StructuralAssessmentNotes, 2000);
+        r.ElectricalSuitability = d.ElectricalSuitability?.Trim().ToUpperInvariant(); r.SafetyRequirements = Trim(d.SafetyRequirements, 2000);
+        r.FeasibilityReasons = Trim(d.FeasibilityReasons, 2000);
     }
 
     /// <summary>Amendment fields: a non-null value replaces the current one; null keeps it.</summary>
@@ -404,7 +422,10 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         changes.ElectricalCabinetNotes ?? current.ElectricalCabinetNotes, changes.ElectricalConnectionNotes ?? current.ElectricalConnectionNotes,
         changes.InstallationFeasibility ?? current.InstallationFeasibility, changes.ProposedInverterLocation ?? current.ProposedInverterLocation,
         changes.ProposedPanelLayoutNotes ?? current.ProposedPanelLayoutNotes, changes.MeasuredLatitude ?? current.MeasuredLatitude,
-        changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null);
+        changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
+        changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
+        changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
+        changes.FeasibilityReasons ?? current.FeasibilityReasons);
 
     private static Dictionary<string, object?> Diff(OnSiteSurveyData before, OnSiteSurveyData after)
     {
@@ -444,6 +465,16 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
             $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.RoofConditions)}.");
         Check(d.InstallationFeasibility is null || OnSiteSurveyVocabulary.Feasibility.Contains(d.InstallationFeasibility.Trim().ToUpperInvariant()), "installationFeasibility",
             $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Feasibility)}.");
+        Check(d.StructuralSuitability is null || OnSiteSurveyVocabulary.Suitability.Contains(d.StructuralSuitability.Trim().ToUpperInvariant()), "structuralSuitability",
+            $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Suitability)}.");
+        Check(d.ElectricalSuitability is null || OnSiteSurveyVocabulary.Suitability.Contains(d.ElectricalSuitability.Trim().ToUpperInvariant()), "electricalSuitability",
+            $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Suitability)}.");
+        Check(new[] { d.StructuralAssessmentNotes, d.SafetyRequirements, d.FeasibilityReasons }.All(t => t is null || t.Length <= 2000), "technicalAssessment",
+            "Assessment texts are at most 2000 characters.");
+        // Consistency of the technician's own conclusions (not an engineering threshold): an unsuitable structure or connection is not FEASIBLE as is.
+        Check(!(d.InstallationFeasibility?.Trim().ToUpperInvariant() == "FEASIBLE"
+                && (d.StructuralSuitability?.Trim().ToUpperInvariant() == "NOT_SUITABLE" || d.ElectricalSuitability?.Trim().ToUpperInvariant() == "NOT_SUITABLE")),
+            "installationFeasibility", "An assessment concluded NOT_SUITABLE: the feasibility cannot be FEASIBLE without conditions.");
         if (d.Obstacles is { } obstacles)
         {
             Check(obstacles.Count <= 50, "obstacles", "At most 50 obstacles.");
@@ -475,6 +506,9 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
             Check(d.RoofCondition is not null && !errors.ContainsKey("roofCondition"), "roofCondition", "Required.");
             Check(d.InstallationFeasibility is not null && !errors.ContainsKey("installationFeasibility"), "installationFeasibility", "Required.");
             Check(!string.IsNullOrWhiteSpace(d.ElectricalCabinetNotes), "electricalCabinetNotes", "Required.");
+            // A negative or conditional conclusion states its reasons (Business V3).
+            Check(d.InstallationFeasibility?.Trim().ToUpperInvariant() is not ("NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS") || !string.IsNullOrWhiteSpace(d.FeasibilityReasons),
+                "feasibilityReasons", "Required when the installation is not feasible or feasible only with conditions.");
         }
 
         return errors.Count == 0 ? null : errors;

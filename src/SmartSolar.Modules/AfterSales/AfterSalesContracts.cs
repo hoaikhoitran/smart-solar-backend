@@ -70,6 +70,16 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     /// <summary>One page of requests (newest first, id as tie-breaker), filtered in SQL, with the total count of the filter.</summary>
     Task<(IReadOnlyList<ServiceRequest> Rows, int Total)> PageRequestsAsync(RequestFilter filter, int skip, int take, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceItem>> ListItemsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
+    /// <summary>Items of the installation's requests that carry an item-level repair warranty (Business V3), for later warranty evaluations.</summary>
+    Task<IReadOnlyList<ServiceItem>> ListRepairWarrantyItemsAsync(Guid projectId, CancellationToken cancellationToken);
+    /// <summary>The item's policy-fact confirmations (CURRENT and SUPERSEDED), oldest first.</summary>
+    Task<IReadOnlyList<ServiceItemFactConfirmation>> ListFactConfirmationsAsync(Guid itemId, bool track, CancellationToken cancellationToken);
+    // ---- failed paid repair refunds (Business V3)
+    Task<RefundRecord?> FindRefundRecordAsync(Guid refundId, bool track, CancellationToken cancellationToken);
+    Task<RefundRecord?> FindRefundForItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken);
+    /// <summary>Refund records of a quotation or of its verified payment attempt.</summary>
+    Task<IReadOnlyList<RefundRecord>> ListRefundsForPaymentAsync(Guid quotationId, Guid? paymentAttemptId, CancellationToken cancellationToken);
+    Task<EquipmentPickupItem?> FindPickupItemForServiceItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
     Task<ServiceVisit?> FindVisitAsync(Guid visitId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsForTechnicianAsync(Guid technicianUserId, CancellationToken cancellationToken);

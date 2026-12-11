@@ -73,6 +73,33 @@ public sealed class CustomerContract
 
     /// <summary>Version label of the generated payment / ownership clauses (null for legacy contracts).</summary>
     public string? TermsVersion { get; set; }
+
+    // ---- Manager technical approval (Business V3, 2026-12-11). Null = contract created before the approval lifecycle (never forced through it).
+    /// <summary><see cref="ContractTechnicalReviewStatuses"/>; the deposit and the paper signature require APPROVED when set.</summary>
+    public string? TechnicalReviewStatus { get; set; }
+    /// <summary>Submission round (1 for the first submission, +1 per resubmission after a return).</summary>
+    public int TechnicalReviewRound { get; set; }
+    public Guid? TechnicalSubmittedByUserId { get; set; }
+    public DateTimeOffset? TechnicalSubmittedAt { get; set; }
+    public Guid? TechnicalReviewedByUserId { get; set; }
+    public DateTimeOffset? TechnicalReviewedAt { get; set; }
+    /// <summary>The Manager's reason (mandatory for a return; optional note for an approval).</summary>
+    public string? TechnicalReviewReason { get; set; }
+    /// <summary>Canonical hash + warranty schedule fingerprint the Manager approved: any material change invalidates the approval.</summary>
+    public string? TechnicalApprovedFingerprint { get; set; }
+    /// <summary>Contractual particulars the technician supplemented (JSON object of short texts; never prices, quantities or warranty terms).</summary>
+    public string? SupplementJson { get; set; }
+    /// <summary>The contract revision the Manager approved (signatures bind to it together with the signing-document hash).</summary>
+    public int? TechnicalApprovedRevision { get; set; }
+
+    // ---- in-app signing session (Business V3). A withdrawal / confirmed reset starts a new session: the document hash changes, old signatures are history.
+    public int SigningSession { get; set; } = 1;
+    /// <summary>A company-requested reset of the one-sided in-app signing, waiting for the customer's confirmation (the customer answers this id).</summary>
+    public Guid? SigningResetRequestId { get; set; }
+    public DateTimeOffset? SigningResetRequestedAt { get; set; }
+    public Guid? SigningResetRequestedByUserId { get; set; }
+    public string? SigningResetReason { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public int Revision { get; set; }
@@ -200,6 +227,21 @@ public static class ContractStatuses
         => paymentPlan is null ? status == Paid : status is Signed or Paid;
 }
 
+/// <summary>Manager technical approval of a contract draft (Business V3).</summary>
+public static class ContractTechnicalReviewStatuses
+{
+    /// <summary>Prepared from the agreed quotation; the technician reviews, supplements and submits it.</summary>
+    public const string Draft = "DRAFT";
+    public const string PendingReview = "PENDING_REVIEW";
+    public const string Approved = "APPROVED";
+    /// <summary>Returned by the Manager with a reason; the technician corrects and resubmits.</summary>
+    public const string Returned = "RETURNED";
+    public static readonly IReadOnlyList<string> All = [Draft, PendingReview, Approved, Returned];
+
+    /// <summary>True when the contract may progress to the deposit / signature (legacy contracts have no review).</summary>
+    public static bool AllowsProgress(string? status) => status is null or Approved;
+}
+
 public static class SignatureOutcomes
 {
     public const string Pending = "PENDING";
@@ -234,6 +276,165 @@ public static class ContractErrorCodes
     public const string ReasonRequired = "CONTRACT_REJECTION_REASON_REQUIRED";
     public const string InvalidWarranty = "CONTRACT_WARRANTY_VALIDATION_FAILED";
     public const string WarrantyRequired = "CONTRACT_WARRANTY_REQUIRED";
+    /// <summary>The deposit / signature needs the Manager's technical approval of the contract first (409).</summary>
+    public const string TechnicalApprovalRequired = "CONTRACT_TECHNICAL_APPROVAL_REQUIRED";
+    /// <summary>The contract's warranty schedule has lines without a policy: an Admin must configure and a Manager activate them first (409).</summary>
+    public const string WarrantyPolicyMissing = "CONTRACT_WARRANTY_POLICY_MISSING";
+    /// <summary>The technical survey is not completed or concluded NOT_FEASIBLE (409).</summary>
+    public const string SurveyNotFeasible = "CONTRACT_SURVEY_NOT_FEASIBLE";
+    /// <summary>A payment of the deposit is open: cancel it before changing the approved contract (409).</summary>
+    public const string PaymentOpen = "CONTRACT_PAYMENT_OPEN";
     /// <summary>A contract is created only from an installation quotation whose payment was verified (409).</summary>
     public const string PaymentRequired = "CONTRACT_PAYMENT_REQUIRED";
+}
+
+/// <summary>
+/// An in-app handwritten signature of a Business V3 contract (2026-12-11): an image of the signer's handwriting captured in their authenticated account, bound to the
+/// Manager-approved contract revision and the SHA-256 of the signing document. Evidence of consent — NOT a certified digital signature (no PKI / CA).
+/// One per party (CUSTOMER, COMPANY); immutable once recorded. The contract becomes SIGNED when both parties signed.
+/// </summary>
+public sealed class ContractInAppSignature
+{
+    public Guid Id { get; set; }
+    public Guid ContractId { get; set; }
+    /// <summary><see cref="SigningParties"/>.</summary>
+    public string Party { get; set; } = null!;
+    public Guid SignerUserId { get; set; }
+    /// <summary>The signer's account role when signing (CUSTOMER, MANAGER or ADMIN).</summary>
+    public string SignerRole { get; set; } = null!;
+    /// <summary>COMPANY: the signatory authorization the representative signed under.</summary>
+    public Guid? SignatoryId { get; set; }
+    public string Method { get; set; } = SigningMethods.InAppHandwritten;
+    /// <summary>The verified CONTRACT_SIGNATURE image uploaded by the signer, and its SHA-256 at verification.</summary>
+    public Guid SignatureFileId { get; set; }
+    public string SignatureFileSha256 { get; set; } = null!;
+    /// <summary>SHA-256 (hex) of the signing document (contract content + warranty schedule + approved revision) the signer saw and accepted.</summary>
+    public string DocumentHash { get; set; } = null!;
+    /// <summary>The Manager-approved contract revision the signature is bound to.</summary>
+    public int ApprovedRevision { get; set; }
+    /// <summary>The signer explicitly accepted the contractual terms (always true; the request is refused otherwise).</summary>
+    public bool TermsAccepted { get; set; }
+    public string AcceptanceStatementVersion { get; set; } = null!;
+    /// <summary>Server time of the signature.</summary>
+    public DateTimeOffset SignedAt { get; set; }
+
+    /// <summary>The signing session the signature belongs to (part of its document hash).</summary>
+    public int SigningSession { get; set; } = 1;
+    /// <summary><see cref="InAppSignatureStatuses"/>: VALID, or WITHDRAWN (kept as evidence; never deleted, never reusable).</summary>
+    public string Status { get; set; } = InAppSignatureStatuses.Valid;
+    public DateTimeOffset? WithdrawnAt { get; set; }
+    public Guid? WithdrawnByUserId { get; set; }
+    public string? WithdrawalReason { get; set; }
+}
+
+public static class InAppSignatureStatuses
+{
+    public const string Valid = "VALID";
+    public const string Withdrawn = "WITHDRAWN";
+    public static readonly IReadOnlyList<string> All = [Valid, Withdrawn];
+}
+
+/// <summary>
+/// The finalized signed contract document of an in-app signed contract (Business V3): the frozen approved package (content, survey facts, configuration, payment
+/// terms, warranty schedule, signer identities and signature references) captured when the second party signed, and the server-rendered PDF. Generation is
+/// idempotent (one GENERATED document per contract) and retryable; a failure never touches the signatures and never reports a PDF that does not exist.
+/// </summary>
+public sealed class ContractFinalDocument
+{
+    public Guid Id { get; set; }
+    public Guid ContractId { get; set; }
+    public string Status { get; set; } = ContractFinalDocumentStatuses.Pending;
+    /// <summary>The frozen document data (JSON) the PDF is rendered from — never the mutable catalog or current records.</summary>
+    public string PackageJson { get; set; } = null!;
+    /// <summary>SHA-256 of <see cref="PackageJson"/> (the frozen content), distinct from <see cref="PdfSha256"/> (the generated file).</summary>
+    public string PackageSha256 { get; set; } = null!;
+    /// <summary>The signing-document hash both signatures are bound to, and its approved revision / session.</summary>
+    public string DocumentHash { get; set; } = null!;
+    public int ApprovedRevision { get; set; }
+    public int SigningSession { get; set; }
+    public Guid RequestedByUserId { get; set; }
+    public DateTimeOffset RequestedAt { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? LastAttemptAt { get; set; }
+    public string? LastError { get; set; }
+    public Guid? FileId { get; set; }
+    public string? PdfSha256 { get; set; }
+    public long? PdfSizeBytes { get; set; }
+    public string? RendererVersion { get; set; }
+    public DateTimeOffset? GeneratedAt { get; set; }
+    /// <summary>The worker currently generating (GENERATING): its token and lease end (an expired lease may be reclaimed).</summary>
+    public Guid? LeaseToken { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+    public int Revision { get; set; }
+}
+
+public static class ContractFinalDocumentStatuses
+{
+    public const string Pending = "PENDING";
+    /// <summary>Claimed by one worker (lease) while rendering / storing.</summary>
+    public const string Generating = "GENERATING";
+    public const string Generated = "GENERATED";
+    public const string Failed = "FAILED";
+    public static readonly IReadOnlyList<string> All = [Pending, Generating, Generated, Failed];
+}
+
+public static class SigningParties
+{
+    public const string Customer = "CUSTOMER";
+    public const string Company = "COMPANY";
+    public static readonly IReadOnlyList<string> All = [Customer, Company];
+}
+
+public static class SigningMethods
+{
+    /// <summary>Photographed pages of the paper contract (existing flow).</summary>
+    public const string Paper = "PAPER";
+    /// <summary>Handwritten signature drawn in the authenticated app (image evidence, not a certified digital signature).</summary>
+    public const string InAppHandwritten = "IN_APP_HANDWRITTEN";
+}
+
+/// <summary>
+/// An explicit authorization (granted by an Admin) for a Manager / Admin account to sign contracts on behalf of SmartSolar. The Manager's technical approval
+/// is never a contractual signature; only an active authorization lets an account counter-sign.
+/// </summary>
+public sealed class ContractSignatory
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    /// <summary>Position / mandate shown on the contract (e.g. "Giám đốc", "Phó giám đốc theo ủy quyền số …").</summary>
+    public string Title { get; set; } = null!;
+    public string? MandateReference { get; set; }
+    public Guid AuthorizedByUserId { get; set; }
+    public DateTimeOffset AuthorizedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public Guid? RevokedByUserId { get; set; }
+    public string? RevokeReason { get; set; }
+}
+
+public static class ContractSigningErrorCodes
+{
+    /// <summary>The contract is not ready for in-app signing (not V3, not approved, deposit not verified, wrong state) (409).</summary>
+    public const string NotReady = "CONTRACT_SIGNING_NOT_READY";
+    /// <summary>The document hash / approved revision sent is not the current approved signing document (409).</summary>
+    public const string DocumentChanged = "CONTRACT_SIGNING_DOCUMENT_CHANGED";
+    /// <summary>The party already signed (409).</summary>
+    public const string AlreadySigned = "CONTRACT_SIGNING_ALREADY_SIGNED";
+    /// <summary>The terms were not explicitly accepted, or the statement version is not the current one (400).</summary>
+    public const string TermsNotAccepted = "CONTRACT_SIGNING_TERMS_VALIDATION_FAILED";
+    /// <summary>The company representative has no active signatory authorization (403-like, mapped 409 to avoid role disclosure).</summary>
+    public const string SignatoryNotAuthorized = "CONTRACT_SIGNATORY_NOT_AUTHORIZED";
+    /// <summary>The customer has not signed yet: the company counter-signs after the customer (409).</summary>
+    public const string CustomerSignatureRequired = "CONTRACT_SIGNING_CUSTOMER_FIRST";
+    /// <summary>The other signing method is in progress or done (paper pages vs in-app) (409).</summary>
+    public const string MethodConflict = "CONTRACT_SIGNING_METHOD_CONFLICT";
+    public const string SignatoryNotFound = "CONTRACT_SIGNATORY_NOT_FOUND";
+    public const string SignatureNotFound = "CONTRACT_SIGNATURE_NOT_FOUND";
+    /// <summary>No withdrawable one-sided in-app signature, or no pending reset request (409).</summary>
+    public const string NothingToReset = "CONTRACT_SIGNING_NOTHING_TO_RESET";
+    public const string FinalDocumentNotFound = "CONTRACT_FINAL_DOCUMENT_NOT_FOUND";
+    /// <summary>The signing session / reset request answered is not the current one (409).</summary>
+    public const string SessionMismatch = "CONTRACT_SIGNING_SESSION_MISMATCH";
+    /// <summary>The finalized PDF is not generated yet (PENDING / FAILED) (409).</summary>
+    public const string FinalDocumentNotReady = "CONTRACT_FINAL_DOCUMENT_NOT_READY";
 }

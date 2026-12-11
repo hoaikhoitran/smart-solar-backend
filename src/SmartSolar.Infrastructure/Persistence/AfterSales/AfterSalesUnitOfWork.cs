@@ -91,7 +91,7 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.SerialNumber, serialNumber), cancellationToken);
 
     public async Task<IReadOnlyList<ServiceCoverageAllocation>> ListCoverageAllocationsForAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken)
-        => await (track ? Db.ServiceCoverageAllocations : Db.ServiceCoverageAllocations.AsNoTracking()).Where(a => a.InstalledAssetId == assetId)
+        => await (track ? Db.ServiceCoverageAllocations : Db.ServiceCoverageAllocations.AsNoTracking()).Where(a => a.InstalledAssetId == assetId && a.EndedAt == null)
             .OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<InstalledAsset>> FindAssetsBySerialAsync(string serialNumber, string? manufacturer, CancellationToken cancellationToken)
@@ -253,6 +253,29 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         return query;
     }
 
+    public Task<RefundRecord?> FindRefundRecordAsync(Guid refundId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.RefundRecords : Db.RefundRecords.AsNoTracking()).FirstOrDefaultAsync(r => r.Id == refundId, cancellationToken);
+
+    public Task<RefundRecord?> FindRefundForItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.RefundRecords : Db.RefundRecords.AsNoTracking()).FirstOrDefaultAsync(r => r.ServiceItemId == serviceItemId, cancellationToken);
+
+    public async Task<IReadOnlyList<RefundRecord>> ListRefundsForPaymentAsync(Guid quotationId, Guid? paymentAttemptId, CancellationToken cancellationToken)
+        => await Db.RefundRecords.AsNoTracking()
+            .Where(r => r.QuotationId == quotationId || (paymentAttemptId != null && r.PaymentAttemptId == paymentAttemptId)).ToListAsync(cancellationToken);
+
+    public Task<EquipmentPickupItem?> FindPickupItemForServiceItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken)
+        => (track ? Db.EquipmentPickupItems : Db.EquipmentPickupItems.AsNoTracking()).Where(i => i.ServiceItemId == serviceItemId)
+            .OrderByDescending(i => i.UpdatedAt).FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<ServiceItemFactConfirmation>> ListFactConfirmationsAsync(Guid itemId, bool track, CancellationToken cancellationToken)
+        => (await (track ? Db.ServiceItemFactConfirmations : Db.ServiceItemFactConfirmations.AsNoTracking()).Where(f => f.ItemId == itemId).ToListAsync(cancellationToken))
+            .OrderBy(f => f.ConfirmedAt).ToList();
+
+    public async Task<IReadOnlyList<ServiceItem>> ListRepairWarrantyItemsAsync(Guid projectId, CancellationToken cancellationToken)
+        => await Db.ServiceItems.AsNoTracking()
+            .Where(i => i.RepairWarrantyEndsAt != null && Db.ServiceRequests.Any(r => r.Id == i.RequestId && r.ProjectId == projectId))
+            .OrderBy(i => i.RepairWarrantyStartsAt).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<ServiceItem>> ListItemsAsync(Guid requestId, bool track, CancellationToken cancellationToken)
         => (await (track ? Db.ServiceItems : Db.ServiceItems.AsNoTracking()).Where(i => i.RequestId == requestId).ToListAsync(cancellationToken))
             .OrderBy(i => i.CreatedAt).ToList();
@@ -324,11 +347,11 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         => (track ? Db.ServiceSubscriptions : Db.ServiceSubscriptions.AsNoTracking()).FirstOrDefaultAsync(s => s.Id == subscriptionId, cancellationToken);
 
     public async Task<IReadOnlyList<ServiceCoverageAllocation>> ListCoverageAllocationsForContractAsync(Guid contractId, CancellationToken cancellationToken)
-        => await Db.ServiceCoverageAllocations.AsNoTracking().Where(a => a.ContractId == contractId).OrderBy(a => a.CreatedAt).ToListAsync(cancellationToken);
+        => await Db.ServiceCoverageAllocations.AsNoTracking().Where(a => a.ContractId == contractId && a.EndedAt == null).OrderBy(a => a.CreatedAt).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<ServiceCoverageAllocation>> ListCoverageAllocationsAsync(IReadOnlyCollection<Guid> subscriptionIds, CancellationToken cancellationToken)
         => subscriptionIds.Count == 0 ? []
-            : await Db.ServiceCoverageAllocations.AsNoTracking().Where(a => subscriptionIds.Contains(a.SubscriptionId)).ToListAsync(cancellationToken);
+            : await Db.ServiceCoverageAllocations.AsNoTracking().Where(a => subscriptionIds.Contains(a.SubscriptionId) && a.EndedAt == null).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<SmartSolar.Modules.CustomerContracts.ContractServicePackage>> ListContractServicePackagesAsync(Guid contractId, bool track,
         CancellationToken cancellationToken)

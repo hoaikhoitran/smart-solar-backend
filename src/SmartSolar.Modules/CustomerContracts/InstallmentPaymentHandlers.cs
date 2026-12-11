@@ -171,6 +171,8 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
         if (i.Status == InstallmentStatuses.Pending)
             return "The balance becomes payable when the customer accepts the installation.";
         if (i.Status != InstallmentStatuses.Due) return $"Installment {i.Sequence} is {i.Status}; it is not payable.";
+        if (i.Kind == InstallmentKinds.Deposit && !ContractTechnicalReviewStatuses.AllowsProgress(c.TechnicalReviewStatus))
+            return $"The deposit is payable after the Manager's technical approval of the contract; the review is {c.TechnicalReviewStatus}.";
         if (i.Kind == InstallmentKinds.Deposit && c.Status != ContractStatuses.Draft)
             return $"The deposit is payable only before the paper signature; the contract is {c.Status}.";
         if (i.Kind == InstallmentKinds.Balance && c.Status != ContractStatuses.Signed)

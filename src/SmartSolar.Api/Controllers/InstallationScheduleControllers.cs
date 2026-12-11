@@ -141,6 +141,8 @@ public sealed class ManagerInstallationSchedulesController(InstallationScheduleH
     public async Task<IActionResult> Get(Guid contractId, CancellationToken cancellationToken) => Respond(await schedules.GetForStaffAsync(contractId, cancellationToken));
 
     /// <summary>Records a schedule for a named technician (exception: the surveying technician is unavailable). Same checks as the technician's.</summary>
+    // Business V3 role split: Admin owns installation scheduling.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("contracts/{contractId:guid}/installation-schedule")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> Propose(Guid contractId, [FromBody] InstallationScheduleRequest request, CancellationToken cancellationToken)
@@ -153,11 +155,15 @@ public sealed class ManagerInstallationSchedulesController(InstallationScheduleH
     }
 
     /// <summary>Retries the confirmation of a PAID contract's PLANNED schedule (idempotent; the sweep does the same every minute).</summary>
+    // Business V3 role split: Admin owns installation scheduling.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("contracts/{contractId:guid}/installation-schedule/confirm")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> Confirm(Guid contractId, CancellationToken cancellationToken)
         => Respond(await schedules.ConfirmForContractAsync(contractId, cancellationToken));
 
+    // Business V3 role split: Admin owns installation scheduling.
+    [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("installation-schedules/{scheduleId:guid}/cancel")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> Cancel(Guid scheduleId, [FromBody] InstallationScheduleReasonRequest? request, CancellationToken cancellationToken)
