@@ -17,7 +17,7 @@ public sealed record CartPriceProblem(Guid LineId, Guid? ProductId, string? Sku,
 /// is refused, never priced at zero.</item>
 /// <item>Totals are computed by the backend: tax is the configured <see cref="QuotationOptions.DefaultTaxRatePercent"/>, no discount,
 /// validity <see cref="QuotationOptions.AutomaticValidityDays"/> from issue, terms <see cref="QuotationOptions.AutomaticTerms"/>.</item>
-/// <item>No installation quotation for a NOT_FEASIBLE survey. No Sales owner is needed.</item>
+/// <item>No installation quotation unless the survey is FEASIBLE. No Sales owner is needed.</item>
 /// <item>Issued (finalized), accepted, rejected and superseded quotations are immutable; changes asked on site are a new version.</item>
 /// <item>Issuing does not send anything to the customer: the technician presents it on site and records the outcome
 /// (<see cref="RecordOnSiteDecisionAsync"/>).</item>
@@ -166,8 +166,8 @@ public sealed partial class QuotationHandlers
             if (await RepricePackagesAtIssueAsync(q, lines, now, token) is { } packageError) return packageError;
 
             var current = await unitOfWork.GetSurveyBasisAsync(q.SurveyRequestId, token);
-            if (current?.InstallationFeasibility == "NOT_FEASIBLE")
-                return OperationResult<bool>.Fail(QuotationErrorCodes.SurveyNotFeasible, "The on-site survey now concludes NOT_FEASIBLE; no installation quotation can be issued.");
+            if (current is not null && current.InstallationFeasibility != "FEASIBLE")
+                return OperationResult<bool>.Fail(QuotationErrorCodes.SurveyNotFeasible, "The on-site survey is not FEASIBLE; no installation quotation can be issued.");
             if (current is not null && current.Version != q.OnSiteSurveyVersion)
             {
                 AddEvent(q.Id, QuotationEventTypes.SurveyVersionConfirmed, technicianUserId, $"survey v{q.OnSiteSurveyVersion} → v{current.Version}: re-based at issue by the surveying technician", now);
@@ -270,9 +270,10 @@ public sealed partial class QuotationHandlers
         if (IsClosedRequest(source.SurveyRequestStatus)) return (null, null, RequestClosedError<QuotationView>());
         if (basis.Status != "COMPLETED")
             return (null, null, OperationResult<QuotationView>.Fail(QuotationErrorCodes.SurveyNotCompleted, "Complete the on-site survey before building the quotation."));
-        if (basis.InstallationFeasibility == "NOT_FEASIBLE")
+        // Only a FEASIBLE survey is quoted (2026-12-12): NOT_FEASIBLE, and an older conditional conclusion, need the technician's re-assessment first.
+        if (basis.InstallationFeasibility != "FEASIBLE")
             return (null, null, OperationResult<QuotationView>.Fail(QuotationErrorCodes.SurveyNotFeasible,
-                "The on-site survey concluded the installation is NOT_FEASIBLE; no installation quotation can be made. Amend the survey if that was wrong."));
+                "The on-site survey is not FEASIBLE; no installation quotation can be made. Amend the survey if that was wrong."));
         return (source, basis, null);
     }
 

@@ -60,11 +60,10 @@ public sealed class CommercialRemediationE2ETests
         Assert.Equal((InstallationScheduleStatuses.Confirmed, true), (confirmed.Status, confirmed.IsConfirmed));
         var project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.ContractId == s.Contract.ContractId);
         Assert.Equal((InstallationStatuses.Scheduled, s.Cart.TechnicianId), (project.Status, project.ResponsibleTechnicianUserId!.Value));
-        // Existing prerequisites still gate the start.
+        // The start needs the survey FEASIBLE (no checklist since 2026-12-12).
         ctx.Clock.Now = Slot.StartsAt.AddMinutes(30).ToUniversalTime();
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, project.Id, s.ManagerId);
-        Assert.True((await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None)).Succeeded);
     }
 
     [Fact]

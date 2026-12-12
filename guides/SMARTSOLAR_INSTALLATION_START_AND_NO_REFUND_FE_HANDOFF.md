@@ -1,101 +1,85 @@
-# SmartSolar — Simplified Installation Start & No Refund — FE Handoff (Web + Mobile)
+# SmartSolar — Simplified Survey, Installation Start & No Refund — FE Handoff (Web + Mobile)
 
-- **Backend:** branch `feat/warranty-extension`, on top of Business V4 (`20f05cf`).
-- **Migration:** `20261212060559_SimplifiedInstallationStartAndNoRefund`.
-- **Scope:**
-  - this change set only;
-  - everything else stays as in `SMARTSOLAR_CONTRACT_AND_CASH_PAYMENT_V4_FE_HANDOFF.md` (signing, 30/70, technician cash).
-- **Unchanged conventions:**
+- **Backend:** branch `feat/warranty-extension`, on top of `41c6517` (2026-12-12).
+- **Migration:** none for this step (schema unchanged). The retired data stays as history: survey `requiredPermits` / conditions confirmation, project safety check, installation checklist rows.
+- **Replaces** the previous version of this file. Signing, 30/70, technician cash and no-refund rules are unchanged: see `SMARTSOLAR_CONTRACT_AND_CASH_PAYMENT_V4_FE_HANDOFF.md` and §6 below.
+- **Conventions (unchanged):**
   - envelope `{ isSuccess, traceId, data, error: { code, message, details, fieldErrors } }`;
   - JSON camelCase;
-  - status codes follow `error.code`:
-    - `*_NOT_FOUND` → 404;
-    - `*VALIDATION*` → 400;
-    - `FORBIDDEN` / `AUTH_FORBIDDEN` / `FILE_UPLOAD_NOT_ALLOWED` → 403;
-    - retired routes → 410 `ENDPOINT_RETIRED` with `details.replacement`;
-    - other business codes → 409.
+  - `*_NOT_FOUND` → 404, `*VALIDATION*` → 400, `FORBIDDEN` / `AUTH_FORBIDDEN` → 403, retired route → 410 `ENDPOINT_RETIRED` (`details.replacement`), other business codes → 409.
 
 ---
 
 ## 1. What changed
 
-| Before | Now |
+| Before (`41c6517`) | Now |
 |---|---|
-| After the contract was signed, a **Manager approved the installation readiness** (4 readiness items and an approve/reject decision) before the technician could start | **No Manager readiness approval.** The technician starts when the contract is signed by both parties, the 30 % deposit is verified, the survey is still valid, the legal documents the survey requires are recorded, and the technician **confirms on site** that the site is safe and matches the survey |
-| EVN, PCCC and structural documents were mandatory for every project | The **technician's survey** says which legal documents this site needs (`requiredPermits`): only those are required |
-| Survey: structure and electrical assessed | Survey also records **fire safety (PCCC)**, construction safety, inverter location and the legal documents; a conditional conclusion must be **confirmed** by the technician before the contract is finalized |
-| Failed paid repair → refund computed, Sales settled it; duplicate payment → `REFUND_REQUIRED` + "refund request" | **SmartSolar does not refund in the application.** Money received but not applied is only *recorded* (unapplied ledger); refund screens and routes are retired |
+| Survey: suitability `SUITABLE` / `SUITABLE_WITH_CONDITIONS` / `NOT_SUITABLE`; conclusion chosen by the technician, incl. `FEASIBLE_WITH_CONDITIONS` + a conditions confirmation | **3 checkboxes**: fire safety (PCCC), roof structure, electrical connection — each `SUITABLE` or `NOT_SUITABLE`. The backend **derives** the conclusion: all `SUITABLE` → `FEASIBLE`; any `NOT_SUITABLE` → `NOT_FEASIBLE` (reason required) |
+| `requiredPermits`, `safetyRequirements`, `proposedInverterLocation` required at completion | Not required (`requiredPermits` removed from the API; the other two stay optional text) |
+| Installation checklist of legal documents (EVN / PCCC / structural) blocking the start and the acceptance | **No checklist, no document gate** |
+| Technician safety check (`safety-check`, `siteSafe` / `matchesSurvey`) before the start | **Removed**: the technician just presses Start |
+| No Manager readiness approval | Unchanged (still none) |
 
-The official flow:
-1. survey;
-2. technician assessment;
-3. quotation;
-4. customer agrees;
-5. technician finalizes the contract;
-6. customer signs;
-7. Manager countersigns, or rejects with a reason;
-8. 30 % deposit;
-9. dispatch / assignment (unchanged);
-10. **technician confirms site safety and starts**;
-11. completion report and equipment;
-12. customer acceptance;
-13. 70 % balance;
-14. contract complete.
+Start is allowed when:
+1. the survey is `FEASIBLE`;
+2. the contract is signed by the customer and the Manager;
+3. the 30 % deposit is paid;
+4. the technician is assigned and has accepted;
+5. the project is `SCHEDULED`.
 
 ---
 
 ## 2. Shared reference
 
-### 2.1 Survey fields (new; `OnSiteSurveyData`, request `OnSiteSurveyRequest`)
+### 2.1 Survey assessment
 
-| Field | Values | Required to complete |
-|---|---|---|
-| `structuralSuitability` | `SUITABLE` / `SUITABLE_WITH_CONDITIONS` / `NOT_SUITABLE` | yes (it was already a field; now required at completion) |
-| `electricalSuitability` | same | yes |
-| `fireSafetySuitability` (**new**) | same — the technician's PCCC assessment, not a legal approval | yes |
-| `safetyRequirements` | text ≤ 2000 — construction safety conditions found on site | yes |
-| `proposedInverterLocation` | text ≤ 500 | yes |
-| `requiredPermits` (**new**) | array of `GRID_CONNECTION_APPROVAL`, `FIRE_SAFETY_APPROVAL`, `STRUCTURAL_ASSESSMENT` (each at most once). `[]` = no legal document needed | yes (`[]` is a valid answer; `null` = not assessed) |
-| `installationFeasibility` | `FEASIBLE` / `FEASIBLE_WITH_CONDITIONS` / `NOT_FEASIBLE` | yes |
-| `feasibilityReasons` | text — required for `FEASIBLE_WITH_CONDITIONS` / `NOT_FEASIBLE` | conditional |
-
-Consistency rule (400 `VALIDATION_FAILED`, `fieldErrors.installationFeasibility`): an assessment `NOT_SUITABLE` or `SUITABLE_WITH_CONDITIONS` cannot be concluded `FEASIBLE`.
-
-Survey view (`GET …/onsite-survey`) has a new `conditions` object:
+Request fields (`PUT /api/technicians/me/appointments/{appointmentId}/onsite-survey`, and `changes` of `POST …/onsite-survey/amendments`):
 
 ```json
-"conditions": { "hasConditions": true, "confirmed": false, "confirmedVersion": null, "confirmedAt": null, "confirmedByUserId": null, "note": null }
+{ "revision": 3, "roofType": "FLAT_CONCRETE", "roofMaterial": "CONCRETE", "roofLengthM": 12, "roofWidthM": 8, "usableAreaM2": 80,
+  "tiltDegree": 10, "azimuthDegree": 180, "roofCondition": "GOOD", "electricalCabinetNotes": "Main cabinet 63A",
+  "fireSafetySuitability": "SUITABLE", "structuralSuitability": "SUITABLE", "electricalSuitability": "NOT_SUITABLE",
+  "feasibilityReasons": "Tủ điện không đủ tải, cần nâng cấp",
+  "billOfMaterials": { "materials": [ { "productId": "…", "quantity": 10 } ], "serviceItems": [], "installationNotes": null } }
 ```
 
-- `hasConditions` is true for `FEASIBLE_WITH_CONDITIONS` or any `SUITABLE_WITH_CONDITIONS`.
-- `confirmed` is true when there are no conditions, or the technician confirmed them for the **current** survey version. An amendment creates a new version, which must be confirmed again.
+- The three criteria accept only `SUITABLE` or `NOT_SUITABLE`. `SUITABLE_WITH_CONDITIONS` → `400 VALIDATION_FAILED` (`fieldErrors.<criterion>`).
+- `installationFeasibility` is computed by the backend.
+  - Omit it, or send exactly the derived value.
+  - Anything else (including `FEASIBLE_WITH_CONDITIONS`) → `400 VALIDATION_FAILED` (`fieldErrors.installationFeasibility`).
+- `requiredPermits` no longer exists. `safetyRequirements`, `proposedInverterLocation` and `structuralAssessmentNotes` stay optional text.
+- **Complete** (`POST …/onsite-survey/complete` `{ "revision": 4 }`) needs:
+  - the three criteria;
+  - `feasibilityReasons` when one criterion is `NOT_SUITABLE`;
+  - the existing roof / cabinet fields and a `ROOF` photo.
 
-### 2.2 Start conditions (new `startConditions` object)
+  Missing fields → `409 ONSITE_SURVEY_INCOMPLETE` (`details` lists them).
+- The survey view's `data.installationFeasibility` is `FEASIBLE`, `NOT_FEASIBLE`, or `null` while incomplete.
+- Older reports can still show `FEASIBLE_WITH_CONDITIONS` / `SUITABLE_WITH_CONDITIONS` (history). They are **not** treated as feasible: the technician amends the survey (possible only before a contract exists).
 
-Returned in the staff project view (`GET /api/installation-projects/{projectId}`) and in the technician project view (`GET /api/technicians/me/installation-projects/{projectId}`):
+UI:
+- three checkboxes, "Đạt" = `SUITABLE` and "Không đạt" = `NOT_SUITABLE`;
+- show the derived conclusion;
+- show a required reason field when a box is "Không đạt".
+
+### 2.2 Start conditions (`startConditions`)
+
+Returned in the staff project view (`GET /api/installation-projects/{projectId}`) and the technician view (`GET /api/technicians/me/installation-projects/{projectId}`):
 
 ```json
-"startConditions": {
-  "contractReady": true, "surveyValid": true, "surveyConditionsConfirmed": true,
-  "missingDocuments": ["FIRE_SAFETY_APPROVAL"],
-  "safetyCheckStatus": null, "safetyCheckedAt": null, "safetyCheckedByUserId": null, "safetyCheckNote": null,
-  "blockedReason": "INSTALLATION_CHECKLIST_INCOMPLETE"
-}
+"startConditions": { "contractReady": true, "surveyFeasible": true, "blockedReason": null }
 ```
 
-`blockedReason` is the error code the start would answer. Values, checked in this order:
+| `blockedReason` | Meaning |
+|---|---|
+| `INSTALLATION_CONTRACT_NOT_PAID` | not signed by both parties, or the 30 % deposit is not paid |
+| `INSTALLATION_SURVEY_NOT_VALID` | survey not `FEASIBLE` (or incomplete for contracts signed in the app) |
+| `null` | no contract / survey obstacle |
 
-| Code | Meaning | Who acts |
-|---|---|---|
-| `INSTALLATION_CONTRACT_NOT_PAID` | contract not signed by both parties, or deposit not verified | customer / payment |
-| `INSTALLATION_SURVEY_NOT_VALID` | survey `NOT_FEASIBLE` / `NOT_SUITABLE`, or incomplete (contracts signed in the app) | technician amends the survey (before the contract) / contract change process |
-| `INSTALLATION_SURVEY_CONDITIONS_NOT_CONFIRMED` | conditional survey not confirmed for its current version | technician |
-| `INSTALLATION_CHECKLIST_INCOMPLETE` | a legal document the survey requires is not recorded (`missingDocuments`) | Manager records the document |
-| `INSTALLATION_SITE_ISSUE_REPORTED` | the technician reported an unsafe site or a difference with the survey | technician re-assesses |
-| `INSTALLATION_SITE_SAFETY_NOT_CONFIRMED` | the technician has not confirmed the site for the current assignment | technician (at the start) |
-| `null` | can start | — |
-
-`safetyCheck*` are those of the **current accepted assignment**; a reassignment needs a new confirmation.
+The technician view also keeps `canStart` / `startBlockedReason`:
+- `INSTALLATION_ASSIGNMENT_NOT_ACCEPTED`;
+- `INSTALLATION_INVALID_STATE`;
+- or one of the codes above.
 
 ### 2.3 Unapplied money (replaces "refunds")
 
@@ -124,110 +108,43 @@ Returned in the staff project view (`GET /api/installation-projects/{projectId}`
 
 ## 3. Mobile — Technician app
 
-### 3.1 Survey
+- **Survey**: the three checkboxes and the reason (§2.1). Remove:
+  - the "conditions" confirmation;
+  - the legal-documents multi-select;
+  - the required site-access / safety-conditions inputs (optional free text may stay).
+- **Quotation**: only a `FEASIBLE` survey can be quoted (`409 QUOTATION_SURVEY_NOT_FEASIBLE`).
+- **Start** — one button, no body:
 
-- Add the inputs of §2.1:
-  - fire-safety assessment;
-  - construction safety requirements;
-  - inverter location;
-  - **legal documents needed**: multi-select of the three codes, with an explicit "Không cần giấy tờ" option sending `[]`.
-- The same fields are accepted by `PUT …/onsite-survey` (draft) and `POST …/onsite-survey/amendments` (`changes`).
-- `POST …/onsite-survey/complete` answers `409 ONSITE_SURVEY_INCOMPLETE`, with `details` naming the missing fields among:
-  - `structuralSuitability`, `electricalSuitability`, `fireSafetySuitability`;
-  - `safetyRequirements`, `proposedInverterLocation`, `requiredPermits`;
-  - `feasibilityReasons`.
+  ```
+  POST /api/technicians/me/installation-projects/{projectId}/start
+  ```
 
-**Confirm the conditions** of a conditional survey (before finalizing the contract):
-
-```
-POST /api/technicians/me/appointments/{appointmentId}/onsite-survey/conditions/confirm
-{ "revision": 7, "note": "Đã thay CB tổng, ảnh trong hồ sơ" }
-```
-
-- Response: the survey view with `conditions.confirmed = true`. The call is idempotent for the same version.
-- Errors:
-  - `400 VALIDATION_FAILED`: note missing;
-  - `409 INVALID_STATE_TRANSITION`: no conditions, or `NOT_FEASIBLE`;
-  - `409 ONSITE_SURVEY_STALE_REVISION`: reload;
-  - `404 ONSITE_APPOINTMENT_NOT_FOUND`: not your survey.
-- Allowed while the contract draft exists: it changes no survey data.
-
-**Finalize contract** (`POST /api/technician/contracts/{id}/technical-review/submit`) has a new error: `409 CONTRACT_SURVEY_CONDITIONS_NOT_CONFIRMED` (`details.surveyVersion`, `details.confirmedVersion`). Show it with a button to confirm the conditions.
-
-### 3.2 Start the installation (no Manager approval to wait for)
-
-Show `startConditions.blockedReason` from the project view (§2.2). Two actions:
-
-**Start with the on-site confirmation** (one tap, the normal case):
-
-```
-POST /api/technicians/me/installation-projects/{projectId}/start
-{ "siteSafe": true, "matchesSurvey": true, "note": null }
-```
-
-- The body is optional. Without it, a confirmation already recorded for the current assignment is required; otherwise the answer is `409 INSTALLATION_SITE_SAFETY_NOT_CONFIRMED`.
-- After an issue was reported, `note` is **required** (how it was resolved); without it the answer is `400 VALIDATION_FAILED`.
-- `siteSafe: false` or `matchesSurvey: false` on the start answers `400`: report the issue with the safety check below.
-- Response: the technician view with `status: "IN_PROGRESS"`. A repeated start is idempotent.
-- Errors: every `blockedReason` code of §2.2 (409), and `404 INSTALLATION_PROJECT_NOT_FOUND` when you are not the technician of the current assignment.
-
-**Report an unsafe site or a difference with the survey** (or re-assess):
-
-```
-POST /api/technicians/me/installation-projects/{projectId}/safety-check
-{ "siteSafe": false, "matchesSurvey": true, "note": "Xà gồ mục phía Đông", "evidenceFileIds": ["…"] }
-```
-
-- `note` is required when unsafe or different.
-- `evidenceFileIds` holds up to 10 verified `INSTALLATION_EVIDENCE` photos of yours.
-- Effect:
-  - `safetyCheckStatus` becomes `ISSUE_REPORTED`;
-  - the start is refused with `INSTALLATION_SITE_ISSUE_REPORTED`;
-  - Admins and the project's Manager are notified (`SITE_SAFETY_ISSUE_REPORTED`);
-  - nothing in the contract or payments changes.
-- Re-assessment: the same route with `siteSafe: true, matchesSurvey: true` and a note gives `CONFIRMED`, or start with the confirmation body.
-- Only for `SCHEDULED` projects (`409 INSTALLATION_INVALID_STATE` otherwise).
-- If the change affects the signed contract, the start stays blocked. The contract change process applies outside this screen; the signed snapshot is never edited.
-
-### 3.3 Cash and payments
-
-Unchanged from V4 (technician cash confirmation). Remove any "refund" wording.
+  - Response: the technician view with `status: "IN_PROGRESS"`. Idempotent.
+  - Errors:
+    - `409 INSTALLATION_CONTRACT_NOT_PAID`;
+    - `409 INSTALLATION_SURVEY_NOT_VALID`;
+    - `409 INSTALLATION_ASSIGNMENT_NOT_ACCEPTED`;
+    - `409 INSTALLATION_INVALID_STATE`;
+    - `404 INSTALLATION_PROJECT_NOT_FOUND` (not your current assignment).
+  - A body sent by an older app is ignored.
+- Remove the "Site safety check" screen and the `safety-check` call.
+- Cash confirmation and the rest of the installation (evidence, equipment, completion report) are unchanged.
 
 ## 4. Mobile — Customer app
 
-- No refund screens: remove any "request a refund" entry point.
-- A payment shown as `REVIEW_REQUIRED` (or old `REFUND_REQUIRED`) displays as "SmartSolar đã nhận khoản tiền, đang được đối soát" (no refund promise).
-- Installation tracking is unchanged: the customer sees `SCHEDULED` → `IN_PROGRESS` once the technician starts.
-
----
+- No change to signing or payments.
+- No refund wording. A payment `REVIEW_REQUIRED` (or older `REFUND_REQUIRED`) shows as "SmartSolar đã nhận khoản tiền, đang được đối soát".
+- Installation: `SCHEDULED` → `IN_PROGRESS` when the technician starts. Acceptance no longer waits for any paperwork.
 
 ## 5. Web — Manager
 
-- **Remove the readiness screen** (approve / reject readiness, the 4 readiness items). These routes now answer **410 `ENDPOINT_RETIRED`**:
-  - `GET /api/manager/installation-projects/{projectId}/readiness`;
-  - `POST /api/manager/installation-projects/{projectId}/readiness`;
-  - `GET /api/staff/installation-projects/{projectId}/readiness`.
-- Project screen (`GET /api/installation-projects/{projectId}`):
-  - show `startConditions` (§2.2);
-  - show the checklist, which now holds **only the legal documents**, with `isRequired` set from the survey. Older projects can still list the retired readiness items: show them read-only as history; they never block.
-- **Record a legal document** (unchanged route, Manager):
+- Remove the legal-documents checklist screen and actions. `PUT /api/installation-projects/{projectId}/checklist/{itemId}` → **410**.
+- The project view still lists older checklist rows (`checklist`) as read-only history; they never block.
+- Show `startConditions` (§2.2).
+- No readiness approval: the readiness routes remain **410**.
+- Contract review / countersignature is unchanged. The signing package blocker `SURVEY_NOT_FEASIBLE` covers every non-`FEASIBLE` survey. `SURVEY_CONDITIONS_NOT_CONFIRMED` no longer exists.
 
-  ```
-  PUT /api/installation-projects/{projectId}/checklist/{itemId}
-  { "revision": 5, "isRequired": true, "status": "SATISFIED", "evidenceFileId": "<verified PROJECT_DOCUMENT>", "note": "Giấy phép PCCC số …" }
-  ```
-
-  Errors:
-  - `409 INSTALLATION_PREREQUISITE_MANDATORY`: a document the survey requires cannot be made optional;
-  - `409 INSTALLATION_PREREQUISITE_EXEMPTION_NOT_AUTHORIZED`: `NOT_APPLICABLE` without an approved rule;
-  - `400 INSTALLATION_EXEMPTION_EVIDENCE_REQUIRED`;
-  - `400 INSTALLATION_CHECKLIST_WAIVER_REASON_REQUIRED`.
-- Contract review and countersignature are unchanged (V4). The signing package can now list the blocker `SURVEY_CONDITIONS_NOT_CONFIRMED`.
-- Notifications:
-  - new: `SITE_SAFETY_ISSUE_REPORTED` (Admins and the project's Manager);
-  - removed: `INSTALLATION_READINESS_APPROVED` and `INSTALLATION_READINESS_REJECTED`.
-
-## 6. Web — Sales / Admin / dashboards
+## 6. Web — Sales / Admin / dashboards (no refunds)
 
 - **Remove the refund screens.** These routes now answer **410 `ENDPOINT_RETIRED`** (`details.replacement` names the unapplied ledger):
   - `GET /api/sales/after-sales/refunds`;
@@ -250,29 +167,36 @@ Unchanged from V4 (technician cash confirmation). Remove any "refund" wording.
 
 | Route | Now |
 |---|---|
-| `GET` / `POST /api/manager/installation-projects/{id}/readiness`, `GET /api/staff/installation-projects/{id}/readiness` | 410 → use `startConditions` |
-| `GET /api/sales/after-sales/refunds`, `POST …/refunds/{id}/settle`, `POST …/pickup-items/{id}/financial-review` | 410 → unapplied ledger (read only) |
-| `POST /api/technicians/me/installation-projects/{id}/start` | optional body `{ siteSafe, matchesSurvey, note }`; new 409 codes (§2.2) |
-| **new** `POST /api/technicians/me/installation-projects/{id}/safety-check` | site safety check / issue report |
-| **new** `POST /api/technicians/me/appointments/{appointmentId}/onsite-survey/conditions/confirm` | confirm conditional survey |
-| `GET /api/manager/after-sales/unapplied-money` | `status` filter and refund fields removed |
+| `POST /api/technicians/me/appointments/{appointmentId}/onsite-survey/conditions/confirm` | **410** (no conditional conclusions) |
+| `POST /api/technicians/me/installation-projects/{projectId}/safety-check` | **410** |
+| `PUT /api/installation-projects/{projectId}/checklist/{itemId}` | **410** (no legal-document checklist) |
+| `POST /api/technicians/me/installation-projects/{projectId}/start` | no body; gates of §2.2 only |
+| `PUT` / `POST …/onsite-survey`, `…/amendments`, `…/complete` | three criteria `SUITABLE` / `NOT_SUITABLE`; derived conclusion; `requiredPermits` removed |
+| `GET /api/manager/installation-projects/{id}/readiness`, `POST` same, `GET /api/staff/installation-projects/{id}/readiness` | **410** (unchanged) |
+| Refund routes (`/api/sales/after-sales/refunds…`, `…/financial-review`) | **410** (unchanged) |
+
+Error codes removed:
+- `CONTRACT_SURVEY_CONDITIONS_NOT_CONFIRMED`;
+- `INSTALLATION_SURVEY_CONDITIONS_NOT_CONFIRMED`;
+- `INSTALLATION_SITE_SAFETY_NOT_CONFIRMED`;
+- `INSTALLATION_SITE_ISSUE_REPORTED`;
+- `INSTALLATION_CHECKLIST_INCOMPLETE`;
+- `INSTALLATION_PREREQUISITE_*`;
+- `INSTALLATION_EXEMPTION_EVIDENCE_REQUIRED`;
+- `INSTALLATION_CHECKLIST_WAIVER_REASON_REQUIRED`;
+- `INSTALLATION_CHECKLIST_ITEM_NOT_FOUND`.
+
+Notification removed: `SITE_SAFETY_ISSUE_REPORTED`.
 
 ## 8. Checklist
 
 - **Mobile technician:**
-  - add the new survey inputs, including the legal documents multi-select;
-  - add the conditions confirmation;
-  - replace "waiting for Manager readiness" with the start conditions;
-  - one-tap **Start (site safe)**;
-  - add **Report site issue** with photos.
-- **Mobile customer:** no refund wording; `REVIEW_REQUIRED` shown as reconciliation.
+  - three survey checkboxes and the reason;
+  - remove conditions / permits / safety-check screens;
+  - one-tap Start.
+- **Mobile customer:** no refund wording.
 - **Manager web:**
-  - remove readiness approval;
-  - documents-only checklist driven by the survey;
+  - remove the document checklist actions;
   - show `startConditions`;
-  - handle the new notification.
-- **Sales / Admin web:**
-  - remove refund screens;
-  - unapplied ledger read-only;
-  - dashboard fields updated;
-  - no Sales payment-evidence upload.
+  - checklist rows read-only.
+- **Sales / Admin web:** no refund screens; unapplied ledger read-only; dashboards updated (§6).

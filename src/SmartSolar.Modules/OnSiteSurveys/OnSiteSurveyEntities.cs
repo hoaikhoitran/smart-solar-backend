@@ -39,17 +39,13 @@ public sealed class OnSiteSurveyReport
     /// <summary>Why the installation is not feasible or feasible only with conditions (mandatory for NOT_FEASIBLE).</summary>
     public string? FeasibilityReasons { get; set; }
 
-    // ---- simplified installation workflow (2026-12-12): the fire-safety (PCCC) and legal-document assessment belong to the technician's survey.
-    /// <summary><see cref="OnSiteSurveyVocabulary.Suitability"/>: the technician's fire-safety (PCCC) assessment of the site (not a legal approval).</summary>
+    // ---- the technician's three criteria (2026-12-12): fire safety (PCCC), roof structure, electrical connection — SUITABLE / NOT_SUITABLE each; the
+    // feasibility is derived from them. Not a legal approval.
+    /// <summary><see cref="OnSiteSurveyVocabulary.Assessment"/>: the technician's fire-safety (PCCC) assessment of the site.</summary>
     public string? FireSafetySuitability { get; set; }
-    /// <summary>
-    /// The legal documents / approvals this site needs before work starts (<see cref="OnSiteSurveyVocabulary.Permits"/>, comma separated): empty = none
-    /// required, NULL = not assessed (older reports). The technician assesses applicability; the documents themselves are recorded on the project
-    /// checklist and nothing marks them approved automatically.
-    /// </summary>
+    /// <summary>HISTORY ONLY (retired 2026-12-12): legal documents assessed by an earlier survey; never written or read by the workflow.</summary>
     public string? RequiredPermits { get; set; }
-    /// <summary>The survey version whose conditions (FEASIBLE_WITH_CONDITIONS / SUITABLE_WITH_CONDITIONS) the technician confirmed as met. A new version
-    /// (amendment) needs a new confirmation.</summary>
+    /// <summary>HISTORY ONLY (retired 2026-12-12): confirmation of a conditional conclusion; conditional conclusions no longer exist.</summary>
     public int? ConditionsConfirmedVersion { get; set; }
     public DateTimeOffset? ConditionsConfirmedAt { get; set; }
     public Guid? ConditionsConfirmedByUserId { get; set; }
@@ -122,18 +118,21 @@ public static class OnSiteSurveyStatuses
 public static class OnSiteSurveyVocabulary
 {
     public static readonly IReadOnlyList<string> RoofConditions = ["GOOD", "FAIR", "POOR"];
+    /// <summary>Stored conclusions (FEASIBLE_WITH_CONDITIONS = history before 2026-12-12; the conclusion is derived as FEASIBLE / NOT_FEASIBLE now).</summary>
     public static readonly IReadOnlyList<string> Feasibility = ["FEASIBLE", "FEASIBLE_WITH_CONDITIONS", "NOT_FEASIBLE"];
     /// <summary>Structural / electrical assessment outcome (the technician's professional assessment; no universal threshold is applied by the system).</summary>
+    /// <summary>Values the database accepts (SUITABLE_WITH_CONDITIONS = history of reports before 2026-12-12; never accepted as input any more).</summary>
     public static readonly IReadOnlyList<string> Suitability = ["SUITABLE", "SUITABLE_WITH_CONDITIONS", "NOT_SUITABLE"];
-    /// <summary>
-    /// Legal documents / approvals a site may need before work starts (same codes as the project checklist): grid connection (EVN), fire safety (PCCC),
-    /// a formal structural inspection document. Which ones apply is assessed per site by the technician; no site needs them all by default.
-    /// </summary>
-    public static readonly IReadOnlyList<string> Permits = ["GRID_CONNECTION_APPROVAL", "FIRE_SAFETY_APPROVAL", "STRUCTURAL_ASSESSMENT"];
+    /// <summary>The technician's answer per criterion (PCCC, roof structure, electrical connection): met or not met.</summary>
+    public static readonly IReadOnlyList<string> Assessment = ["SUITABLE", "NOT_SUITABLE"];
 
-    /// <summary>Parses a stored permit list: null = not assessed, empty = none required.</summary>
-    public static IReadOnlyList<string>? ParsePermits(string? stored)
-        => stored is null ? null : stored.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+    /// <summary>The conclusion the backend derives: FEASIBLE when the three criteria are SUITABLE, NOT_FEASIBLE when one is NOT_SUITABLE, null while incomplete.</summary>
+    public static string? DeriveFeasibility(string? fireSafety, string? structural, string? electrical)
+    {
+        var all = new[] { fireSafety, structural, electrical }.Select(v => v?.Trim().ToUpperInvariant()).ToList();
+        if (all.Contains("NOT_SUITABLE")) return "NOT_FEASIBLE";
+        return all.All(v => v == "SUITABLE") ? "FEASIBLE" : null;
+    }
     public static readonly IReadOnlyList<string> AttachmentCategories = ["ROOF", "ELECTRICAL", "OBSTACLE", "SITE", "DOCUMENT"];
     public static readonly IReadOnlyList<string> ObstacleKinds = ["CHIMNEY", "WATER_TANK", "SKYLIGHT", "ANTENNA", "VENT", "TREE_SHADE", "BUILDING_SHADE", "OTHER"];
 }

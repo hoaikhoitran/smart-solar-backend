@@ -197,7 +197,7 @@ public sealed class PostgresIntegrityHardeningTests
         Assert.True((await signatures.FinalizeAsync(SignatureActor.Technician, second.TechnicianId, second.ContractId, null, None)).Succeeded);
         var secondProject = (await ctx.Schedules().GetForCustomerAsync(second.CustomerId, second.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, secondProject, second.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(second.TechnicianId, secondProject, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(second.TechnicianId, secondProject, None)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, secondProject, second.TechnicianId);
         Assert.True((await ctx.Installations().RegisterAssetsAsync(second.TechnicianId, secondProject,
             PerPanelServicePackageTests.Serialised(w2.Cart.Catalog.Panel.Id, w2.Cart.Catalog.Inverter.Id, 9), None, "hardening-key-0001")).Succeeded);

@@ -12,14 +12,10 @@ public sealed record AcceptanceView(int Round, DateTimeOffset RequestedAt, strin
 public sealed record AssetView(Guid AssetId, string AssetType, Guid? ProductId, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, int? WarrantyMonths,
     int Quantity = 1, DateTimeOffset? RegisteredAt = null);
 /// <summary>
-/// Everything the start checks (no Manager readiness approval since 2026-12-12). <see cref="BlockedReason"/> is the error code the start would answer
-/// (null = the technician of the current accepted assignment may start a SCHEDULED project). The safety fields are those of the current accepted assignment.
+/// What the start checks besides the assignment and the project status (2026-12-12): the contract signed by both parties with its deposit verified, and the
+/// survey FEASIBLE. <see cref="BlockedReason"/> is the error code the start would answer (null = no contract / survey obstacle).
 /// </summary>
-public sealed record StartConditionsView(bool ContractReady, bool SurveyValid, bool SurveyConditionsConfirmed, IReadOnlyList<string> MissingDocuments,
-    string? SafetyCheckStatus, DateTimeOffset? SafetyCheckedAt, Guid? SafetyCheckedByUserId, string? SafetyCheckNote, string? BlockedReason);
-
-/// <summary>The technician's on-site check before the start: safe, matching the survey; a note (required otherwise) and optional verified photos.</summary>
-public sealed record SiteSafetyCheckInput(bool SiteSafe, bool MatchesSurvey, string? Note, IReadOnlyList<Guid>? EvidenceFileIds = null);
+public sealed record StartConditionsView(bool ContractReady, bool SurveyFeasible, string? BlockedReason);
 
 public sealed record ChecklistItemView(Guid ItemId, string Code, string Title, bool IsRequired, string Status, Guid? EvidenceFileId, string? Note, DateTimeOffset? VerifiedAt);
 public sealed record InstallationEventView(string EventType, Guid ActorUserId, string? FromStatus, string? ToStatus, string? Detail, DateTimeOffset CreatedAt);

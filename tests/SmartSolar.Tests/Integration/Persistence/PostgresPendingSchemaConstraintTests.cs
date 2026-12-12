@@ -280,13 +280,12 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
             var v4Project = await PaymentPlanFlow.CompletionReportedAsync(v4, flow);
             Assert.Contains(await v4.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == v4Project).Select(a => a.ContractWarrantyItemId).ToListAsync(),
                 id => id is not null);
-            // A conditional survey conclusion confirmed by its technician (onsite_survey_report.conditions_confirmed_by_user_id), through the production handler.
+            // A historical conditions confirmation (retired 2026-12-12, kept as history: onsite_survey_report.conditions_confirmed_by_user_id), as stored then.
             var report = await v4.Db.OnSiteSurveyReports.SingleAsync();
-            (report.InstallationFeasibility, report.FeasibilityReasons) = ("FEASIBLE_WITH_CONDITIONS", "Main breaker replaced before mounting");
+            (report.ConditionsConfirmedVersion, report.ConditionsConfirmedAt, report.ConditionsConfirmedByUserId, report.ConditionsConfirmationNote) =
+                (report.Version, DateTimeOffset.UtcNow, report.TechnicianUserId, "Breaker replaced");
             await v4.Db.SaveChangesAsync();
             v4.Db.ChangeTracker.Clear();
-            var confirmed = await v4.OnSite().ConfirmConditionsAsync(new(report.TechnicianUserId, report.AppointmentId, report.Revision, "Breaker replaced"), None);
-            Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
             foreach (var gap in scenarioGaps.ToList())
             {
                 var (table, column) = (gap[..gap.IndexOf('.')], gap[(gap.IndexOf('.') + 1)..]);
@@ -376,7 +375,7 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId);
 
         ctx.Clock.Now = At(8, 30, Day.AddDays(1)).ToUniversalTime();
-        Assert.True((await installs.StartProjectAsync(leader, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
+        Assert.True((await installs.StartProjectAsync(leader, projectId, None)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, leader);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, leader)).Succeeded);
         var catalogPanel = await ctx.ProductAsync("PG-ASSET-PNL", 2_000_000m);

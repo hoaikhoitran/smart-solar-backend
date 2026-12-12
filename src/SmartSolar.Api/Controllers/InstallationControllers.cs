@@ -140,15 +140,14 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
         return Respond(await handlers.ApproveSubstitutionAsync(user, projectId, revision, request.Reason, cancellationToken));
     }
 
-    // The Manager records the legal documents the site survey requires (SATISFIED with a document, or an approved exemption); no readiness approval exists.
+    /// <summary>Retired (2026-12-12): there is no installation checklist (no legal-document workflow); older items stay readable in the project view.</summary>
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPut("installation-projects/{projectId:guid}/checklist/{itemId:guid}")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Checklist(Guid projectId, Guid itemId, [FromBody] ChecklistRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await handlers.UpdateChecklistItemAsync(user, projectId, itemId, request.Revision,
-                new ChecklistUpdate(request.IsRequired, request.Status ?? "", request.EvidenceFileId, request.Note), cancellationToken))
-            : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult Checklist(Guid projectId, Guid itemId)
+        => RetiredV4("The installation checklist (legal documents EVN / PCCC / structural) was retired (2026-12-12): the technician's survey assessment is the "
+            + "only technical gate; it is not a legal permit.", "Technician: POST /api/technicians/me/installation-projects/{projectId}/start");
 
     /// <summary>Evidence photo metadata (no storage locations). See <c>…/evidence/{evidenceId}/url</c> for a short-lived read URL.</summary>
     [ProducesResponseType(typeof(SmartSolar.Api.Contracts.ApiResponse<System.Collections.Generic.IReadOnlyList<SmartSolar.Modules.Installations.InstallationEvidenceFileView>>), StatusCodes.Status200OK)]
@@ -206,24 +205,21 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
         => CurrentUserId() is { } user ? Respond(await handlers.DeclineAssignmentAsync(user, projectId, request.Reason, request.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Starts the installation (SCHEDULED → IN_PROGRESS). Optional body <c>{ siteSafe: true, matchesSurvey: true, note }</c> records the on-site safety
-    /// confirmation in the same call; without it a prior confirmation (POST …/safety-check) for the current assignment is required.
+    /// Starts the installation (SCHEDULED → IN_PROGRESS): no body. Allowed for the technician of the accepted assignment when the contract is signed by both
+    /// parties, the 30 % deposit is verified and the survey is FEASIBLE.
     /// </summary>
     [HttpPost("{projectId:guid}/start")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Start(Guid projectId, [FromBody] SiteSafetyCheckRequest? request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await handlers.StartProjectAsync(user, projectId, cancellationToken, request?.ToInput()))
-            : UnauthorizedFailure();
+    public async Task<IActionResult> Start(Guid projectId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.StartProjectAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
 
-    /// <summary>
-    /// On-site safety check before the start: <c>siteSafe</c> and <c>matchesSurvey</c> true = CONFIRMED; otherwise ISSUE_REPORTED (note required, optional verified
-    /// INSTALLATION_EVIDENCE photo ids) — the start is refused until a later confirmation (with a note describing the re-assessment).
-    /// </summary>
+    /// <summary>Retired (2026-12-12): there is no separate site safety check before the start.</summary>
     [HttpPost("{projectId:guid}/safety-check")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> SafetyCheck(Guid projectId, [FromBody] SiteSafetyCheckRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await handlers.RecordSafetyCheckAsync(user, projectId, request.ToInput(), cancellationToken)) : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult SafetyCheck(Guid projectId)
+        => RetiredV4("The separate site safety check before the start was retired (2026-12-12): the technician starts once the contract is signed, the "
+            + "deposit verified and the survey FEASIBLE.", "POST /api/technicians/me/installation-projects/{projectId}/start");
 
     /// <summary>Links a verified INSTALLATION_EVIDENCE photo uploaded by the responsible technician to the current round.</summary>
     [HttpPost("{projectId:guid}/evidence")]

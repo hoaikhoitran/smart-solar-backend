@@ -58,8 +58,8 @@ public sealed class InstallationProject
     public DateTimeOffset? ReadinessDecidedAt { get; set; }
     public string? ReadinessReason { get; set; }
 
-    // ---- Technician's on-site safety check before the start (simplified installation workflow, 2026-12-12).
-    /// <summary><see cref="SiteSafetyCheckStatuses"/>: CONFIRMED (safe, matches the survey) or ISSUE_REPORTED (start refused until a new confirmation).</summary>
+    // ---- HISTORY ONLY (retired 2026-12-12): the separate on-site safety check before the start; never written or read by the workflow.
+    /// <summary><see cref="SiteSafetyCheckStatuses"/> recorded by the retired safety check.</summary>
     public string? SafetyCheckStatus { get; set; }
     public DateTimeOffset? SafetyCheckedAt { get; set; }
     public Guid? SafetyCheckedByUserId { get; set; }
@@ -445,7 +445,7 @@ public static class ReadinessStatuses
     public static readonly IReadOnlyList<string> All = [Pending, Approved, Rejected];
 }
 
-/// <summary>The responsible technician's on-site safety check before the installation starts.</summary>
+/// <summary>Values of the retired on-site safety check (2026-12-12): kept for the stored history and its database check only.</summary>
 public static class SiteSafetyCheckStatuses
 {
     /// <summary>The site is safe and matches the survey: the start is allowed (for the assignment the check was made under).</summary>
@@ -500,10 +500,6 @@ public static class InstallationEventTypes
     public const string AssignmentAccepted = "ASSIGNMENT_ACCEPTED";
     public const string AssignmentDeclined = "ASSIGNMENT_DECLINED";
     public const string ProjectStarted = "PROJECT_STARTED";
-    /// <summary>The responsible technician confirmed on site that the site is safe and matches the survey (before the start).</summary>
-    public const string SiteSafetyConfirmed = "SITE_SAFETY_CONFIRMED";
-    /// <summary>The responsible technician reported an unsafe site or a difference with the survey: the start is refused (also the staff notification type).</summary>
-    public const string SiteSafetyIssueReported = "SITE_SAFETY_ISSUE_REPORTED";
     public const string EvidenceAdded = "EVIDENCE_ADDED";
     public const string AssetsRegistered = "ASSETS_REGISTERED";
     /// <summary>
@@ -544,7 +540,6 @@ public static class InstallationErrorCodes
 {
     public const string ProjectNotFound = "INSTALLATION_PROJECT_NOT_FOUND";
     public const string ContractNotFound = "INSTALLATION_CONTRACT_NOT_FOUND";
-    public const string ChecklistItemNotFound = "INSTALLATION_CHECKLIST_ITEM_NOT_FOUND";
     public const string ContractNotPaid = "INSTALLATION_CONTRACT_NOT_PAID";
     public const string ProjectExists = "INSTALLATION_PROJECT_EXISTS";
     public const string InvalidState = "INSTALLATION_INVALID_STATE";
@@ -563,16 +558,8 @@ public static class InstallationErrorCodes
 
     /// <summary>No longer returned since 2026-11-17: a start after the planned interval is allowed. Kept for client compatibility.</summary>
     public const string ScheduleExpired = "INSTALLATION_SCHEDULE_EXPIRED";
-    /// <summary>A legal document the site survey requires is not recorded (SATISFIED with a document, or exempted under an approved rule) (409).</summary>
-    public const string ChecklistIncomplete = "INSTALLATION_CHECKLIST_INCOMPLETE";
-    /// <summary>The site survey no longer supports the installation: NOT_FEASIBLE / NOT_SUITABLE, or incomplete for a contract signed in the app (409).</summary>
+    /// <summary>The site survey is not FEASIBLE (a criterion NOT_SUITABLE, an older conditional conclusion), or incomplete for a contract signed in the app (409).</summary>
     public const string SurveyNotValid = "INSTALLATION_SURVEY_NOT_VALID";
-    /// <summary>The survey concluded with conditions not confirmed as met for its current version (409).</summary>
-    public const string SurveyConditionsNotConfirmed = "INSTALLATION_SURVEY_CONDITIONS_NOT_CONFIRMED";
-    /// <summary>The technician has not confirmed on site, for the current accepted assignment, that the site is safe and matches the survey (409).</summary>
-    public const string SiteSafetyNotConfirmed = "INSTALLATION_SITE_SAFETY_NOT_CONFIRMED";
-    /// <summary>An unsafe site / a difference with the survey was reported and not re-assessed yet (409).</summary>
-    public const string SiteIssueReported = "INSTALLATION_SITE_ISSUE_REPORTED";
     public const string EvidenceRequired = "INSTALLATION_EVIDENCE_REQUIRED";
     public const string AssetsRequired = "INSTALLATION_ASSETS_REQUIRED";
     public const string DuplicateSerial = "INSTALLATION_DUPLICATE_SERIAL";
@@ -584,22 +571,14 @@ public static class InstallationErrorCodes
     public const string AssetQuantityExceeded = "INSTALLATION_ASSET_QUANTITY_EXCEEDED";
     /// <summary>A completion report while PANEL / INVERTER units are still registered by count only: every device needs its own serial first (409).</summary>
     public const string SerialsRequired = "INSTALLATION_SERIALS_REQUIRED";
-    /// <summary>Waiving a prerequisite (not required / not applicable) needs a reason in the note (400).</summary>
-    public const string WaiverReasonRequired = "INSTALLATION_CHECKLIST_WAIVER_REASON_REQUIRED";
     /// <summary>An asset names an unknown/deleted catalog product, or a product of another kind (e.g. a PANEL that is an inverter) (400).</summary>
     public const string AssetProductInvalid = "INSTALLATION_ASSET_PRODUCT_VALIDATION_FAILED";
-    /// <summary>A mandatory prerequisite cannot be made optional (409).</summary>
-    public const string PrerequisiteMandatory = "INSTALLATION_PREREQUISITE_MANDATORY";
     /// <summary>The installed panels / inverters differ from the accepted quotation without a Manager approval of exactly these differences (409).</summary>
     public const string SubstitutionApprovalRequired = "INSTALLATION_SUBSTITUTION_APPROVAL_REQUIRED";
     /// <summary>The customer has not agreed to the approved equipment differences: no handover yet (409).</summary>
 
     /// <summary>There is no equipment difference to approve (409).</summary>
     public const string NoSubstitution = "INSTALLATION_NO_SUBSTITUTION";
-    /// <summary>No approved exemption rule allows this mandatory prerequisite to be NOT_APPLICABLE (409).</summary>
-    public const string ExemptionNotAuthorized = "INSTALLATION_PREREQUISITE_EXEMPTION_NOT_AUTHORIZED";
-    /// <summary>An exemption of a mandatory prerequisite needs a verified supporting document (400).</summary>
-    public const string ExemptionEvidenceRequired = "INSTALLATION_EXEMPTION_EVIDENCE_REQUIRED";
     public const string NotHandedOver = "INSTALLATION_NOT_HANDED_OVER";
 
     /// <summary>No such installation asset on this project (another project's asset is reported the same way, without disclosure) (404).</summary>
@@ -648,36 +627,4 @@ public static class InstallationErrorCodes
 
     /// <summary>The technician is not a member of the site's zone (or the site has no zone): crossZoneAuthorized = true and a reason are required (409).</summary>
     public const string CrossZoneAuthorizationRequired = Scheduling.Dispatch.DispatchErrorCodes.CrossZoneAuthorizationRequired;
-}
-
-/// <summary>Default checklist copied into each new project (projects never share a mutable template).</summary>
-public static class DefaultInstallationPlan
-{
-    /// <summary>
-    /// The legal documents / approvals a site may need before work starts (same codes as <see cref="OnSiteSurveys.OnSiteSurveyVocabulary.Permits"/>). Which ones a
-    /// project needs comes from the technician's survey (<see cref="RequiredDocuments"/>); a required one blocks the start until it is SATISFIED with a document
-    /// (or exempted under an approved rule with a document). Nothing marks a document approved automatically.
-    /// </summary>
-    public static readonly IReadOnlyList<(string Code, string Title)> Checklist =
-    [
-        ("GRID_CONNECTION_APPROVAL", "Grid connection / EVN approval"),
-        ("FIRE_SAFETY_APPROVAL", "Fire safety (PCCC) approval"),
-        ("STRUCTURAL_ASSESSMENT", "Formal structural inspection document"),
-    ];
-
-    /// <summary>A legal-document code of the checklist.</summary>
-    public static bool IsDocument(string code) => Checklist.Any(c => c.Code == code);
-
-    /// <summary>
-    /// The legal documents this project needs: the survey's assessed list; when the survey did not assess them (a report completed before 2026-12-12) every
-    /// document stays required, as before — an unassessed requirement is never dropped silently.
-    /// </summary>
-    public static IReadOnlySet<string> RequiredDocuments(IReadOnlyList<string>? surveyPermits)
-        => (surveyPermits ?? Checklist.Select(c => c.Code).ToList()).Where(IsDocument).ToHashSet(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Codes of the retired Manager readiness checklist (Business V3). Rows with these codes stay on older projects as history; they never block the start.
-    /// </summary>
-    public static readonly IReadOnlyList<string> RetiredReadinessCodes =
-        ["INSTALLATION_CONFIGURATION_VERIFIED", "ELECTRICAL_SAFETY_READINESS", "EQUIPMENT_MATERIALS_AVAILABLE", "OUTSTANDING_CONDITIONS_RESOLVED"];
 }

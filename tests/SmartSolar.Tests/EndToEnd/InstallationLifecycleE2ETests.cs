@@ -145,12 +145,8 @@ public sealed class InstallationLifecycleE2ETests
         Assert.True(assigned.Succeeded, assigned.Message);
         Assert.True((await installs.AcceptAssignmentAsync(installer.Id, project.ProjectId, null, None)).Succeeded);
 
-        project = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-        var grid = project.Checklist.Single(i => i.Code == "GRID_CONNECTION_APPROVAL");
-        var permit = await ctx.VerifiedFileAsync(manager.Id, FilePurposes.ProjectDocument, "pdf");
-        var satisfied = await installs.UpdateChecklistItemAsync(manager.Id, project.ProjectId, grid.ItemId, project.Revision,
-            new ChecklistUpdate(true, "SATISFIED", permit, "EVN approval letter"), None);
-        Assert.True(satisfied.Succeeded, satisfied.Message);
+        // No checklist / legal documents to record before the start (2026-12-12).
+        Assert.Empty((await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Checklist);
 
         await InstallationTests.StartAsync(ctx, project.ProjectId, installer.Id);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, project.ProjectId, installer.Id);

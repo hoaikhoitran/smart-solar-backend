@@ -28,7 +28,7 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
             .Select(r => new SmartSolar.Modules.CustomerContracts.SurveyConclusion(r.Id, r.Version, r.Status, r.InstallationFeasibility, r.CompletedAt, r.TechnicianUserId,
                 r.RoofType, r.RoofMaterial, r.RoofCondition, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.ElectricalConnectionNotes, r.ProposedInverterLocation,
                 r.ProposedPanelLayoutNotes, r.Notes, r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
-                SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement, r.FireSafetySuitability, r.RequiredPermits, r.ConditionsConfirmedVersion))
+                SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement, r.FireSafetySuitability))
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<SurveyEvidenceRef>> ListSurveyEvidenceAsync(Guid surveyRequestId, CancellationToken cancellationToken)

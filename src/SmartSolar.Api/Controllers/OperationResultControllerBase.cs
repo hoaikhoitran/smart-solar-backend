@@ -70,9 +70,9 @@ public abstract class OperationResultControllerBase : ControllerBase
 
     /// <summary>410 for the retired Manager installation readiness decision and its read model (2026-12-12).</summary>
     protected IActionResult RetiredReadiness()
-        => RetiredV4("The Manager installation readiness approval was retired (2026-12-12): the technician confirms the site safety and starts when the contract is "
-            + "signed, the deposit verified, the survey valid and the required legal documents recorded.",
-            "Staff: GET /api/installation-projects/{projectId} (startConditions); technician: POST /api/technicians/me/installation-projects/{projectId}/safety-check and …/start");
+        => RetiredV4("The Manager installation readiness approval was retired (2026-12-12): the technician starts when the contract is signed, the deposit "
+            + "verified and the survey FEASIBLE.",
+            "Staff: GET /api/installation-projects/{projectId} (startConditions); technician: POST /api/technicians/me/installation-projects/{projectId}/start");
 
     /// <summary>410 for the retired refund routes: SmartSolar does not handle refunds in the application (2026-12-12).</summary>
     protected IActionResult RetiredRefund()

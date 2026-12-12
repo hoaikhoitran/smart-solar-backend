@@ -107,7 +107,7 @@ public sealed class AdminWarrantyController(WarrantyCatalogHandlers catalog) : O
 [Route("api/manager")]
 [Authorize(Roles = RoleCodes.Manager)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, ContractTechnicalReviewHandlers reviews, InstallationHandlers installations,
+public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, ContractTechnicalReviewHandlers reviews,
     WarrantyDiagnosisService diagnosis, EquipmentPickupHandlers pickups) : OperationResultControllerBase
 {
     /// <summary>Failed off-site repair without a contractual replacement: proposes a chargeable replacement item (quoted, agreed and paid before approval).</summary>
@@ -233,7 +233,7 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
 [Route("api/staff")]
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class StaffTechnicalReadController(WarrantyDiagnosisService diagnosis, InstallationHandlers installations) : OperationResultControllerBase
+public sealed class StaffTechnicalReadController(WarrantyDiagnosisService diagnosis) : OperationResultControllerBase
 {
     [HttpGet("after-sales/requests/{requestId:guid}/diagnosis")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]

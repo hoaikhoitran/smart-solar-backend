@@ -65,7 +65,7 @@ public sealed class TechnicianLedSalesE2ETests
 
         // 4. Installation by the technician (prerequisites satisfied by staff), completion report.
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, manager.Id);   // EVN / PCCC / structural documents verified by staff
-        var started = await ctx.Installations().StartProjectAsync(cart.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
+        var started = await ctx.Installations().StartProjectAsync(cart.TechnicianId, projectId, None);
         Assert.True(started.Succeeded, started.Message);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, cart.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, cart.TechnicianId)).Succeeded);

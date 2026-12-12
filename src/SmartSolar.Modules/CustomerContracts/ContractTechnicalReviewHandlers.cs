@@ -231,13 +231,11 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
         if (survey.MissingAssessment() is { Count: > 0 } missing)
             return OperationResult<bool>.Fail(ContractErrorCodes.SurveyNotFeasible,
                 "The mandatory technical assessment of the survey is incomplete: amend the survey first.", new { missingAssessment = missing });
-        if (survey.Blocks)
-            return Fail(ContractErrorCodes.SurveyNotFeasible,
-                "The technical survey concluded NOT_FEASIBLE (or an unsuitable structure / electrical connection / fire safety): revise the survey (amendment) before the contract can proceed.");
-        return survey.ConditionsConfirmed ? null
-            : OperationResult<bool>.Fail(ContractErrorCodes.SurveyConditionsNotConfirmed,
-                "The survey concluded with conditions: the technician confirms they are met (POST …/onsite-survey/conditions/confirm) before the contract proceeds.",
-                new { surveyVersion = survey.Version, confirmedVersion = survey.ConditionsConfirmedVersion });
+        return survey.Blocks
+            ? Fail(ContractErrorCodes.SurveyNotFeasible,
+                "The technical survey is not FEASIBLE (fire safety, roof structure or electrical connection not suitable, or an older conditional conclusion): "
+                + "the technician re-assesses the survey before the contract can proceed.")
+            : null;
     }
 
     private static string Fingerprint(CustomerContract c, IEnumerable<ContractWarrantyItem> schedule)
