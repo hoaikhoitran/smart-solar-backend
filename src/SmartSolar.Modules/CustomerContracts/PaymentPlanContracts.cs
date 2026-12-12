@@ -85,7 +85,7 @@ public sealed record SurveyConclusion(Guid ReportId, int Version, string Status,
     string? ElectricalConnectionNotes, string? ProposedInverterLocation, string? ProposedPanelLayoutNotes, string? Notes,
     string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
     string? FeasibilityReasons = null, string Source = OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement,
-    string? FireSafetySuitability = null, string? RequiredPermits = null, int? ConditionsConfirmedVersion = null)
+    string? FireSafetySuitability = null)
 {
     /// <summary>The mandatory technical assessment the contract finalization, the countersignature and the start need (empty = complete).</summary>
     public IReadOnlyList<string> MissingAssessment()
@@ -96,19 +96,14 @@ public sealed record SurveyConclusion(Guid ReportId, int Version, string Status,
         if (StructuralSuitability is null) missing.Add("structuralSuitability");
         if (ElectricalSuitability is null) missing.Add("electricalSuitability");
         if (UsableAreaM2 is null) missing.Add("usableAreaM2");
-        if (Feasibility is "NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS" && string.IsNullOrWhiteSpace(FeasibilityReasons)) missing.Add("feasibilityReasons");
+        if (Feasibility is "NOT_FEASIBLE" && string.IsNullOrWhiteSpace(FeasibilityReasons)) missing.Add("feasibilityReasons");
         return missing;
     }
 
-    public bool Blocks => Feasibility == "NOT_FEASIBLE" || StructuralSuitability == "NOT_SUITABLE" || ElectricalSuitability == "NOT_SUITABLE"
-                          || FireSafetySuitability == "NOT_SUITABLE";
-
-    /// <summary>A conditional conclusion (FEASIBLE_WITH_CONDITIONS or an assessment SUITABLE_WITH_CONDITIONS).</summary>
-    public bool HasConditions => OnSiteSurveys.OnSiteSurveyHandlers.HasConditions(Feasibility, StructuralSuitability, ElectricalSuitability, FireSafetySuitability);
-
-    /// <summary>No condition, or the technician confirmed them met for this very survey version.</summary>
-    public bool ConditionsConfirmed => !HasConditions || ConditionsConfirmedVersion == Version;
-
-    /// <summary>The legal documents the technician assessed as needed (null = not assessed: an older report, every document is then required).</summary>
-    public IReadOnlyList<string>? Permits => OnSiteSurveys.OnSiteSurveyVocabulary.ParsePermits(RequiredPermits);
+    /// <summary>
+    /// Not FEASIBLE: concluded NOT_FEASIBLE, a criterion NOT_SUITABLE, or a conditional conclusion of an older report (FEASIBLE_WITH_CONDITIONS /
+    /// SUITABLE_WITH_CONDITIONS are never treated as feasible: the technician re-assesses the survey).
+    /// </summary>
+    public bool Blocks => Feasibility != "FEASIBLE"
+                          || new[] { StructuralSuitability, ElectricalSuitability, FireSafetySuitability }.Any(s => s is "NOT_SUITABLE" or "SUITABLE_WITH_CONDITIONS");
 }

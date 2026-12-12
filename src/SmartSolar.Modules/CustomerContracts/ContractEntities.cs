@@ -311,8 +311,6 @@ public static class ContractErrorCodes
     public const string WarrantyPolicyMissing = "CONTRACT_WARRANTY_POLICY_MISSING";
     /// <summary>The technical survey is not completed or concluded NOT_FEASIBLE (409).</summary>
     public const string SurveyNotFeasible = "CONTRACT_SURVEY_NOT_FEASIBLE";
-    /// <summary>The survey concluded with conditions that the technician has not confirmed as met for the current survey version (409).</summary>
-    public const string SurveyConditionsNotConfirmed = "CONTRACT_SURVEY_CONDITIONS_NOT_CONFIRMED";
     /// <summary>A payment of the deposit is open: cancel it before changing the approved contract (409).</summary>
     public const string PaymentOpen = "CONTRACT_PAYMENT_OPEN";
     /// <summary>A contract is created only from an installation quotation whose payment was verified (409).</summary>

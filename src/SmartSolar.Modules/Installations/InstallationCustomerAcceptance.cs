@@ -73,11 +73,7 @@ public sealed partial class InstallationHandlers
             var from = p.Status;
             if (decision == CustomerAcceptanceDecisions.Accept)
             {
-                var open = (await unitOfWork.GetChecklistAsync(projectId, false, token))
-                    .Where(i => i.IsRequired && i.Status is not (ChecklistStatuses.Satisfied or ChecklistStatuses.NotApplicable)).Select(i => i.Code).ToList();
-                if (open.Count > 0)
-                    return OperationResult<bool>.Fail(InstallationErrorCodes.ChecklistIncomplete,
-                        "SmartSolar must still complete required paperwork (grid / fire safety / structural) before the installation can be accepted.", new { missing = open });
+                // No paperwork gate (2026-12-12): the legal-document checklist was retired; older checklist rows are history only.
                 if (await EquipmentComparisonAsync(p, token) is { Status: EquipmentComparisonStatuses.ApprovalRequired } comparison)
                     return OperationResult<bool>.Fail(InstallationErrorCodes.SubstitutionApprovalRequired,
                         "The installed equipment differs from the contract and SmartSolar has not approved the difference yet.", new { differences = comparison.Differences });

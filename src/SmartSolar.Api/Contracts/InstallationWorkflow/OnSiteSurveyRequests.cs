@@ -8,10 +8,7 @@ public sealed record OnSiteSurveyRequest(
     string? InstallationFeasibility, string? ProposedInverterLocation, string? ProposedPanelLayoutNotes, decimal? MeasuredLatitude,
     decimal? MeasuredLongitude, string? Notes, IReadOnlyList<ObstacleRequest>? Obstacles, BillOfMaterialsRequest? BillOfMaterials = null,
     string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
-    string? FeasibilityReasons = null, string? FireSafetySuitability = null, IReadOnlyList<string>? RequiredPermits = null);
-
-/// <summary>Confirmation that the conditions of a conditional survey conclusion are met: the survey <c>revision</c> and how they are met.</summary>
-public sealed record SurveyConditionsConfirmRequest(int Revision, string? Note);
+    string? FeasibilityReasons = null, string? FireSafetySuitability = null);
 
 /// <summary>A catalog product and its quantity in the product's unit. There is deliberately no price field.</summary>
 public sealed record BillOfMaterialsItemRequest(Guid ProductId, decimal Quantity);

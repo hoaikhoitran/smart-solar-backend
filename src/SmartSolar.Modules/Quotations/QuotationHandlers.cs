@@ -92,9 +92,9 @@ public sealed partial class QuotationHandlers(IQuotationUnitOfWork unitOfWork, F
         if (IsClosedRequest(source.SurveyRequestStatus)) return RequestClosedError<QuotationView>();
         if (source.OnSiteSurveyStatus != "COMPLETED" || source.OnSiteSurveyReportId is null)
             return OperationResult<QuotationView>.Fail(QuotationErrorCodes.SurveyNotCompleted, "The on-site survey must be completed before quoting.");
-        if ((await unitOfWork.GetSurveyBasisAsync(surveyRequestId, cancellationToken))?.InstallationFeasibility == "NOT_FEASIBLE")
+        if ((await unitOfWork.GetSurveyBasisAsync(surveyRequestId, cancellationToken))?.InstallationFeasibility != "FEASIBLE")
             return OperationResult<QuotationView>.Fail(QuotationErrorCodes.SurveyNotFeasible,
-                "The on-site survey concluded the installation is NOT_FEASIBLE; no installation quotation can be made. Amend the survey if that was wrong.");
+                "The on-site survey is not FEASIBLE; no installation quotation can be made. Amend the survey if that was wrong.");
 
         var existing = await unitOfWork.ListBySurveyRequestAsync(surveyRequestId, cancellationToken);
         if (existing.Any(q => q.Status == QuotationStatuses.Draft))

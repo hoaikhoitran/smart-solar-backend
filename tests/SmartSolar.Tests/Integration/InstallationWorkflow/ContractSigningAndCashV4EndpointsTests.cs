@@ -387,7 +387,7 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         Assert.True(planned.Succeeded, planned.ErrorCode + " " + planned.Message);
         var projectId = planned.Value!.ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, flow.TechnicianId)).Succeeded);
         Assert.True((await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "Done", null, None)).Succeeded);

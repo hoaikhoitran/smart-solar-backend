@@ -82,16 +82,13 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
                 request.AdditionalFileIds, request.Revision), cancellationToken))
             : UnauthorizedFailure();
 
-    /// <summary>
-    /// Conditional conclusion (FEASIBLE_WITH_CONDITIONS / SUITABLE_WITH_CONDITIONS): confirms the conditions are met for the current survey version (required before
-    /// the contract is finalized). Idempotent for the same version.
-    /// </summary>
+    /// <summary>Retired (2026-12-12): conditional conclusions no longer exist (each criterion is SUITABLE or NOT_SUITABLE).</summary>
     [HttpPost("conditions/confirm")]
     [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
-    public async Task<IActionResult> ConfirmConditions(Guid appointmentId, [FromBody] SurveyConditionsConfirmRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await handlers.ConfirmConditionsAsync(new ConfirmSurveyConditionsCommand(user, appointmentId, request.Revision, request.Note), cancellationToken))
-            : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult ConfirmConditions(Guid appointmentId)
+        => RetiredV4("Conditional survey conclusions were retired (2026-12-12): the technician marks fire safety, roof structure and electrical connection "
+            + "SUITABLE or NOT_SUITABLE and the conclusion is derived.", "PUT / POST …/onsite-survey (fireSafetySuitability, structuralSuitability, electricalSuitability)");
 
     internal static OnSiteSurveyData ToData(OnSiteSurveyRequest r) => new(
         r.RoofType, r.RoofMaterial, r.RoofLengthM, r.RoofWidthM, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.RoofCondition,
@@ -103,7 +100,7 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
                 bom.ServiceItems?.Select(i => new BillOfMaterialsItem(i.ProductId, i.Quantity)).ToList(), bom.InstallationNotes)
             : null,
         r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
-        r.FireSafetySuitability, r.RequiredPermits);
+        r.FireSafetySuitability);
 }
 
 /// <summary>Sales (owner of the request) and Managers/Admins: read the completed on-site survey.</summary>

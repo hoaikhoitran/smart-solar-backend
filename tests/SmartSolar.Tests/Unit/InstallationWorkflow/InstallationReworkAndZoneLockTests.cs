@@ -180,16 +180,13 @@ public sealed class InstallationReworkAndZoneLockTests
         var (_, project, tech, _) = await ScheduledAsync(ctx);
         ctx.Clock.Now = At(17, 0, Wed).ToUniversalTime();                  // the Wed 08:00–17:00 interval just ended
 
-        // Not blocked by time any more: only the documents decide.
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await ctx.Installations().StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await ctx.Installations().GetForTechnicianAsync(tech, project.ProjectId, None)).Value!.StartBlockedReason);
-
+        // Not blocked by time: only the start conditions decide (contract, deposit, FEASIBLE survey).
         await SatisfyPrerequisitesAsync(ctx, project.ProjectId);
         ctx.Clock.Now = At(9, 0, Wed).AddDays(2).ToUniversalTime();         // two days after the planned interval
-        // Only the technician's on-site safety confirmation remains (no time limit, no Manager approval); the start carries it.
+        // No time limit, no checklist, no safety confirmation, no Manager approval: the technician can start.
         var view = (await ctx.Installations().GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
-        Assert.Equal((false, InstallationErrorCodes.SiteSafetyNotConfirmed), (view.CanStart, view.StartBlockedReason));
-        var started = await ctx.Installations().StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
+        Assert.Equal((true, (string?)null), (view.CanStart, view.StartBlockedReason));
+        var started = await ctx.Installations().StartProjectAsync(tech, project.ProjectId, None);
         Assert.True(started.Succeeded, started.Message);
         Assert.Equal(InstallationStatuses.InProgress, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync()).Status);
     }

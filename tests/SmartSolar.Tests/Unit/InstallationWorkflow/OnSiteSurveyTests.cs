@@ -16,11 +16,9 @@ public sealed class OnSiteSurveyTests
         "FLAT_CONCRETE", "CONCRETE", 12m, 8m, 80m, 10m, 180m, "GOOD", "Main cabinet 63A, space for breaker", "Single phase", "FEASIBLE",
         "Garage wall", "Two rows facing south", 10.765300m, 106.603700m, "Ladder access from the back",
         obstacles ?? [new ObstacleInput("WATER_TANK", "Inox tank", 1.5m, 2m)],
-        // The technician's full technical assessment (2026-12-12): structure, connection, fire safety, construction safety and the legal documents this site
-        // needs (all three here, so the document rules stay exercised).
+        // The technician's three criteria (2026-12-12): fire safety, roof structure, electrical connection — all SUITABLE (the backend derives FEASIBLE).
         StructuralSuitability: "SUITABLE", ElectricalSuitability: "SUITABLE", FireSafetySuitability: "SUITABLE",
-        SafetyRequirements: "Work at height with harness; isolate the main breaker before connecting",
-        RequiredPermits: ["GRID_CONNECTION_APPROVAL", "FIRE_SAFETY_APPROVAL", "STRUCTURAL_ASSESSMENT"]);
+        SafetyRequirements: "Work at height with harness; isolate the main breaker before connecting");
 
     private static async Task<(InstallationWorkflowTestContext Ctx, ConfirmedSurvey Survey)> ReadyAsync()
     {

@@ -17,8 +17,6 @@ public sealed record ReturnToReworkRequest(string? Reason, int? ExpectedRevision
 /// <summary>Manager approval of the installed equipment's differences from the contract (reason required).</summary>
 public sealed record SubstitutionApprovalRequest(string? Reason, int? ExpectedRevision);
 
-public sealed record ChecklistRequest(int Revision, bool IsRequired, string? Status, Guid? EvidenceFileId, string? Note);
-
 /// <summary>Technician accept: <c>expectedRevision</c> is optional.</summary>
 public sealed record AcceptAssignmentRequest(int? ExpectedRevision);
 
@@ -108,9 +106,3 @@ public sealed record CollectionActivityRequest(string? Kind, string? Channel, st
     int? ExpectedRevision);
 
 public sealed record CollectionDecisionRequest(string? Reason, int? ExpectedRevision);
-
-/// <summary>On-site safety check / start confirmation: the site is safe and matches the survey; a note (required otherwise); up to 10 verified photo ids.</summary>
-public sealed record SiteSafetyCheckRequest(bool SiteSafe, bool MatchesSurvey, string? Note, IReadOnlyList<Guid>? EvidenceFileIds)
-{
-    public SmartSolar.Modules.Installations.SiteSafetyCheckInput ToInput() => new(SiteSafe, MatchesSurvey, Note, EvidenceFileIds);
-}

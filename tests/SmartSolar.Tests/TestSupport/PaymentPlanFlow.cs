@@ -133,7 +133,7 @@ public static class PaymentPlanFlow
         Assert.Equal(InstallationScheduleStatuses.Confirmed, schedule.Status);
         var projectId = schedule.ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        var started = await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
+        var started = await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None);
         Assert.True(started.Succeeded, started.Message);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, flow.TechnicianId)).Succeeded);

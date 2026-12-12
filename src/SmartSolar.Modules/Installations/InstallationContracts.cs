@@ -97,7 +97,7 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<IReadOnlyList<PaidContractSource>> ListPaidContractsWithoutProjectAsync(CancellationToken cancellationToken);
     Task<InstallationProject?> FindProjectAsync(Guid projectId, bool track, CancellationToken cancellationToken);
 
-    /// <summary>The survey request's latest on-site survey assessment (start conditions and required legal documents).</summary>
+    /// <summary>The survey request's latest on-site survey assessment (the start needs it FEASIBLE).</summary>
     Task<CustomerContracts.SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
     /// <summary>Verified on-site survey attachments of the request: reusable as checklist documents (no duplicate upload).</summary>

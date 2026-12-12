@@ -631,7 +631,7 @@ public sealed class InstallationAssetCorrectionTests
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
         await AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         var panel = w.Cart.Catalog.Panel.Id;
         var registered = await LegacyOverRegisteredAsync(ctx, projectId, flow.TechnicianId,
