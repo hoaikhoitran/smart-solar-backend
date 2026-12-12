@@ -28,9 +28,17 @@ public sealed record PurchaseRequest(
     int? Quantity = null,
     IReadOnlyList<PurchaseTargetAssetRequest>? TargetAssets = null,
     Guid? RenewsSubscriptionId = null,
-    Guid? WarrantyExtensionPackageId = null);
+    Guid? WarrantyExtensionPackageId = null,
+    string? OffSiteDisclosureToken = null,
+    bool OffSiteDisclosureAcknowledged = false);
 
 public sealed record PurchaseTargetAssetRequest(Guid AssetId, int Units);
+
+/// <summary>Customer: the panels whose off-site disclosure is requested (null / empty = every operational panel of the contract).</summary>
+public sealed record PackageDisclosureRequest(IReadOnlyList<Guid>? AssetIds);
+
+/// <summary>Customer: acknowledges the disclosure (token) of exactly these panels; <c>acknowledged</c> must be true (never preselected by the client).</summary>
+public sealed record PackageDisclosureAcknowledgementRequest(IReadOnlyList<Guid>? AssetIds, string? DisclosureToken, bool Acknowledged);
 
 /// <summary>
 /// Technician order of ONE per-panel package for the installation's customer (2026-12-12): disaster protection or warranty extension. Quantity / targetAssets as

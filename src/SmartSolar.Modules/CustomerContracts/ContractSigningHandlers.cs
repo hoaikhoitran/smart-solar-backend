@@ -55,7 +55,7 @@ public static class SigningStates
 /// </summary>
 public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarrantyUnitOfWork warranty, FileService files, ContractTechnicalReviewHandlers reviews,
     WorkingCalendar calendar, TimeProvider time, Installations.IContractPaidFollowUp? readyFollowUp = null, ContractFinalDocumentService? finalDocuments = null,
-    ContractDocumentOptions? documentOptions = null)
+    ContractDocumentOptions? documentOptions = null, PaymentPlanOptions? paymentPlan = null)
 {
     public const string StatementVersion = "CONTRACT-SIGNING-V3-2026-12-11";
     public const string Disclaimer =
@@ -493,7 +493,8 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
     {
         var view = (await reviews.GetAsync(ContractReviewer.Staff, c.CustomerUserId, c.Id, token)).Value!;
         var installments = await contracts.GetInstallmentsAsync(c.Id, false, token);
-        return SigningContentSerializer.Build(c, view, schedule, installments, documentOptions?.Company ?? new CompanyIdentity(), StatementVersion, Disclaimer);
+        return SigningContentSerializer.Build(c, view, schedule, installments, documentOptions?.Company ?? new CompanyIdentity(), StatementVersion, Disclaimer,
+            paymentPlan?.EffectiveBalanceDueHours ?? PaymentPlanCalculator.MaxBalanceDueHours);
     }
 
     private static OperationResult<bool> DocumentChanged(string currentHash, int? approvedRevision)

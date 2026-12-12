@@ -26,12 +26,12 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     public async Task<ContractFacts?> GetContractAsync(Guid contractId, CancellationToken cancellationToken)
     {
         var contract = await Db.CustomerContracts.AsNoTracking().Where(c => c.Id == contractId)
-            .Select(c => new { c.Id, c.CustomerUserId, c.Status, c.PaymentPlan, c.PaidAt }).FirstOrDefaultAsync(cancellationToken);
+            .Select(c => new { c.Id, c.CustomerUserId, c.Status, c.PaymentPlan, c.PaidAt, c.ContractNumber }).FirstOrDefaultAsync(cancellationToken);
         if (contract is null) return null;
         var project = await Db.InstallationProjects.AsNoTracking().Where(p => p.ContractId == contractId)
             .Select(p => new { p.Id, p.Status, p.HandoverAt }).FirstOrDefaultAsync(cancellationToken);
         return new ContractFacts(contract.Id, contract.CustomerUserId, contract.Status, project?.Id, project?.Status, project?.HandoverAt, contract.PaymentPlan,
-            contract.PaidAt);
+            contract.PaidAt, contract.ContractNumber);
     }
 
     public async Task<string?> GetSiteAddressAsync(Guid propertySiteId, CancellationToken cancellationToken)
@@ -78,9 +78,53 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<EquipmentPickupReceipt>> ListPickupReceiptsByIdsAsync(IReadOnlyCollection<Guid> receiptIds, CancellationToken cancellationToken)
+    {
+        var ids = receiptIds.Distinct().ToList();
+        return ids.Count == 0 ? [] : await Db.EquipmentPickupReceipts.AsNoTracking().Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PackageDisclosureAcknowledgement>> ListDisclosureAcknowledgementsAsync(Guid contractId, bool track,
+        CancellationToken cancellationToken)
+    {
+        var query = Db.Set<PackageDisclosureAcknowledgement>().Where(a => a.ContractId == contractId);
+        return await (track ? query : query.AsNoTracking()).OrderByDescending(a => a.AcknowledgedAt).ToListAsync(cancellationToken);
+    }
+
     public Task<bool> HasEquipmentOffSiteAsync(Guid requestId, CancellationToken cancellationToken)
         => Db.EquipmentPickupItems.AsNoTracking().Join(Db.EquipmentPickupReceipts.AsNoTracking().Where(r => r.RequestId == requestId), i => i.ReceiptId, r => r.Id, (i, _) => i)
             .AnyAsync(i => i.Status == PickupItemStatuses.UnderRepair, cancellationToken);
+
+    public async Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesAsync(IReadOnlyCollection<Guid> pickupItemIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = pickupItemIds.Distinct().ToList();
+        if (ids.Count == 0) return [];
+        var requests = await Db.SurveyRequests.AsNoTracking()
+            .Where(s => s.OriginPickupItemId != null && ids.Contains(s.OriginPickupItemId.Value))
+            .Select(s => new { s.Id, PickupItemId = s.OriginPickupItemId!.Value, ServiceRequestId = s.OriginServiceRequestId!.Value, s.Status, s.SubmittedAt })
+            .ToListAsync(cancellationToken);
+        if (requests.Count == 0) return [];
+        var requestIds = requests.Select(r => r.Id).ToList();
+        var appointments = await Db.TechnicianAppointments.AsNoTracking()
+            .Where(a => a.SurveyRequestId != null && requestIds.Contains(a.SurveyRequestId.Value))
+            .Select(a => new { SurveyRequestId = a.SurveyRequestId!.Value, a.Id, a.AssignedTechnicianUserId, a.Status, a.CreatedAt })
+            .ToListAsync(cancellationToken);
+        var quotations = await Db.Quotations.AsNoTracking().Where(q => requestIds.Contains(q.SurveyRequestId))
+            .Select(q => new { q.Id, q.SurveyRequestId, q.Status, q.Version }).ToListAsync(cancellationToken);
+        var quotationIds = quotations.Select(q => q.Id).ToList();
+        var contracts = await Db.CustomerContracts.AsNoTracking().Where(c => quotationIds.Contains(c.QuotationId))
+            .Select(c => new { c.Id, c.QuotationId, c.ContractNumber, c.Status, c.CreatedAt }).ToListAsync(cancellationToken);
+        return requests.OrderByDescending(r => r.SubmittedAt).Select(r =>
+        {
+            var appointment = appointments.Where(a => a.SurveyRequestId == r.Id).OrderByDescending(a => a.CreatedAt).FirstOrDefault();
+            var quotation = quotations.Where(q => q.SurveyRequestId == r.Id).OrderByDescending(q => q.Version).FirstOrDefault();
+            var contract = quotation is null ? null
+                : contracts.Where(c => quotations.Any(q => q.SurveyRequestId == r.Id && q.Id == c.QuotationId)).OrderByDescending(c => c.CreatedAt).FirstOrDefault();
+            return new ReplacementPurchaseFact(r.Id, r.PickupItemId, r.ServiceRequestId, r.Status.ToString(), appointment?.Id, appointment?.AssignedTechnicianUserId,
+                appointment?.Status, quotation?.Id, quotation?.Status, contract?.Id, contract?.ContractNumber, contract?.Status, r.SubmittedAt);
+        }).ToList();
+    }
 
     public Task<int> TakeUnitFromLotAsync(Guid lotAssetId, int expectedQuantity, CancellationToken cancellationToken)
         => Db.InstalledAssets.Where(a => a.Id == lotAssetId && a.SerialNumber == null && a.Quantity == expectedQuantity && expectedQuantity > 1)

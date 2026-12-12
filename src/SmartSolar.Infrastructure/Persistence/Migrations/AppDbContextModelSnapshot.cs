@@ -1111,6 +1111,104 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.PackageDisclosureAcknowledgement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("acknowledged_at");
+
+                    b.Property<Guid>("AcknowledgedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("acknowledged_by_user_id");
+
+                    b.Property<string>("AssetIds")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("asset_ids");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<Guid?>("ConsumedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("consumed_by_user_id");
+
+                    b.Property<Guid>("ContractId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_id");
+
+                    b.Property<Guid>("CustomerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_user_id");
+
+                    b.Property<string>("DisclosureHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("disclosure_hash");
+
+                    b.Property<string>("DisclosureJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("disclosure_json");
+
+                    b.Property<string>("DisclosureVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("disclosure_version");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<Guid?>("PaymentAttemptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_attempt_id");
+
+                    b.Property<string>("Statement")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("statement");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentAttemptId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_package_disclosure_ack_attempt")
+                        .HasFilter("payment_attempt_id IS NOT NULL");
+
+                    b.HasIndex("ContractId", "AcknowledgedAt")
+                        .HasDatabaseName("ix_package_disclosure_ack_contract");
+
+                    b.ToTable("service_package_disclosure_acknowledgement", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_package_disclosure_ack_channel", "channel IN ('CUSTOMER_APP', 'CUSTOMER_PURCHASE')");
+
+                            t.HasCheckConstraint("ck_package_disclosure_ack_consumed", "(consumed_at IS NULL) = (payment_attempt_id IS NULL) AND (consumed_at IS NULL) = (consumed_by_user_id IS NULL)");
+
+                            t.HasCheckConstraint("ck_package_disclosure_ack_customer", "acknowledged_by_user_id = customer_user_id");
+
+                            t.HasCheckConstraint("ck_package_disclosure_ack_expiry", "expires_at > acknowledged_at");
+
+                            t.HasCheckConstraint("ck_package_disclosure_ack_hash", "length(disclosure_hash) = 64");
+                        });
+                });
+
             modelBuilder.Entity("SmartSolar.Modules.AfterSales.RefundRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8575,6 +8673,14 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(30)")
                         .HasColumnName("contact_phone");
 
+                    b.Property<Guid?>("OriginPickupItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("origin_pickup_item_id");
+
+                    b.Property<Guid?>("OriginServiceRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("origin_service_request_id");
+
                     b.Property<Guid?>("PreSurveyId")
                         .HasColumnType("uuid")
                         .HasColumnName("pre_survey_id");
@@ -8614,6 +8720,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ClosedByUserId");
 
+                    b.HasIndex("OriginServiceRequestId");
+
                     b.HasIndex("PreSurveyId")
                         .IsUnique();
 
@@ -8626,6 +8734,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasFilter("source = 'DIRECT_BOOKING' AND status IN ('Pending', 'Scheduled')");
 
+                    b.HasIndex(new[] { "OriginPickupItemId" }, "ux_survey_request_open_replacement_purchase")
+                        .IsUnique()
+                        .HasFilter("origin_pickup_item_id IS NOT NULL AND status NOT IN ('Cancelled', 'Closed')");
+
                     b.ToTable("survey_request", null, t =>
                         {
                             t.HasCheckConstraint("ck_survey_request_closed_fields", "status <> 'Closed' OR (closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL AND closure_reason_code IS NOT NULL)");
@@ -8634,7 +8746,9 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_survey_request_closure_terminal", "closed_at IS NULL OR status IN ('Cancelled', 'Closed')");
 
-                            t.HasCheckConstraint("ck_survey_request_source", "source IN ('PRE_SURVEY', 'DIRECT_BOOKING')");
+                            t.HasCheckConstraint("ck_survey_request_replacement_origin", "(source = 'REPLACEMENT_PURCHASE') = (origin_pickup_item_id IS NOT NULL AND origin_service_request_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_survey_request_source", "source IN ('PRE_SURVEY', 'DIRECT_BOOKING', 'REPLACEMENT_PURCHASE')");
 
                             t.HasCheckConstraint("ck_survey_request_source_pre_survey", "(source = 'PRE_SURVEY') = (pre_survey_id IS NOT NULL)");
 
@@ -11311,6 +11425,22 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_maintenance_entitlement_subscription");
                 });
 
+            modelBuilder.Entity("SmartSolar.Modules.AfterSales.PackageDisclosureAcknowledgement", b =>
+                {
+                    b.HasOne("SmartSolar.Modules.CustomerContracts.CustomerContract", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_package_disclosure_ack_contract");
+
+                    b.HasOne("SmartSolar.Modules.Payments.PaymentAttempt", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentAttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_package_disclosure_ack_payment_attempt");
+                });
+
             modelBuilder.Entity("SmartSolar.Modules.AfterSales.RefundRecord", b =>
                 {
                     b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
@@ -13079,6 +13209,18 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ClosedByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_survey_request_closed_by");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.EquipmentPickupItem", null)
+                        .WithMany()
+                        .HasForeignKey("OriginPickupItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_survey_request_origin_pickup_item");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
+                        .WithMany()
+                        .HasForeignKey("OriginServiceRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_survey_request_origin_service_request");
 
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.PreSurvey", "PreSurvey")
                         .WithOne("SurveyRequest")

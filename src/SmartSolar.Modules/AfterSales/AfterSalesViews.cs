@@ -52,7 +52,8 @@ public sealed record PickupItemView(Guid PickupItemId, Guid AssetId, Guid Servic
     string? ReplacementFunding = null, string? ReplacementEligibilityResult = null, DateTimeOffset? UnrepairedReturnAuthorizedAt = null,
     string? UnrepairedReturnReason = null, DateTimeOffset? ReturnReadyAt = null, DateTimeOffset? ReturnBookedAt = null, DateTimeOffset? ReturnPreferredStartsAt = null,
     DateTimeOffset? HandedBackAt = null, DateTimeOffset? ReturnAcknowledgedAt = null, string? ReturnKind = null, bool CanBookReturn = false,
-    bool ReturnReceiptConfirmationRequired = false, Guid? ReturnBookingId = null, string? ReplacementBasis = null);
+    bool ReturnReceiptConfirmationRequired = false, Guid? ReturnBookingId = null, string? ReplacementBasis = null,
+    ReplacementPurchaseFact? ReplacementPurchase = null);
 
 /// <summary>What the customer gets back from an off-site repair (derived): the repaired original, the approved replacement, or the original unrepaired.</summary>
 public static class ReturnKinds
@@ -183,6 +184,9 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         var visits = (await data.ListVisitsAsync(r.Id, false, token)).ToDictionary(v => v.Id);
         // A scheduled / started visit returns the ready devices: no separate booking meanwhile.
         var openVisit = visits.Values.Any(v => v.Status is VisitStatuses.Scheduled or VisitStatuses.InProgress);
+        // Paid replacement purchases (new contracts) opened from these devices: the latest one per device (traceability to the new Flow 2 lifecycle).
+        var purchases = (await data.ListReplacementPurchasesAsync(items.SelectMany(g => g).Select(i => i.Id).ToList(), token))
+            .GroupBy(p => p.PickupItemId).ToDictionary(g => g.Key, g => g.First());
         var technicians = receipts.Select(x => visits.TryGetValue(x.VisitId, out var v) ? v.TechnicianUserId : null).OfType<Guid>().Distinct().ToList();
         var names = await data.GetUserNamesAsync(technicians, token);
         var address = await data.GetSiteAddressAsync(r.PropertySiteId, token);
@@ -190,7 +194,8 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         {
             var technician = visits.TryGetValue(x.VisitId, out var visit) && visit.TechnicianUserId is { } t ? t : Guid.Empty;
             var devices = items[x.Id].Select(i => PickupItem(i, coverage.GetValueOrDefault(i.ServiceItemId) ?? ItemCoverages.Pending, x.Status, forStaff,
-                serviceItems.TryGetValue(i.ServiceItemId, out var serviceItem) ? serviceItem : null, openVisit)).ToList();
+                serviceItems.TryGetValue(i.ServiceItemId, out var serviceItem) ? serviceItem : null, openVisit)
+                with { ReplacementPurchase = purchases.GetValueOrDefault(i.Id) }).ToList();
             return new PickupReceiptView(x.Id, x.ReceiptNumber, r.Id, r.RequestNumber, x.VisitId, r.CustomerUserId, r.ProjectId, r.PropertySiteId,
                 address, technician, names.GetValueOrDefault(technician), x.Purpose, x.DestinationType, x.DestinationName, x.ManufacturerReference, L(x.ExpectedReturnAt),
                 x.Notes, x.Status, L(x.PickedUpAt), L(x.TechnicianAcknowledgedAt), L(x.CustomerAcknowledgedAt), x.CustomerAcknowledgementNote, L(x.CancelledAt),

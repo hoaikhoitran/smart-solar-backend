@@ -122,30 +122,49 @@ public static class PaymentPlanCalculator
         },
     ];
 
+    private static readonly System.Globalization.CultureInfo Vi = System.Globalization.CultureInfo.GetCultureInfo("vi-VN");
+
     /// <summary>
-    /// Payment and ownership clauses generated into the contract text (business wording; marked with the terms version so Legal can approve or
-    /// replace it). They state facts of this contract only and decide nothing legal (no forfeiture, penalty or repossession is stated).
+    /// Payment and ownership clauses generated into the contract text (business wording; the terms version stays on the contract for Legal, it is not
+    /// printed). They state facts of this contract only and decide nothing legal (no forfeiture, penalty or repossession is stated). 2026-12-13: the deposit
+    /// is payable after BOTH signatures (V4), cash is handed to and confirmed by the installation's technician (V4), amounts in Vietnamese format.
     /// </summary>
     public static string Clauses(InstallmentSplit split, PaymentPlanOptions options) =>
         $"""
-        ĐIỀU KHOẢN THANH TOÁN ({options.TermsVersion})
-        1. Tổng giá trị hợp đồng: {split.Total:N0} VND, thanh toán 2 đợt.
-        2. Đợt 1 ({split.DepositPercent:0}%): {split.Deposit:N0} VND, thanh toán trước khi ký hợp đồng giấy. Khoản này là khoản thanh toán trước một phần giá trị hợp đồng; tính chất pháp lý (có hay không phải là đặt cọc theo Điều 328 BLDS 2015) theo kết luận của bộ phận pháp chế.
-        3. Đợt 2 ({100m - split.DepositPercent:0}%): {split.Balance:N0} VND, thanh toán trong vòng {options.EffectiveBalanceDueHours} giờ kể từ thời điểm khách hàng nghiệm thu công trình trên hệ thống.
-        4. Hình thức: chuyển khoản qua mã QR PayOS hoặc tiền mặt có phiếu thu của SmartSolar. Nhân viên kỹ thuật không được nhận xác nhận thanh toán thay công ty.
+        ĐIỀU KHOẢN THANH TOÁN
+        1. Tổng giá trị hợp đồng: {split.Total.ToString("N0", Vi)} VND, thanh toán 2 đợt.
+        2. Đợt 1 – đặt cọc {split.DepositPercent:0}%: {split.Deposit.ToString("N0", Vi)} VND, thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng. Khoản này là khoản thanh toán trước một phần giá trị hợp đồng; tính chất pháp lý (có hay không phải là đặt cọc theo Điều 328 BLDS 2015) theo kết luận của bộ phận pháp chế.
+        3. Đợt 2 – {100m - split.DepositPercent:0}% còn lại: {split.Balance.ToString("N0", Vi)} VND, thanh toán trong vòng {options.EffectiveBalanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình trên hệ thống.
+        4. Hình thức: chuyển khoản qua mã QR PayOS, hoặc tiền mặt trả trực tiếp cho kỹ thuật viên SmartSolar phụ trách công trình và được xác nhận trên hệ thống.
         ĐIỀU KIỆN NGHIỆM THU
         5. Khách hàng nghiệm thu hoặc yêu cầu sửa chữa (kèm lý do) trên ứng dụng sau khi kỹ thuật viên báo hoàn thành; kỹ thuật viên không nghiệm thu thay khách hàng.
         BẢO LƯU QUYỀN SỞ HỮU
         6. Thiết bị thuộc quyền sở hữu của SmartSolar cho đến khi khách hàng thanh toán đủ hai đợt (bảo lưu quyền sở hữu theo Điều 331–332 BLDS 2015 — nội dung chờ pháp chế phê duyệt). Việc chậm thanh toán được xử lý theo thỏa thuận và quy định pháp luật; hệ thống không tự động thu hồi tài sản hay khấu trừ khoản đã thanh toán.
         """;
 
+    /// <summary>
+    /// Corrects the known legacy sentences of the generated payment clauses in an UNSIGNED draft that is being finalized (2026-12-13): the technical terms
+    /// version is removed from the heading, the deposit timing says "after both parties sign" (V4) instead of "before signing the paper contract", and the
+    /// payment-method sentence states the V4 direct technician cash confirmation. Amounts, the legal-review notes and every other clause are kept exactly.
+    /// Signed or frozen content is never passed here.
+    /// </summary>
+    public static string ModernizeLegacyClauses(string terms)
+    {
+        var text = System.Text.RegularExpressions.Regex.Replace(terms, @"ĐIỀU KHOẢN THANH TOÁN \([A-Z0-9_]+\)", "ĐIỀU KHOẢN THANH TOÁN");
+        text = text.Replace(", thanh toán trước khi ký hợp đồng giấy.", ", thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng.", StringComparison.Ordinal);
+        text = text.Replace("4. Hình thức: chuyển khoản qua mã QR PayOS hoặc tiền mặt có phiếu thu của SmartSolar. Nhân viên kỹ thuật không được nhận xác nhận thanh toán thay công ty.",
+            "4. Hình thức: chuyển khoản qua mã QR PayOS, hoặc tiền mặt trả trực tiếp cho kỹ thuật viên SmartSolar phụ trách công trình và được xác nhận trên hệ thống.",
+            StringComparison.Ordinal);
+        return text;
+    }
+
     /// <summary>Breakdown clauses of a contract with bundled per-panel service packages (every amount is inside the 30/70 total above).</summary>
     public static string PackageClauses(decimal installationTotal, IReadOnlyCollection<ContractServicePackage> packages, InstallmentSplit split)
     {
         var items = string.Join("\n", packages.Select((p, i) =>
-            $"7.{i + 1}. {(p.Kind == ServicePackageKindNames.Maintenance ? "Gói bảo trì" : "Gói bảo vệ thiên tai")} \"{p.PackageName}\": {p.UnitPrice:N0} VND/tấm pin × {p.Quantity} tấm = {p.TotalAmount:N0} VND, thời hạn {p.DurationMonths} tháng."));
+            $"7.{i + 1}. {(p.Kind == ServicePackageKindNames.Maintenance ? "Gói bảo trì" : "Gói bảo vệ thiên tai")} \"{p.PackageName}\": {p.UnitPrice.ToString("N0", Vi)} VND/tấm pin × {p.Quantity} tấm = {p.TotalAmount.ToString("N0", Vi)} VND, thời hạn {p.DurationMonths} tháng."));
         return "GÓI DỊCH VỤ KÈM THEO (TÍNH THEO TẤM PIN)\n"
-               + $"7. Tổng giá trị hợp đồng {split.Total:N0} VND gồm giá trị lắp đặt {installationTotal:N0} VND và gói dịch vụ {packages.Sum(p => p.TotalAmount):N0} VND:\n"
+               + $"7. Tổng giá trị hợp đồng {split.Total.ToString("N0", Vi)} VND gồm giá trị lắp đặt {installationTotal.ToString("N0", Vi)} VND và gói dịch vụ {packages.Sum(p => p.TotalAmount).ToString("N0", Vi)} VND:\n"
                + items + "\n"
                + "8. Gói dịch vụ được thanh toán trong chính hai đợt nêu tại mục 2–3 (không có khoản thu riêng). Gói chỉ có hiệu lực sau khi hợp đồng được thanh toán đủ, "
                + "công trình đã bàn giao và số tấm pin thực tế lắp đặt đã được đối chiếu; thời hạn bắt đầu không sớm hơn thời điểm muộn hơn giữa ngày thanh toán đủ và ngày bàn giao; "

@@ -708,3 +708,42 @@ public sealed class AfterSalesNotificationConfiguration : IEntityTypeConfigurati
             .HasConstraintName("fk_after_sales_notification_subscription");
     }
 }
+
+/// <summary>The customer's acknowledgement of the off-site disclosure for a package selection (2026-12-13): immutable snapshot, single use.</summary>
+public sealed class PackageDisclosureAcknowledgementConfiguration : IEntityTypeConfiguration<PackageDisclosureAcknowledgement>
+{
+    public void Configure(EntityTypeBuilder<PackageDisclosureAcknowledgement> builder)
+    {
+        builder.ToTable("service_package_disclosure_acknowledgement", t =>
+        {
+            t.HasCheckConstraint("ck_package_disclosure_ack_customer", "acknowledged_by_user_id = customer_user_id");
+            t.HasCheckConstraint("ck_package_disclosure_ack_hash", "length(disclosure_hash) = 64");
+            t.HasCheckConstraint("ck_package_disclosure_ack_channel", $"channel IN ({AfterSalesSql.In(DisclosureChannels.All)})");
+            t.HasCheckConstraint("ck_package_disclosure_ack_consumed",
+                "(consumed_at IS NULL) = (payment_attempt_id IS NULL) AND (consumed_at IS NULL) = (consumed_by_user_id IS NULL)");
+            t.HasCheckConstraint("ck_package_disclosure_ack_expiry", "expires_at > acknowledged_at");
+        });
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.ContractId).HasColumnName("contract_id").IsRequired();
+        builder.Property(x => x.CustomerUserId).HasColumnName("customer_user_id").IsRequired();
+        builder.Property(x => x.AcknowledgedByUserId).HasColumnName("acknowledged_by_user_id").IsRequired();
+        builder.Property(x => x.AcknowledgedAt).HasColumnName("acknowledged_at").IsRequired();
+        builder.Property(x => x.DisclosureVersion).HasColumnName("disclosure_version").HasMaxLength(40).IsRequired();
+        builder.Property(x => x.DisclosureHash).HasColumnName("disclosure_hash").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.DisclosureJson).HasColumnName("disclosure_json").IsRequired();
+        builder.Property(x => x.AssetIds).HasColumnName("asset_ids").HasMaxLength(8000).IsRequired();
+        builder.Property(x => x.Statement).HasColumnName("statement").HasMaxLength(500).IsRequired();
+        builder.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(30).IsRequired();
+        builder.Property(x => x.ExpiresAt).HasColumnName("expires_at").IsRequired();
+        builder.Property(x => x.ConsumedAt).HasColumnName("consumed_at");
+        builder.Property(x => x.PaymentAttemptId).HasColumnName("payment_attempt_id");
+        builder.Property(x => x.ConsumedByUserId).HasColumnName("consumed_by_user_id");
+        builder.HasIndex(x => new { x.ContractId, x.AcknowledgedAt }).HasDatabaseName("ix_package_disclosure_ack_contract");
+        builder.HasIndex(x => x.PaymentAttemptId).IsUnique().HasFilter("payment_attempt_id IS NOT NULL").HasDatabaseName("ux_package_disclosure_ack_attempt");
+        builder.HasOne<SmartSolar.Modules.CustomerContracts.CustomerContract>().WithMany().HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_package_disclosure_ack_contract");
+        builder.HasOne<SmartSolar.Modules.Payments.PaymentAttempt>().WithMany().HasForeignKey(x => x.PaymentAttemptId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_package_disclosure_ack_payment_attempt");
+    }
+}

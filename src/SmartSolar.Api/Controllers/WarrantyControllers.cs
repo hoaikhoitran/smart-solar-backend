@@ -114,11 +114,17 @@ public sealed class AdminWarrantyController(WarrantyCatalogHandlers catalog) : O
 public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, ContractTechnicalReviewHandlers reviews,
     WarrantyDiagnosisService diagnosis, EquipmentPickupHandlers pickups) : OperationResultControllerBase
 {
-    /// <summary>Failed off-site repair without a contractual replacement: proposes a chargeable replacement item (quoted, agreed and paid before approval).</summary>
+    /// <summary>
+    /// Retired (2026-12-13): a replacement the customer buys is a new contract opened by the technician during the return visit (Flow 2, 30/70). Proposals
+    /// created before keep their quotation, payment and approval (POST /api/manager/after-sales/pickup-items/{id}/replacement).
+    /// </summary>
     [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/chargeable-replacement")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> ProposeReplacement(Guid pickupItemId, [FromBody] DiagnosisCorrectionDemand body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await pickups.ProposeChargeableReplacementAsync(user, pickupItemId, body.Reason, cancellationToken)) : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult ProposeReplacement(Guid pickupItemId)
+        => RetiredV4("A replacement the customer buys is a new installation contract (2026-12-13): quotation, contract, signatures and the 30/70 payments of "
+            + "the installation flow, opened from the equipment-return visit. Proposals created before remain payable and approvable.",
+            "Technician: POST /api/technicians/me/after-sales/visits/{visitId}/pickup-items/{pickupItemId}/replacement-purchase");
 
     /// <summary>The device to return (repaired, approved replacement or unrepaired) is at SmartSolar: the customer may book the return.</summary>
     [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/ready-for-return")]

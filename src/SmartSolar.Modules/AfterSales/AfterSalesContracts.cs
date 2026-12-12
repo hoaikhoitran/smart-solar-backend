@@ -15,7 +15,7 @@ public sealed record InstallationFacts(
 /// <summary>A customer contract as seen by package purchases (the project may not exist yet).</summary>
 /// <param name="PaymentPlan">Non-null for a 30/70 contract (paid per installment; never bundled with a package checkout).</param>
 public sealed record ContractFacts(Guid ContractId, Guid CustomerUserId, string Status, Guid? ProjectId, string? ProjectStatus, DateTimeOffset? HandoverAt,
-    string? PaymentPlan = null, DateTimeOffset? PaidAt = null);
+    string? PaymentPlan = null, DateTimeOffset? PaidAt = null, string? ContractNumber = null);
 
 public sealed record RequestFilter(Guid? CustomerUserId = null, Guid? ProjectId = null, string? Status = null, string? Kind = null);
 
@@ -38,6 +38,11 @@ public sealed record SubscriptionFilter(Guid? CustomerUserId, Guid? ContractId, 
 /// </summary>
 public sealed record StaffSubscriptionRow(ServiceSubscription Subscription, string? ContractNumber, string? ContractStatus, string? CustomerName, string? CustomerEmail,
     PaymentAttemptItem? PaymentItem, PaymentAttempt? PaymentAttempt);
+
+/// <summary>One paid replacement purchase (a new installation contract lifecycle) started from an irreparable off-site device.</summary>
+public sealed record ReplacementPurchaseFact(Guid SurveyRequestId, Guid PickupItemId, Guid ServiceRequestId, string SurveyRequestStatus, Guid? AppointmentId,
+    Guid? AppointmentTechnicianUserId, string? AppointmentStatus, Guid? QuotationId, string? QuotationStatus, Guid? ContractId, string? ContractNumber,
+    string? ContractStatus, DateTimeOffset OpenedAt);
 
 public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 {
@@ -91,9 +96,18 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 
     /// <summary>UNDER_REPAIR pickup items of the given assets (at most one per asset).</summary>
     Task<IReadOnlyList<EquipmentPickupItem>> ListActivePickupItemsForAssetsAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);
+    Task<IReadOnlyList<EquipmentPickupReceipt>> ListPickupReceiptsByIdsAsync(IReadOnlyCollection<Guid> receiptIds, CancellationToken cancellationToken);
+    /// <summary>The customer's package disclosure acknowledgements of a contract (newest first).</summary>
+    Task<IReadOnlyList<PackageDisclosureAcknowledgement>> ListDisclosureAcknowledgementsAsync(Guid contractId, bool track, CancellationToken cancellationToken);
 
     /// <summary>True when a device of the request is off site (UNDER_REPAIR) or picked up without the customer's acknowledgment yet.</summary>
     Task<bool> HasEquipmentOffSiteAsync(Guid requestId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Paid replacement purchases (REPLACEMENT_PURCHASE survey requests) started for these pickup items, newest first per item, with their active survey
+    /// appointment and the latest quotation / contract of the new Flow 2 lifecycle (traceability; null where not reached yet).
+    /// </summary>
+    Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesAsync(IReadOnlyCollection<Guid> pickupItemIds, CancellationToken cancellationToken);
 
     // ---- equipment identity and lookup (2026-12-08)
     /// <summary>Takes one unit off a count-based lot atomically (only while it still holds <paramref name="expectedQuantity"/> &gt; 1 units); rows changed (0 = raced).</summary>

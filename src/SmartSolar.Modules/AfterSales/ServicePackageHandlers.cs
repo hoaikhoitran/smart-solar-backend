@@ -27,6 +27,9 @@ public sealed record PackageInput(string? Kind, string? Name, string? Descriptio
 /// panel quantity nor the eligible panels.</param>
 /// <param name="TargetAssets">PER_PANEL packages: the covered panel rows and units (eligible = active, operational; warranty extension: serialised with a running
 /// manufacturer warranty). A count-based lot is covered whole (identify the panels first to cover part of it). Not allowed for PER_INSTALLATION_LEGACY packages.</param>
+/// <param name="OffSiteDisclosureToken">The customer's own purchase only: the token of the off-site disclosure shown for this selection.</param>
+/// <param name="OffSiteDisclosureAcknowledged">The customer's own purchase only: the customer ticked the acknowledgement (never preselected). Technician orders
+/// use the customer's acknowledgement recorded in the customer app.</param>
 /// <param name="RenewsSubscriptionId">PER_PANEL renewal of one of the customer's PANEL-scope terms (one package only): the new term starts when it ends
 /// (continuous renewal, no new waiting period); targets default to its still-active panels.</param>
 
@@ -39,7 +42,9 @@ public sealed record PurchaseInput(
     int? Quantity = null,
     IReadOnlyList<AssetUnitsInput>? TargetAssets = null,
     Guid? RenewsSubscriptionId = null,
-    Guid? WarrantyExtensionPackageId = null);
+    Guid? WarrantyExtensionPackageId = null,
+    string? OffSiteDisclosureToken = null,
+    bool OffSiteDisclosureAcknowledged = false);
 
 public sealed record PurchaseView(PaymentAttemptView Checkout, IReadOnlyList<Guid> SubscriptionIds);
 
@@ -168,7 +173,8 @@ public sealed class ServicePackageHandlers(
     ISchedulingPolicyProvider policies,
     AfterSalesViews views,
     TimeProvider time,
-    Catalog.ProductImages.CatalogOptions? catalog = null)
+    Catalog.ProductImages.CatalogOptions? catalog = null,
+    Scheduling.Domain.WorkingCalendar? calendar = null)
 {
     /// <summary>Package covers follow the product image URL rules (https, no credentials, optional host allow-list).</summary>
     private readonly Catalog.ProductImages.CatalogOptions _catalog = catalog ?? new Catalog.ProductImages.CatalogOptions();
@@ -545,6 +551,42 @@ if (packages.Count == 0)
             panelPlan = plan.Value!;
         }
 
+        // Panels temporarily off site (2026-12-13): selectable only with the CUSTOMER's acknowledgement of the disclosure of exactly these devices in their
+        // current state (excluded devices need none). The customer acknowledges inline in their own purchase, or in their app for a technician-assisted order.
+        PackageDisclosureAcknowledgement? acknowledgement = null;
+        var newAcknowledgement = false;
+        if (panelPlan.Count > 0)
+        {
+            var selectedIds = panelPlan.Values.SelectMany(p => p.Allocations).Select(a => a.InstalledAssetId).Distinct().ToList();
+            var disclosure = await DisclosureAsync(contract, selectedIds, cancellationToken);
+            if (disclosure.AcknowledgementRequired)
+            {
+                var key = PackageDisclosures.AssetKey(disclosure.Devices.Select(d => d.AssetId));
+                if (orderedByUserId is null && input.OffSiteDisclosureAcknowledged)
+                {
+                    if (input.OffSiteDisclosureToken != disclosure.DisclosureToken)
+                        return OperationResult<PurchaseView>.Fail(PackageDisclosureErrorCodes.DisclosureChanged,
+                            "The device state changed since the disclosure was shown (or the selection changed): read it again and acknowledge.", disclosure);
+                    acknowledgement = NewAcknowledgement(contract, disclosure, key, DisclosureChannels.CustomerPurchase, now);
+                    newAcknowledgement = true;
+                }
+                else
+                {
+                    acknowledgement = (await data.ListDisclosureAcknowledgementsAsync(contract.ContractId, false, cancellationToken))
+                        .FirstOrDefault(a => a.ConsumedAt is null && a.ExpiresAt > now && a.CustomerUserId == contract.CustomerUserId
+                                             && a.DisclosureHash == disclosure.DisclosureToken && a.AssetIds == key);
+                    if (acknowledgement is null)
+                        return OperationResult<PurchaseView>.Fail(
+                            input.OffSiteDisclosureToken is { } shown && shown != disclosure.DisclosureToken
+                                ? PackageDisclosureErrorCodes.DisclosureChanged : PackageDisclosureErrorCodes.AcknowledgementRequired,
+                            orderedByUserId is null
+                                ? "Some selected devices are off site: read the disclosure and acknowledge it (offSiteDisclosureAcknowledged = true with its token)."
+                                : "Some selected devices are off site: the customer must read the disclosure and acknowledge it in the customer app before this order.",
+                            disclosure);
+                }
+            }
+        }
+
         var existing = await data.ListSubscriptionsForContractAsync(input.ContractId, false, cancellationToken);
         foreach (var package in packages.Where(p => p.PricingUnit != PackagePricingUnits.PerPanel))
         {
@@ -585,6 +627,7 @@ if (packages.Count == 0)
             foreach (var allocation in panelPlan[subscription.PackageId].Allocations)
                 allocation.SubscriptionId = subscription.Id;
         var panelRefused = false;
+        PackageDisclosureView? disclosureChanged = null;
 
         var items = subscriptions.Select(s => new CheckoutItem(
             s.Kind switch
@@ -616,7 +659,7 @@ if (packages.Count == 0)
                 await data.LockContractAsync(input.ContractId, token);
                 // Eligibility is revalidated under the lock before the payment attempt exists: a panel replaced, pending acceptance or confirmed broken
                 // meanwhile is never charged.
-                var sellable = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(contract.ProjectId!.Value, false, token)).ToDictionary(a => a.Id);
+                var sellable = await SellablePanelsAsync(contract.ProjectId!.Value, token);
                 foreach (var allocation in panelPlan.Values.SelectMany(p => p.Allocations))
                     if (!sellable.TryGetValue(allocation.InstalledAssetId, out var still) || still.Quantity < allocation.UnitCount
                         || allocation.Kind == ServicePackageKinds.WarrantyExtension && !PanelCoverageRules.CanExtendWarranty(still, now))
@@ -624,6 +667,33 @@ if (packages.Count == 0)
                         panelRefused = true;
                         return $"Panel {allocation.InstalledAssetId} is no longer eligible for {allocation.Kind}; reload the eligible panels and try again.";
                     }
+                // The disclosure is re-derived under the lock: a device state that changed since the acknowledgement refuses the order (acknowledge again).
+                var current = await DisclosureAsync(contract, panelPlan.Values.SelectMany(p => p.Allocations).Select(a => a.InstalledAssetId).Distinct().ToList(), token);
+                if (current.AcknowledgementRequired != (acknowledgement is not null)
+                    || acknowledgement is not null && acknowledgement.DisclosureHash != current.DisclosureToken)
+                {
+                    disclosureChanged = current;
+                    return "The disclosed device state changed: acknowledge the new disclosure.";
+                }
+                if (acknowledgement is not null)
+                {
+                    var used = newAcknowledgement ? acknowledgement
+                        : (await data.ListDisclosureAcknowledgementsAsync(contract.ContractId, true, token)).First(a => a.Id == acknowledgement.Id);
+                    // Single use and validity are re-checked under the contract lock: a concurrent order with the same acknowledgement waits for this one
+                    // and then sees it consumed.
+                    if (used.ConsumedAt is not null || used.ExpiresAt <= now || used.CustomerUserId != contract.CustomerUserId)
+                    {
+                        disclosureChanged = current;
+                        return "This acknowledgement was already used by another order (or expired): acknowledge again.";
+                    }
+                    used.ConsumedAt = now;
+                    used.PaymentAttemptId = attemptId;
+                    used.ConsumedByUserId = orderedByUserId ?? customerUserId;
+                    if (newAcknowledgement) data.Add(used);
+                    AfterSalesHistory.Record(data, EventSubjects.Subscription, subscriptions.First(s => s.CoverageScope == CoverageScopes.Panel).Id,
+                        "OFF_SITE_DISCLOSURE_ACKNOWLEDGED", used.AcknowledgedByUserId,
+                        $"acknowledgement {used.Id} ({used.Channel}, {used.DisclosureVersion}, token {used.DisclosureHash}) for {used.AssetIds}; payment attempt {attemptId}", now);
+                }
                 foreach (var subscription in subscriptions.Where(s => s.CoverageScope == CoverageScopes.Panel))
                 {
                     var from = await PanelTermStartAsync(subscription, now, token);
@@ -664,11 +734,41 @@ if (packages.Count == 0)
         var checkout = method == PaymentMethods.Cash
             ? await payments.CreateCashCheckoutAsync(customerUserId, input.IncludeContract ? input.ContractId : null, items, reserve, cancellationToken)
             : await payments.CreateCheckoutAsync(customerUserId, input.IncludeContract ? input.ContractId : null, items, expiresAt, reserve, cancellationToken);
+        if (!checkout.Succeeded && disclosureChanged is not null)
+            return OperationResult<PurchaseView>.Fail(PackageDisclosureErrorCodes.DisclosureChanged, checkout.Message!, disclosureChanged);
         if (!checkout.Succeeded && panelRefused) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.TermOverlap, checkout.Message!);
         return checkout.Succeeded
             ? OperationResult<PurchaseView>.Ok(new PurchaseView(checkout.Value!, subscriptions.Select(s => s.Id).ToList()))
             : checkout.As<PurchaseView>();
     }
+
+    /// <summary>
+    /// Panels a per-panel package can be sold for: active and operational (<see cref="PanelCoverageRules.SellablePanels"/>), minus panels whose off-site repair
+    /// reached a final unsuccessful outcome or an approved replacement. A panel temporarily off site stays sellable (with the customer's acknowledgement).
+    /// </summary>
+    private async Task<Dictionary<Guid, InstalledAsset>> SellablePanelsAsync(Guid projectId, CancellationToken token)
+    {
+        var panels = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(projectId, false, token)).ToList();
+        var offSite = await PackageDisclosures.OffSiteAsync(data, panels.Select(a => a.Id).ToList(), token);
+        return panels.Where(a => !(offSite.TryGetValue(a.Id, out var s) && s.Final)).ToDictionary(a => a.Id);
+    }
+
+    /// <summary>The off-site disclosure of a selection of panels of the contract (empty when none is off site).</summary>
+    private async Task<PackageDisclosureView> DisclosureAsync(ContractFacts contract, IReadOnlyCollection<Guid> assetIds, CancellationToken token)
+    {
+        var assets = (await data.ListAssetsAsync(contract.ProjectId!.Value, false, token)).Where(a => assetIds.Contains(a.Id)).ToList();
+        return (await PackageDisclosures.ForSelectionAsync(data, contract, assets, calendar?.TimeZone ?? TimeZoneInfo.Utc, token)).View;
+    }
+
+    private static PackageDisclosureAcknowledgement NewAcknowledgement(ContractFacts contract, PackageDisclosureView disclosure, string assetKey, string channel,
+        DateTimeOffset now)
+        => new()
+        {
+            Id = Guid.NewGuid(), ContractId = contract.ContractId, CustomerUserId = contract.CustomerUserId, AcknowledgedByUserId = contract.CustomerUserId,
+            AcknowledgedAt = now, DisclosureVersion = PackageDisclosures.Version, DisclosureHash = disclosure.DisclosureToken!,
+            DisclosureJson = PackageDisclosures.Snapshot(disclosure.Devices), AssetIds = assetKey, Statement = PackageDisclosures.Statement, Channel = channel,
+            ExpiresAt = now.AddHours(PackageDisclosures.ValidHours),
+        };
 
     /// <summary>The earliest instant a per-panel term bought now can start: the renewed term's end, otherwise now.</summary>
     private async Task<DateTimeOffset> PanelTermStartAsync(ServiceSubscription subscription, DateTimeOffset now, CancellationToken token)
@@ -693,7 +793,7 @@ if (packages.Count == 0)
 
         var commitments = await data.ListContractServicePackagesAsync(contract.ContractId, false, cancellationToken);
         // 2026-12-12: only sellable panels (active, not confirmed non-operational) can be covered; the contract quantity is the upper bound and the default.
-        var panels = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(projectId, false, cancellationToken)).ToDictionary(a => a.Id);
+        var panels = await SellablePanelsAsync(projectId, cancellationToken);
         var contracted = await data.GetContractedPanelUnitsAsync(contract.ContractId, cancellationToken);
         var plan = new Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>();
         foreach (var package in packages)

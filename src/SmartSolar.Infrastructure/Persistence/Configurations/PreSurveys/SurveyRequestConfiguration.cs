@@ -29,6 +29,9 @@ public sealed class SurveyRequestConfiguration
                 $"source IN ({string.Join(", ", SurveyRequestSources.All.Select(r => $"'{r}'"))})");
             t.HasCheckConstraint("ck_survey_request_source_pre_survey",
                 $"(source = '{SurveyRequestSources.PreSurvey}') = (pre_survey_id IS NOT NULL)");
+            // A replacement purchase always names its after-sales origin; no other source does.
+            t.HasCheckConstraint("ck_survey_request_replacement_origin",
+                $"(source = '{SurveyRequestSources.ReplacementPurchase}') = (origin_pickup_item_id IS NOT NULL AND origin_service_request_id IS NOT NULL)");
         });
 
         builder.HasKey(x => x.Id);
@@ -53,6 +56,15 @@ public sealed class SurveyRequestConfiguration
             .HasFilter($"source = '{SurveyRequestSources.DirectBooking}' AND status IN ('{nameof(SurveyRequestStatus.Pending)}', '{nameof(SurveyRequestStatus.Scheduled)}')");
         builder.HasOne(x => x.PropertySite).WithMany().HasForeignKey(x => x.PropertySiteId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_survey_request_property_site");
+        builder.Property(x => x.OriginServiceRequestId).HasColumnName("origin_service_request_id");
+        builder.Property(x => x.OriginPickupItemId).HasColumnName("origin_pickup_item_id");
+        // One open replacement purchase per irreparable device: a repeated request reuses it (a declined / withdrawn one may be followed by a new one).
+        builder.HasIndex(x => x.OriginPickupItemId, "ux_survey_request_open_replacement_purchase").IsUnique()
+            .HasFilter($"origin_pickup_item_id IS NOT NULL AND status NOT IN ('{nameof(SurveyRequestStatus.Cancelled)}', '{nameof(SurveyRequestStatus.Closed)}')");
+        builder.HasOne<SmartSolar.Modules.AfterSales.ServiceRequest>().WithMany().HasForeignKey(x => x.OriginServiceRequestId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_survey_request_origin_service_request");
+        builder.HasOne<SmartSolar.Modules.AfterSales.EquipmentPickupItem>().WithMany().HasForeignKey(x => x.OriginPickupItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_survey_request_origin_pickup_item");
 
         builder.Property(x => x.AssignedSaleId)
             .HasColumnName("assigned_sale_id")

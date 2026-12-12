@@ -1013,6 +1013,14 @@ public static class AfterSalesErrorCodes
     public const string RepairTimeInsufficient = "AFTER_SALES_REPAIR_TIME_INSUFFICIENT";
     public const string PartsUnavailable = "AFTER_SALES_PARTS_UNAVAILABLE";
 
+    // ---- paid replacement purchase as a new contract (2026-12-13)
+    /// <summary>The device's replacement was already bought (previous chargeable flow) or is being bought (409).</summary>
+    public const string ReplacementPurchaseExists = "AFTER_SALES_REPLACEMENT_PURCHASE_EXISTS";
+    /// <summary>Internal: a concurrent request opened the purchase first (the caller re-reads it).</summary>
+    public const string ReplacementPurchaseRace = "AFTER_SALES_REPLACEMENT_PURCHASE_RACE";
+    /// <summary>Retired: a replacement the customer buys is a new contract (Flow 2), not a chargeable after-sales item (410 on the old route).</summary>
+    public const string ChargeableReplacementRetired = "AFTER_SALES_CHARGEABLE_REPLACEMENT_RETIRED";
+
     // ---- customer-controlled equipment return (2026-12-12), all 409
     /// <summary>The device to return is not at SmartSolar yet (no ready-for-return).</summary>
     public const string ReturnNotReady = "AFTER_SALES_RETURN_NOT_READY";

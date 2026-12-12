@@ -44,6 +44,16 @@ public sealed class SurveyRequest
 
     public string? ClosureNote { get; set; }
 
+    // ---- REPLACEMENT_PURCHASE only (2026-12-13): the after-sales context the customer's paid replacement purchase started from. The purchase is a new
+    // installation contract (Flow 2: survey → quotation → contract → signatures → 30/70 → installation → acceptance); these links keep it traceable to the
+    // original request and the irreparable device (pickup item → asset → original contract). Null for every other source.
+
+    /// <summary>The original after-sales request (service_request) whose device could not be repaired.</summary>
+    public Guid? OriginServiceRequestId { get; set; }
+
+    /// <summary>The off-site pickup item of the irreparable device (its asset stays on the original contract).</summary>
+    public Guid? OriginPickupItemId { get; set; }
+
     public PreSurvey? PreSurvey { get; set; }
 
     public PropertySite PropertySite { get; set; } = null!;
@@ -60,7 +70,13 @@ public static class SurveyRequestSources
     /// <summary>Option B: booked directly for a property site, without a pre-survey, surface assessment or simulation.</summary>
     public const string DirectBooking = "DIRECT_BOOKING";
 
-    public static readonly IReadOnlyList<string> All = [PreSurvey, DirectBooking];
+    /// <summary>
+    /// The customer buys a new device to replace one that could not be repaired (opened by the technician during the equipment-return visit): the same
+    /// on-site survey, quotation, contract and 30/70 flow, as a NEW contract (the original contract is never changed).
+    /// </summary>
+    public const string ReplacementPurchase = "REPLACEMENT_PURCHASE";
+
+    public static readonly IReadOnlyList<string> All = [PreSurvey, DirectBooking, ReplacementPurchase];
 }
 
 /// <summary>Why a survey request ended without an installation.</summary>

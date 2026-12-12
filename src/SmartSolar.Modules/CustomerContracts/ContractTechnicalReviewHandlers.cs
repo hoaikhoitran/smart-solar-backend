@@ -137,6 +137,13 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
                     "Every equipment line and the installation workmanship need an active warranty policy: an Admin configures it, a Manager activates it, then finalize again.",
                     new { missingPolicyLines = missing });
             if (schedule.FirstOrDefault(i => i.Category == WarrantyCategories.InstallationWorkmanship) is { DurationMonths: { } months }) c.WarrantyMonths = months;
+            // 2026-12-13: an unsigned draft created with the earlier clause wording is corrected before its content is hashed (deposit after both signatures,
+            // V4 cash confirmation, no technical version in the heading). Nobody signed it yet (EditableAsync); signed content is never changed.
+            if (c.PaymentPlan is not null && c.Terms is { } terms && PaymentPlanCalculator.ModernizeLegacyClauses(terms) is var corrected && corrected != terms)
+            {
+                c.Terms = corrected;
+                Event(c, "PAYMENT_CLAUSES_CORRECTED", c.Status, c.Status, technicianUserId, "legacy payment clause wording corrected before finalization", now);
+            }
             c.CanonicalHash = ContractHandlers.CanonicalHash(c);
             var from = c.TechnicalReviewStatus;
             c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.PendingReview;

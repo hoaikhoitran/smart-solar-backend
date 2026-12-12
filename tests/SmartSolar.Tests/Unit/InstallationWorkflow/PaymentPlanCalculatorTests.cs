@@ -110,7 +110,12 @@ public sealed class PaymentPlanCalculatorTests
         Assert.Contains("5,550,000", clauses.Replace('.', ','));
         Assert.Contains("12,950,000", clauses.Replace('.', ','));
         Assert.Contains("72 giờ", clauses);
-        Assert.Contains("PENDING_LEGAL_REVIEW", clauses);
+        // 2026-12-13: the terms version stays internal metadata (it still flags the pending legal review on the contract) and is no longer printed in the
+        // customer-facing heading; the clauses themselves still defer the legal qualification to the legal department.
+        Assert.Contains("PENDING_LEGAL_REVIEW", new PaymentPlanOptions().TermsVersion);
+        Assert.StartsWith("ĐIỀU KHOẢN THANH TOÁN\n", clauses.ReplaceLineEndings("\n"));
+        Assert.DoesNotContain("PENDING_LEGAL_REVIEW", clauses);
+        Assert.Contains("pháp chế", clauses);
         Assert.Contains("Điều 328", clauses);
         Assert.Contains("không tự động thu hồi", clauses);
     }
