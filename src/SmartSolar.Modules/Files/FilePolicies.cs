@@ -131,10 +131,8 @@ public static partial class FilePolicies
         // The roles that manage the catalog (AdminProductsController) and the package catalog (AdminAfterSalesController).
         [FilePurposes.ProductImage] = [RoleCodes.Admin, RoleCodes.Manager],
         [FilePurposes.PackageImage] = [RoleCodes.Admin],
-        // Cash receipts (2026-11-27): the assigned technician photographs the physical receipt; attaching checks the uploader, the open CASH payment
-        // of the installment the technician is assigned to and its state. Direct cash confirmations (2026-11-29): Sales (operator) and Admin
-        // (fallback) upload their own evidence; a Manager no longer confirms cash, so it no longer uploads payment evidence (the purpose has no other use).
-        [FilePurposes.PaymentEvidence] = [RoleCodes.Sales, RoleCodes.Admin, RoleCodes.Technician],
+        // Business V4 (2026-12-12): technicians confirm cash without a receipt photo; Sales (refund settlements) and Admin (legacy 100 % cash) still upload.
+        [FilePurposes.PaymentEvidence] = [RoleCodes.Sales, RoleCodes.Admin],
         [FilePurposes.SignedContractPage] = [RoleCodes.Technician, RoleCodes.Manager, RoleCodes.Admin],
         // In-app signing (Business V3): only the signer uploads their own handwriting image; a technician never signs for the customer.
         [FilePurposes.ContractSignature] = [RoleCodes.Customer, RoleCodes.Manager, RoleCodes.Admin],

@@ -3893,6 +3893,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("customer_user_id");
 
+                    b.Property<DateTimeOffset?>("DepositPaidAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deposit_paid_at");
+
                     b.Property<string>("DiscardReason")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -7917,7 +7921,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_payment_attempt_amount", "amount > 0 AND currency = 'VND'");
 
-                            t.HasCheckConstraint("ck_payment_attempt_cash_confirmation", "provider <> 'CASH' OR status <> 'PAID' OR (confirmed_by_user_id IS NOT NULL AND provider_reference IS NOT NULL AND evidence_file_id IS NOT NULL)");
+                            t.HasCheckConstraint("ck_payment_attempt_cash_confirmation", "provider <> 'CASH' OR status <> 'PAID' OR (confirmed_by_user_id IS NOT NULL AND provider_reference IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_payment_attempt_cash_fields_only_for_cash", "provider = 'CASH' OR (confirmed_by_user_id IS NULL AND evidence_file_id IS NULL AND confirmation_note IS NULL)");
 

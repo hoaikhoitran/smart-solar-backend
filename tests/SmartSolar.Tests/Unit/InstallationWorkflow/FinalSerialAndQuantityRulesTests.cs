@@ -152,14 +152,14 @@ public sealed class FinalSerialAndQuantityRulesTests
         ScheduleVisitInput Night(DateTimeOffset start, TimeSpan length) => new(h.TechnicianId, start, start + length, "Outage", request.Revision, AfterHoursAuthorized: true);
 
         // The 14-day value is the longest span of ONE assignment in local days (installation.maxAssignmentDays), not a horizon.
-        var span = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(AfterSalesTestContext.Later(6, 22), TimeSpan.FromDays(15)), None);
+        var span = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(AfterSalesTestContext.Later(6, 22), TimeSpan.FromDays(15)), None);
         Assert.Equal(AfterSalesErrorCodes.ValidationFailed, span.ErrorCode);
         Assert.Contains("span at most 14 local days", span.Message);
         // The planning horizon (365 days by default) is a different rule: a short night visit beyond it is refused with its own message.
-        var far = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(AfterSalesTestContext.Later(400, 22), TimeSpan.FromHours(3)), None);
+        var far = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(AfterSalesTestContext.Later(400, 22), TimeSpan.FromHours(3)), None);
         Assert.Equal(AfterSalesErrorCodes.ValidationFailed, far.ErrorCode);
         Assert.Contains("within 365 days", far.Message);
         // A night visit across midnight inside both rules is scheduled.
-        Assert.True((await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(AfterSalesTestContext.Later(6, 22), TimeSpan.FromHours(4)), None)).Succeeded);
+        Assert.True((await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(AfterSalesTestContext.Later(6, 22), TimeSpan.FromHours(4)), None)).Succeeded);
     }
 }

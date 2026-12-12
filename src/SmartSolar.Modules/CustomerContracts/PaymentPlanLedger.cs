@@ -74,7 +74,7 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
             clauses = $"{clauses.TrimEnd()}\n{PaymentPlanCalculator.PackageClauses(installationTotal, commitments, split)}";
         }
         contract.Terms = Truncate(string.IsNullOrWhiteSpace(source.Terms) ? clauses : $"{source.Terms!.Trim()}\n\n{clauses}", 8000);
-        // Business V3: the draft waits for the technician's review and the Manager's technical approval before the deposit or the signature, and carries the
+        // Business V3/V4: the draft is finalized by the technician, signed by the customer and countersigned by the Manager before the deposit; it carries the
         // warranty schedule copied from the active policies (the installation warranty months then come from the installation workmanship policy).
         contract.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Draft;
         if (warranty is not null)
@@ -166,14 +166,19 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
             return $"Installment {installment.Sequence} of contract {contract.ContractNumber} is {installment.Status}, not payable.";
         if (item.Amount != installment.Amount)
             return $"The paid amount {item.Amount:0} does not equal installment {installment.Sequence} ({installment.Amount:0} VND).";
-        var expectedStatus = installment.Kind == InstallmentKinds.Deposit ? ContractStatuses.Draft : ContractStatuses.Signed;
-        if (contract.Status != expectedStatus)
+        // Deposit: Business V4 contracts are signed by both parties first (SIGNED); deposit-first contracts (legacy, or V3 in flight with a payment opened before
+        // V4) are still DRAFT. Balance: SIGNED (after the customer's acceptance).
+        var depositFirst = contract.Status == ContractStatuses.Draft;
+        var applicable = installment.Kind == InstallmentKinds.Deposit
+            ? depositFirst || (contract.Status == ContractStatuses.Signed && contract.TechnicalReviewStatus == ContractTechnicalReviewStatuses.Approved)
+            : contract.Status == ContractStatuses.Signed;
+        if (!applicable)
             return $"Contract {contract.ContractNumber} is {contract.Status}; the {installment.Kind.ToLowerInvariant()} cannot be applied to it.";
         if (checkOnly) return null;
 
         var paidAt = providerPaidAt <= now ? providerPaidAt : now;
         var actor = attempt.ConfirmedByUserId ?? contract.CustomerUserId;
-        var method = attempt.Provider == PaymentProviders.Cash ? $"cash confirmed by staff (receipt {attempt.ProviderReference})" : $"online payment {attempt.OrderCode} verified";
+        var method = attempt.Provider == PaymentProviders.Cash ? $"cash confirmed by {attempt.ConfirmedByUserId} (reference {attempt.ProviderReference})" : $"online payment {attempt.OrderCode} verified";
         installment.Status = InstallmentStatuses.Paid;
         installment.PaidAt = paidAt;
         installment.PaidAmount = item.Amount;
@@ -185,13 +190,24 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
 
         if (installment.Kind == InstallmentKinds.Deposit)
         {
-            contract.IssuedAt = now;
-            contract.PublishedAt = now;
+            contract.IssuedAt ??= now;
+            contract.PublishedAt ??= now;
+            contract.DepositPaidAt = paidAt;
             AddEvent(contract.Id, "DEPOSIT_PAID", null, null, actor, $"installment 1: {item.Amount:0} VND, {method}", now);
-            AddEvent(contract.Id, "STATUS_CHANGED", contract.Status, ContractStatuses.AwaitingSignature, actor, "deposit verified; the paper contract may be signed", now);
-            contract.Status = ContractStatuses.AwaitingSignature;
-            unitOfWork.AddNotification(contract.CustomerUserId, CustomerNotificationTypes.ContractDepositReceived,
-                $"SmartSolar đã nhận khoản thanh toán đợt 1 ({item.Amount:N0} VND) của hợp đồng {contract.ContractNumber}. Hợp đồng giấy có thể được ký.", now);
+            if (depositFirst)
+            {
+                AddEvent(contract.Id, "STATUS_CHANGED", contract.Status, ContractStatuses.AwaitingSignature, actor, "deposit verified; the contract may be signed", now);
+                contract.Status = ContractStatuses.AwaitingSignature;
+                unitOfWork.AddNotification(contract.CustomerUserId, CustomerNotificationTypes.ContractDepositReceived,
+                    $"SmartSolar đã nhận khoản thanh toán đợt 1 ({item.Amount:N0} VND) của hợp đồng {contract.ContractNumber}. Hợp đồng có thể được ký.", now);
+            }
+            else
+            {
+                // Business V4: the contract is already SIGNED by both parties; the paid deposit makes it ready for installation (status unchanged; the
+                // installation sweep / follow-up confirms a planned schedule).
+                unitOfWork.AddNotification(contract.CustomerUserId, CustomerNotificationTypes.ContractDepositReceived,
+                    $"SmartSolar đã nhận khoản đặt cọc 30% ({item.Amount:N0} VND) của hợp đồng {contract.ContractNumber}. Hợp đồng sẵn sàng cho lắp đặt.", now);
+            }
         }
         else
         {

@@ -35,9 +35,9 @@ public sealed class InstallationAssetEndpointsTests
         _ = factory.Services;
         await using var ctx = InstallationWorkflowTestContext.CreateOn(factory.CreateDbContext());
         var flow = await PaymentPlanFlow.AgreedAsync(ctx);
+        await PaymentPlanFlow.SignedAsync(ctx, flow);   // Business V4: both signatures before the deposit
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
-        await PaymentPlanFlow.SignOnPaperAsync(ctx, flow);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
         ctx.Clock.Now = At(9, 0, Day.AddDays(1)).ToUniversalTime();
@@ -166,9 +166,9 @@ public sealed class InstallationAssetEndpointsTests
         _ = factory.Services;
         await using var ctx = InstallationWorkflowTestContext.CreateOn(factory.CreateDbContext());
         var flow = await PaymentPlanFlow.AgreedAsync(ctx);
+        await PaymentPlanFlow.SignedAsync(ctx, flow);   // Business V4: both signatures before the deposit
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
-        await PaymentPlanFlow.SignOnPaperAsync(ctx, flow);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
         ctx.Clock.Now = At(9, 0, Day.AddDays(1)).ToUniversalTime();

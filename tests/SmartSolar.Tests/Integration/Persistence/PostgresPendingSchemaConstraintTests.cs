@@ -268,6 +268,29 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         // must be exercised. Tables outside that scenario (identity, catalog, zones, RAG settings, ...) are covered
         // by the catalog test, which proves each foreign key exists with its exact columns, principal and delete rule.
         var scenarioGaps = skippedEmpty.Where(c => PendingSchemaScript.InstallationWorkflowMigrationTables.Contains(c[..c.IndexOf('.')])).ToList();
+        // Columns only a Business V3/V4 contract fills (its frozen warranty schedule, e.g. installed_asset.contract_warranty_item_id) are exercised the same
+        // way on a second database holding such a contract — finalized, signed by the customer, countersigned by the Manager, deposit paid, installed with
+        // the production wiring — so the first-checked composites pinned for the scenario above stay deterministic.
+        if (scenarioGaps.Count > 0)
+        {
+            await using var v4Database = await PostgresTestDatabase.CreateAsync(withPendingSchema: true);
+            await using var v4 = InstallationWorkflowTestContext.CreateOn(v4Database.NewContext());
+            v4.InstallationsAsInProduction = true;
+            var flow = await PaymentPlanFlow.AgreedAsync(v4);
+            var v4Project = await PaymentPlanFlow.CompletionReportedAsync(v4, flow);
+            Assert.Contains(await v4.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == v4Project).Select(a => a.ContractWarrantyItemId).ToListAsync(),
+                id => id is not null);
+            foreach (var gap in scenarioGaps.ToList())
+            {
+                var (table, column) = (gap[..gap.IndexOf('.')], gap[(gap.IndexOf('.') + 1)..]);
+                if (!(await QueryAsync(v4Database, $"SELECT EXISTS (SELECT 1 FROM {table} WHERE {column} IS NOT NULL)", r => r.GetBoolean(0)))[0]) continue;
+                var (state, _) = await TryWithConstraintInRolledBackTransactionAsync(v4Database,
+                    $"UPDATE {table} SET {column} = gen_random_uuid() WHERE {table}.ctid = (SELECT ctid FROM {table} WHERE {column} IS NOT NULL LIMIT 1)");
+                Assert.True(state == PostgresErrorCodes.ForeignKeyViolation, $"{gap}: expected 23503, got {state ?? "success"}");
+                scenarioGaps.Remove(gap);
+                enforced++;
+            }
+        }
         Assert.True(scenarioGaps.Count == 0, $"Only {enforced} foreign keys exercised; empty in the scenario: {string.Join(", ", scenarioGaps)}");
         Assert.True(enforced >= 90, $"Only {enforced} foreign keys exercised.");
 
@@ -470,5 +493,6 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         var contract = (await contracts.IssueAsync(survey.Sales.Id, draft.ContractId, draft.Revision, None)).Value!;
         var amendment = await contracts.CreateAmendmentAsync(survey.Sales.Id, contract.ContractId, "Amended terms", None);
         Assert.True(amendment.Succeeded, amendment.Message);
+
     }
 }

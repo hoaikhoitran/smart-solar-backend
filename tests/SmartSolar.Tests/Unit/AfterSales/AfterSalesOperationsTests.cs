@@ -64,7 +64,7 @@ public sealed class AfterSalesOperationsTests
         Assert.Single(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.SubjectId == term.Id && e.EventType == "PAID").ToListAsync());
 
         var late = (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, null,
-            (await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection)).Id, false), None)).Value!;
+            (await SmartSolar.Tests.Unit.InstallationWorkflow.PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m)).Id, false), None)).Value!;   // full-contract cover
         await ctx.PayAsync(late.Checkout, ctx.Clock.GetUtcNow().AddMinutes(31));
         Assert.Equal(SubscriptionStatuses.AwaitingPayment, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == late.SubscriptionIds[0])).Status);
         Assert.Equal(PaymentItemStatuses.ReviewRequired, (await ctx.Db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.PaymentAttemptId == late.Checkout.PaymentAttemptId)).Status);

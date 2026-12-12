@@ -16,9 +16,10 @@ public sealed class PaymentAttemptConfiguration : IEntityTypeConfiguration<Payme
             t.HasCheckConstraint("ck_payment_attempt_amount", "amount > 0 AND currency = 'VND'");
             t.HasCheckConstraint("ck_payment_attempt_order_code", "order_code > 0 AND order_code < 9007199254740991");
             t.HasCheckConstraint("ck_payment_attempt_paid_fields", $"status <> '{PaymentStatuses.Paid}' OR (paid_at IS NOT NULL AND amount_paid = amount)");
-            // A cash payment is PAID only with who recorded it, the receipt reference and the evidence file (when = paid_at, amount = amount_paid).
+            // A cash payment is PAID only with who recorded it and its reference (when = paid_at, amount = amount_paid). Business V4: the assigned technician
+            // confirms cash directly without a receipt photo, so the evidence file is optional (still recorded for the legacy Admin full-payment confirmation).
             t.HasCheckConstraint("ck_payment_attempt_cash_confirmation",
-                $"provider <> '{PaymentProviders.Cash}' OR status <> '{PaymentStatuses.Paid}' OR (confirmed_by_user_id IS NOT NULL AND provider_reference IS NOT NULL AND evidence_file_id IS NOT NULL)");
+                $"provider <> '{PaymentProviders.Cash}' OR status <> '{PaymentStatuses.Paid}' OR (confirmed_by_user_id IS NOT NULL AND provider_reference IS NOT NULL)");
             // Cash confirmation fields belong to CASH attempts only.
             t.HasCheckConstraint("ck_payment_attempt_cash_fields_only_for_cash",
                 $"provider = '{PaymentProviders.Cash}' OR (confirmed_by_user_id IS NULL AND evidence_file_id IS NULL AND confirmation_note IS NULL)");

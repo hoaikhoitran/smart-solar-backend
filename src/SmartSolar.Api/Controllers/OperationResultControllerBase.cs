@@ -61,6 +61,18 @@ public abstract class OperationResultControllerBase : ControllerBase
             "This customer approval step was retired (2026-11-18): the technician presents, records and completes it on site; the customer app only follows progress.",
             new { replacement }), HttpContext.GetTraceId()));
 
+    /// <summary>
+    /// 410 for a step retired by the Business V4 contract-signing and cash simplification (2026-12-12): technician cash receipts and their Sales review
+    /// (the assigned technician confirms the cash directly) and the separate Manager technical approval (merged into the Manager countersignature).
+    /// </summary>
+    protected IActionResult RetiredV4(string message, string replacement)
+        => StatusCode(StatusCodes.Status410Gone, ApiResponse<object>.Failure(new ApiError(EndpointRetiredCode, message, new { replacement }), HttpContext.GetTraceId()));
+
+    /// <summary>410 for a technician cash receipt submission or its Sales/Admin review (Business V4).</summary>
+    protected IActionResult RetiredCashReceipt(string replacement)
+        => RetiredV4("Cash receipts and their Sales/Admin review were retired (Business V4, 2026-12-12): the assigned technician confirms the cash directly when "
+            + "they receive it. Earlier receipts stay readable.", replacement);
+
     protected IActionResult Invalid(string field, string message)
         => BadRequest(ApiResponse<object>.Failure(new ApiError(CommonErrorCodes.ValidationFailed, "One or more fields are invalid.",
             new Dictionary<string, string[]> { [field] = [message] }), HttpContext.GetTraceId()));

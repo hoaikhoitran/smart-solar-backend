@@ -200,9 +200,10 @@ public sealed class PostgresSimplifiedCommercialFlowTests
     private static Task<List<string>> RowsAsync(AppDbContext db) => db.Database.SqlQueryRaw<string>("""
         SELECT 'quotation ' || (to_jsonb(q) - 'panel_quantity' - 'service_packages_total')::text AS "Value" FROM quotation q
         UNION ALL SELECT 'line ' || row_to_json(l)::text FROM quotation_line l
-        -- 30/70 columns (2026-11-19) and per-panel package columns (2026-11-25) are new and NULL / 0 on every upgraded row (asserted separately); the
-        -- comparison covers every older column.
-        UNION ALL SELECT 'contract ' || (to_jsonb(c) - 'payment_plan' - 'terms_version' - 'installation_total' - 'service_packages_total')::text FROM customer_contract c
+        -- 30/70 columns (2026-11-19), per-panel package columns (2026-11-25), Business V3 review / signing columns (2026-12-11) and the V4 deposit time
+        -- (2026-12-12) are new and NULL / default on every upgraded row (asserted separately); the comparison covers every older column.
+        UNION ALL SELECT 'contract ' || (to_jsonb(c) - 'payment_plan' - 'terms_version' - 'installation_total' - 'service_packages_total'
+            - 'signing_reset_reason' - 'signing_reset_request_id' - 'signing_reset_requested_at' - 'signing_reset_requested_by_user_id' - 'signing_session' - 'supplement_json' - 'technical_approved_fingerprint' - 'technical_approved_revision' - 'technical_review_reason' - 'technical_review_round' - 'technical_review_status' - 'technical_reviewed_at' - 'technical_reviewed_by_user_id' - 'technical_submitted_at' - 'technical_submitted_by_user_id' - 'deposit_paid_at')::text FROM customer_contract c
         UNION ALL SELECT 'contract_event ' || row_to_json(e)::text FROM contract_event e
         """).OrderBy(x => x).ToListAsync();
 
@@ -212,7 +213,7 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         // Legacy data: a Sales quotation, accepted, with its Sales contract. It is written with the current model, then the database is
         // migrated DOWN to the previous schema (the newer migrations accept such legacy-only data), so the rows are exactly as the previous
         // version stored them before the upgrade under test.
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var (survey, issued) = await Unit.InstallationWorkflow.QuotationTests.IssuedAsync(ctx);
         await LegacyFlowData.AcceptedWithoutContractAsync(ctx.Db, issued.QuotationId, ctx.Clock.GetUtcNow());
@@ -228,6 +229,7 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await MigrateToAsync(db, Previous);
         var rowsBefore = await RowsAsync(db);
         Assert.Contains(rowsBefore, r => r.Contains(ready.Survey.Sales.Id.ToString()));
@@ -238,6 +240,13 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         Assert.Equal(rowsBefore, await RowsAsync(check));
         Assert.All(await check.CustomerContracts.AsNoTracking().ToListAsync(), c => Assert.Equal((null, null), (c.PaymentPlan, c.TermsVersion)));
         Assert.All(await check.CustomerContracts.AsNoTracking().ToListAsync(), c => Assert.Equal((null, null), (c.InstallationTotal, c.ServicePackagesTotal)));
+        // Legacy contracts stay outside the V3 review lifecycle and have no V4 deposit time (no payment plan).
+        Assert.Equal(0, await check.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM customer_contract WHERE NOT (signing_session = 1 AND technical_review_round = 0 AND deposit_paid_at IS NULL
+              AND COALESCE(technical_review_status, signing_reset_reason, technical_approved_fingerprint, technical_review_reason, supplement_json::text) IS NULL
+              AND COALESCE(signing_reset_request_id, signing_reset_requested_by_user_id, technical_reviewed_by_user_id, technical_submitted_by_user_id) IS NULL
+              AND COALESCE(signing_reset_requested_at, technical_reviewed_at, technical_submitted_at) IS NULL AND technical_approved_revision IS NULL)
+            """).SingleAsync());
         Assert.All(await check.Quotations.AsNoTracking().ToListAsync(), q => Assert.Equal((0m, (int?)null), (q.ServicePackagesTotal, q.PanelQuantity)));
         Assert.Equal(ready.Survey.Sales.Id, (await check.Quotations.AsNoTracking().SingleAsync(q => q.Id == ready.QuotationId)).SalesUserId);
         Assert.Equal(ready.Survey.Sales.Id, (await check.CustomerContracts.AsNoTracking().SingleAsync()).SalesUserId);
@@ -246,10 +255,11 @@ public sealed class PostgresSimplifiedCommercialFlowTests
     [PostgresFact]
     public async Task Down_is_refused_while_data_of_the_new_flow_exists_and_changes_nothing()
     {
-        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
+        var (database, ctx) = await WorldAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var _ = database;
         await using var __ = ctx;
         var cart = await DraftAsync(ctx);
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         // The later migration (direct booking / installation schedule) has no data of its own here and goes down first.
         await MigrateToAsync(db, Migration);

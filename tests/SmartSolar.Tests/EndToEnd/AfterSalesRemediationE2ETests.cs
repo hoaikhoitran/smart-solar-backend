@@ -54,7 +54,8 @@ public sealed class AfterSalesRemediationE2ETests
 
         var cash = (await ctx.Quotations().SelectCashAsync(h.CustomerId, q.QuotationId, None)).Value!;
         var evidence = await ctx.Installation.VerifiedFileAsync(h.ManagerId, FilePurposes.PaymentEvidence);
-        Assert.True((await ctx.Payments().ConfirmCashAttemptAsync(h.ManagerId, cash.PaymentAttemptId, new(450_000m, "PT-E2E-AS1", evidence, null), None)).Succeeded);
+        Assert.True((await ctx.Quotations().ConfirmCashOnSiteAsync(h.TechnicianId, q.QuotationId, cash.PaymentAttemptId,
+            new TechnicianCashConfirmation(450_000m, "PT-E2E-AS1", null), None)).Succeeded);   // Business V4: the technician confirms
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await ctx.Manager().GetAsync(requestId, None)).Value!.Status);
 
         await RepairAndCloseAsync(ctx, h, requestId, items);
@@ -126,7 +127,8 @@ public sealed class AfterSalesRemediationE2ETests
         Assert.True((await ctx.Quotations().RecordOnSiteDecisionAsync(m.H.TechnicianId, q.QuotationId, ServiceOnSiteDecisions.Agreed, null, None)).Succeeded);
         var cash = (await ctx.Quotations().SelectCashAsync(m.H.CustomerId, q.QuotationId, None)).Value!;
         var evidence = await ctx.Installation.VerifiedFileAsync(m.H.ManagerId, FilePurposes.PaymentEvidence);
-        Assert.True((await ctx.Payments().ConfirmCashAttemptAsync(m.H.ManagerId, cash.PaymentAttemptId, new(q.CustomerAmount, "PT-MAINT", evidence, null), None)).Succeeded);
+        Assert.True((await ctx.Quotations().ConfirmCashOnSiteAsync(m.H.TechnicianId, q.QuotationId, cash.PaymentAttemptId,
+            new TechnicianCashConfirmation(q.CustomerAmount, "PT-MAINT", null), None)).Succeeded);   // Business V4: the technician confirms
 
         await RepairAndCloseAsync(ctx, m.H, m.RequestId, m.Items);
 

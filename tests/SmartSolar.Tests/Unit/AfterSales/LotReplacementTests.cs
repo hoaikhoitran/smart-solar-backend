@@ -20,7 +20,7 @@ public sealed class LotReplacementTests
     /// <summary>Like <see cref="AfterSalesTestContext.HandOverAsync"/>, but the technician confirms the 12 panels as one lot and only the inverter by serial.</summary>
     internal static async Task<(HandedOver H, Guid LotId)> HandedOverWithLotAsync(AfterSalesTestContext ctx)
     {
-        var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
+        var admin = await ctx.Installation.Scheduling.SeedStaffAsync("Admin", SmartSolar.Modules.Identity.Constants.RoleCodes.Admin);
         Assert.True((await ctx.Packages().SaveWarrantyOptionAsync(admin.Id, WarrantyOptionKinds.Installation, InstallationWarrantyMonths, true, true, None)).Succeeded);
         Assert.True((await ctx.Packages().SaveWarrantyOptionAsync(admin.Id, WarrantyOptionKinds.Repair, RepairWarrantyMonths, true, true, None)).Succeeded);
         var paid = await InstallationTests.PaidContractAsync(ctx.Installation);

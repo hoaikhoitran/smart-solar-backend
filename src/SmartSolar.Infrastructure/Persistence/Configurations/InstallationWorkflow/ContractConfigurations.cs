@@ -96,6 +96,7 @@ public sealed class CustomerContractConfiguration : IEntityTypeConfiguration<Cus
         builder.Property(x => x.TechnicalApprovedFingerprint).HasColumnName("technical_approved_fingerprint").HasMaxLength(200);
         builder.Property(x => x.SupplementJson).HasColumnName("supplement_json").HasMaxLength(20000);
         builder.Property(x => x.TechnicalApprovedRevision).HasColumnName("technical_approved_revision");
+        builder.Property(x => x.DepositPaidAt).HasColumnName("deposit_paid_at");
         builder.Property(x => x.SigningSession).HasColumnName("signing_session").HasDefaultValue(1).IsRequired();
         builder.Property(x => x.SigningResetRequestId).HasColumnName("signing_reset_request_id");
         builder.Property(x => x.SigningResetRequestedAt).HasColumnName("signing_reset_requested_at");

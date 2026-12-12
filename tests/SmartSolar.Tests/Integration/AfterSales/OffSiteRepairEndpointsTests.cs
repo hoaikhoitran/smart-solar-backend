@@ -177,11 +177,14 @@ public sealed class OffSiteRepairEndpointsTests
 
         Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales).PostAsJsonAsync(route, body)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician, h.TechnicianId).PostAsJsonAsync(route, body)).StatusCode);
-        await AssertFailureAsync(await manager.PostAsJsonAsync(route, body), HttpStatusCode.BadRequest, AfterSalesErrorCodes.ReasonRequired);
-        var refused = await manager.PostAsJsonAsync(route, body with { reason = "Outage", afterHoursAuthorized = false });
+        // Business V3: visit scheduling is Admin dispatch (a Manager gets 403).
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PostAsJsonAsync(route, body)).StatusCode);
+        var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin, h.AdminId);
+        await AssertFailureAsync(await admin.PostAsJsonAsync(route, body), HttpStatusCode.BadRequest, AfterSalesErrorCodes.ReasonRequired);
+        var refused = await admin.PostAsJsonAsync(route, body with { reason = "Outage", afterHoursAuthorized = false });
         await AssertFailureAsync(refused, HttpStatusCode.Conflict, AfterSalesErrorCodes.TechnicianConflict);
 
-        var scheduled = await DataOf(await manager.PostAsJsonAsync(route, body with { reason = "Outage at a clinic" }));
+        var scheduled = await DataOf(await admin.PostAsJsonAsync(route, body with { reason = "Outage at a clinic" }));
         var visit = scheduled.GetProperty("visits")[0];
         Assert.Equal("Outage at a clinic", visit.GetProperty("afterHoursReason").GetString());
         Assert.Equal(startsAt, visit.GetProperty("startsAt").GetDateTimeOffset());

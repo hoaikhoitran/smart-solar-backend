@@ -21,13 +21,16 @@ public sealed class PaymentPlanE2ETests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
-    /// <summary>E2E-3070-1: agreement → QR deposit → paper → installation → customer ACCEPT → QR balance by the customer → FULLY PAID.</summary>
+    /// <summary>
+    /// E2E-3070-1 (deposit-first contract still in flight, paper signature): agreement → QR deposit → paper → installation → customer ACCEPT → QR balance by
+    /// the customer → FULLY PAID.
+    /// </summary>
     [Fact]
     public async Task E2E_3070_1_qr_deposit_paper_signature_installation_customer_acceptance_qr_balance_fully_paid()
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
-        var projectId = await CompletionReportedAsync(ctx, flow, payOnline: true);
+        var projectId = await CompletionReportedAsync(ctx, flow, payOnline: true, legacyPaper: true);
         Assert.Equal(ContractStatuses.Signed, (await StaffViewAsync(ctx, flow.ContractId)).Status);   // installed with 30% only
         await AcceptAsync(ctx, flow, projectId);
         await PayOnlineAsync(ctx, flow, 2, InstallmentPayer.Customer, "FT-BALANCE");
@@ -48,33 +51,35 @@ public sealed class PaymentPlanE2ETests
         Assert.Equal(new[] { ContractStatuses.AwaitingSignature, ContractStatuses.Signed, ContractStatuses.Paid }, statuses);
     }
 
-    /// <summary>E2E-3070-2: cash for both installments, each confirmed by a Manager (unique receipt, verified evidence); the technician never confirms.</summary>
+    /// <summary>
+    /// E2E-3070-2 (Business V4): signed in the app, cash for both installments, each confirmed by the assigned technician (exact amount); staff have no cash
+    /// confirmation path; nothing is paid by choosing cash.
+    /// </summary>
     [Fact]
-    public async Task E2E_3070_2_cash_deposit_and_cash_balance_confirmed_by_a_manager()
+    public async Task E2E_3070_2_cash_deposit_and_cash_balance_confirmed_by_the_assigned_technician()
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
         var projectId = await CompletionReportedAsync(ctx, flow);
         await AcceptAsync(ctx, flow, projectId);
-        // The balance: the customer chooses cash in the app; until a Manager records it, nothing is paid.
+        // The balance: the customer chooses cash in the app; until the technician confirms it, nothing is paid.
         var choice = (await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Customer, flow.CustomerId, flow.ContractId, 2, "CASH", None)).Value!;
         Assert.Equal(InstallmentPaymentStates.AwaitingCashConfirmation, choice.PaymentState);
         Assert.Equal(ContractStatuses.Signed, (await StaffViewAsync(ctx, flow.ContractId)).Status);
-        // Evidence uploaded by someone else is refused (the confirming staff member registers it).
-        var techEvidence = await ctx.VerifiedFileAsync(flow.TechnicianId, SmartSolar.Modules.Files.FilePurposes.PaymentEvidence);
-        Assert.False((await ctx.PaymentsWithCash().ConfirmCashAttemptAsync(flow.Manager.Id, choice.Current!.PaymentAttemptId,
-            new CashConfirmation(choice.Amount, "PT-B-1", techEvidence, null), None)).Succeeded);
         var evidence = await ctx.VerifiedFileAsync(flow.Manager.Id, SmartSolar.Modules.Files.FilePurposes.PaymentEvidence);
-        Assert.Equal(PaymentErrorCodes.CashAmountMismatch, (await ctx.PaymentsWithCash().ConfirmCashAttemptAsync(flow.Manager.Id, choice.Current.PaymentAttemptId,
-            new CashConfirmation(choice.Amount + 1, "PT-B-1", evidence, null), None)).ErrorCode);
-        var confirmed = await ctx.PaymentsWithCash().ConfirmCashAttemptAsync(flow.Manager.Id, choice.Current.PaymentAttemptId,
-            new CashConfirmation(choice.Amount, "PT-B-1", evidence, "cashier receipt"), None);
+        Assert.Equal(PaymentErrorCodes.CashConfirmedByTechnician, (await ctx.PaymentsWithCash().ConfirmCashAttemptAsync(flow.Manager.Id, choice.Current!.PaymentAttemptId,
+            new CashConfirmation(choice.Amount, "PT-B-1", evidence, null), None)).ErrorCode);
+        Assert.Equal(PaymentErrorCodes.CashAmountMismatch, (await ctx.InstallmentPayments().ConfirmCashAsync(flow.TechnicianId, flow.ContractId, 2,
+            choice.Current.PaymentAttemptId, new TechnicianCashConfirmation(choice.Amount + 1, "PT-B-1", null), None)).ErrorCode);
+        var confirmed = await ctx.InstallmentPayments().ConfirmCashAsync(flow.TechnicianId, flow.ContractId, 2, choice.Current.PaymentAttemptId,
+            new TechnicianCashConfirmation(choice.Amount, "PT-B-1", "cash received at handover"), None);
         Assert.True(confirmed.Succeeded, confirmed.Message);
-        Assert.Equal(flow.Manager.Id, confirmed.Value!.ConfirmedByUserId);
 
         var view = await StaffViewAsync(ctx, flow.ContractId);
         Assert.Equal((ContractStatuses.Paid, OwnershipStatuses.TransferEligible), (view.Status, view.PaymentPlan!.OwnershipStatus));
-        Assert.All(await ctx.Db.PaymentAttempts.AsNoTracking().ToListAsync(), a => Assert.Equal((PaymentProviders.Cash, flow.Manager.Id), (a.Provider, a.ConfirmedByUserId!.Value)));
+        Assert.All(await ctx.Db.PaymentAttempts.AsNoTracking().ToListAsync(), a => Assert.Equal((PaymentProviders.Cash, flow.TechnicianId), (a.Provider, a.ConfirmedByUserId!.Value)));
+        var statuses = view.Events!.Where(e => e.EventType == "STATUS_CHANGED").Select(e => e.ToStatus).ToList();
+        Assert.Equal(new[] { ContractStatuses.Signed, ContractStatuses.Paid }, statuses);   // signed before the deposit; the deposit changes no status
     }
 
     /// <summary>E2E-3070-3: the customer asks for rework (reason + photo), a new round is reported, then accepted; the balance opens only then.</summary>
@@ -153,9 +158,11 @@ public sealed class PaymentPlanE2ETests
         Assert.Equal(new[] { ContractStatuses.Discarded, ContractStatuses.Draft }, contracts.Select(c => c.Status));
         Assert.Equal((agreed.ContractId!.Value, v2.TotalAmount, 2), (contracts[1].Id, contracts[1].TotalAmount, contracts[1].QuotationVersion));
         Assert.Equal(new[] { contracts[1].Id }, (await ctx.Contracts().ListForCustomerAsync(flow.CustomerId, None)).Select(c => c.ContractId));
-        // The new contract follows the normal plan.
+        // The new contract follows the normal plan (Business V4: signed by both parties, then the deposit).
         await PayCashAsync(ctx, flow with { ContractId = contracts[1].Id }, 1);
-        Assert.Equal(ContractStatuses.AwaitingSignature, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contracts[1].Id)).Status);
+        var second = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contracts[1].Id);
+        Assert.Equal(ContractStatuses.Signed, second.Status);
+        Assert.NotNull(second.DepositPaidAt);
     }
 
     /// <summary>E2E-3070-6: payment anomalies — duplicate webhook, wrong amount, a second payment of an already paid installment — are never applied twice.</summary>
@@ -164,6 +171,7 @@ public sealed class PaymentPlanE2ETests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var payments = ctx.PaymentsWithSchedule();
         // Two QR links for the same deposit can never be open at once; a cash choice and a link neither.
         var qr = (await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, flow.TechnicianId, flow.ContractId, 1, "ONLINE", None)).Value!.Current!;

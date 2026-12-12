@@ -65,9 +65,9 @@ public sealed class PerPanelPackageEndpointsTests
         // The catalog (price, pricing unit) stays Admin-only: a technician can never edit a package price.
         await AssertRolesAsync(factory, new Call("POST", "/api/admin/after-sales/packages", new { kind = "DISASTER_PROTECTION", name = "x", price = 1, durationMonths = 12,
             pricingUnit = "PER_PANEL" }), RoleCodes.Admin);
-        // Cash is confirmed by Sales (operator) / Admin (fallback) only since 2026-11-29 — a Manager is read-only (never the technician who collected it).
+        // Business V4 (2026-12-12): staff cash confirmation is Admin only and limited to the legacy 100 % flows; installment / after-sales / package cash is confirmed by the assigned technician.
         await AssertRolesAsync(factory, new Call("POST", $"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
-            RoleCodes.Sales, RoleCodes.Admin);
+            RoleCodes.Admin);
     }
 
     [Fact]

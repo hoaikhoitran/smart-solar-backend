@@ -67,7 +67,7 @@ public sealed class OffSiteWarrantyE2ETests
             .Assets.Single(a => a.AssetId == o.Devices[0].Id).OffSiteLabel);
 
         ctx.Clock.Now = Later(12).ToUniversalTime();
-        Assert.True((await ctx.Pickups().UpdateTrackingAsync(o.H.ManagerId, receipt.ReceiptId, new OffSiteTrackingInput("JKO-RMA-7781", Later(20), receipt.Revision), None)).Succeeded);
+        Assert.True((await ctx.Pickups().UpdateTrackingAsync(o.H.AdminId, receipt.ReceiptId, new OffSiteTrackingInput("JKO-RMA-7781", Later(20), receipt.Revision), None)).Succeeded);
         ctx.Clock.Now = Later(18).ToUniversalTime();
         Assert.True((await ctx.Pickups().RecordOutcomeAsync(o.H.ManagerId, receipt.Items[0].PickupItemId, new OffSiteOutcomeInput("REPAIRED", null, "Repaired under warranty"), None)).Succeeded);
 
@@ -161,14 +161,14 @@ public sealed class OffSiteWarrantyE2ETests
         // Night repair: refused without the Manager's exception, accepted with it.
         var revision = (await ctx.Manager().GetAsync(request.RequestId, None)).Value!.Revision;
         var night = new ScheduleVisitInput(h.TechnicianId, Later(5, 21), Later(5, 21).AddHours(4), "Hospital backup power, approved by the Manager", revision);
-        Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, (await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, night, None)).ErrorCode);
-        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, night with { AfterHoursAuthorized = true }, None);
+        Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, night, None)).ErrorCode);
+        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, night with { AfterHoursAuthorized = true }, None);
         Assert.True(scheduled.Succeeded, scheduled.Message);
         var visitId = scheduled.Value!.Visits.Single(v => VisitStatuses.IsOpen(v.Status)).VisitId;
 
         // The same technician cannot be booked for another overlapping night visit.
         var otherRevision = (await ctx.Manager().GetAsync(other.RequestId, None)).Value!.Revision;
-        Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, (await ctx.Manager().ScheduleVisitAsync(h.ManagerId, other.RequestId,
+        Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, other.RequestId,
             new ScheduleVisitInput(h.TechnicianId, Later(5, 23), Later(6, 2), "Same night", otherRevision, AfterHoursAuthorized: true), None)).ErrorCode);
 
         // Existing repair and completion workflow, across midnight.

@@ -169,6 +169,16 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         var stored = await Db.Quotations.AsNoTracking().Where(q => q.Id == quotationId).Select(q => q.PanelQuantity).FirstOrDefaultAsync(cancellationToken);
         if (stored is > 0) return stored;
         var lines = await Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync(cancellationToken);
+        // Cart lines carry their catalog product type (normalized) in Description; lines of the earlier manual quotations do not: their type is read from
+        // the catalog product (deleted products included), as the rule states ("lines whose catalog product type is SOLAR_PANEL").
+        var untyped = lines.Where(l => l.ProductId is not null && string.IsNullOrEmpty(l.Description)).Select(l => l.ProductId!.Value).Distinct().ToList();
+        if (untyped.Count > 0)
+        {
+            var types = await Db.Products.IgnoreQueryFilters().AsNoTracking().Where(p => untyped.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, p => p.ProductType, cancellationToken);
+            foreach (var line in lines.Where(l => l.ProductId is { } id && string.IsNullOrEmpty(l.Description) && types.ContainsKey(id)))
+                line.Description = SmartSolar.Modules.Catalog.Constants.ProductTypes.Normalize(types[line.ProductId!.Value]);   // untracked copy, never saved
+        }
         var (count, problem) = SmartSolar.Modules.Quotations.QuotationPackageRules.PanelCount(lines);
         return problem is null && count > 0 ? count : null;
     }

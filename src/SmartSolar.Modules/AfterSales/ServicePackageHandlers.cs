@@ -817,28 +817,23 @@ if (packages.Count == 0)
     }
 
     /// <summary>
-    /// The technician sends the photographed physical receipt of the cash taken for a package-only CASH order (amount = the order's amount, set by the
-    /// server). Nothing is paid here: the payment stays PENDING until Sales (Admin fallback) accepts the receipt in the unified queue; after a rejection
-    /// the technician sends a corrected receipt for the same payment (no new payment, no second collection).
+    /// Business V4: the technician serving the installation (its assigned technician — the explicit association of a standalone package order) confirms
+    /// the cash received for a package-only CASH order (amount = the order's amount). The subscriptions are paid and provisioned by the existing settlement in
+    /// the same transaction (no receipt, no Sales review); a retry returns the same paid order (no second activation).
     /// </summary>
-    public async Task<OperationResult<PackagePaymentView>> SubmitPackageCashReceiptAsync(Guid technicianUserId, Guid projectId, Guid attemptId, CashReceiptInput input,
+    public async Task<OperationResult<PackagePaymentView>> ConfirmPackageCashAsync(Guid technicianUserId, Guid projectId, Guid attemptId, TechnicianCashConfirmation input,
         CancellationToken cancellationToken)
     {
         var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
         if (installation is null) return OperationResult<PackagePaymentView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
         var ordered = (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
-            .Where(s => s.CurrentPaymentAttemptId == attemptId && s.Status == SubscriptionStatuses.AwaitingPayment).ToList();
+            .Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
         if (ordered.Count == 0) return PackagePaymentNotFound<PackagePaymentView>();
-        var sent = await payments.SubmitCashReceiptAsync(technicianUserId, CashReceiptContext.ForServicePackage(installation.ContractId), attemptId, input, cancellationToken);
-        if (!sent.Succeeded) return sent.As<PackagePaymentView>();
-        var now = time.GetUtcNow();
-        foreach (var s in ordered)
-            AfterSalesHistory.Record(data, EventSubjects.Subscription, s.Id, "CASH_RECEIPT_SUBMITTED", technicianUserId,
-                $"receipt {sent.Value!.ReceiptNumber}, {sent.Value.Amount:0} VND (waiting for Sales review)", now);
-        AfterSalesHistory.Notify(data, installation.CustomerUserId, "CASH_RECEIPT_SUBMITTED",
-            $"Your cash payment of {sent.Value!.Amount:0} VND for service packages was recorded by the technician and is waiting for confirmation.", now);
-        await data.SaveChangesAsync(cancellationToken);
-        return OperationResult<PackagePaymentView>.Ok((await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, ordered, true,
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForServicePackage(installation.ContractId), attemptId, input,
+            cancellationToken);
+        if (!confirmed.Succeeded) return confirmed.As<PackagePaymentView>();
+        var current = (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
+        return OperationResult<PackagePaymentView>.Ok((await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, current, true,
             cancellationToken))!);
     }
 

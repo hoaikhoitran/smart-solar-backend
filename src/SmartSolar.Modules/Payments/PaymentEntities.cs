@@ -31,7 +31,7 @@ public sealed class PaymentAttempt
     public string? FailureReason { get; set; }
     public DateTimeOffset? LastReconciledAt { get; set; }
 
-    /// <summary>CASH only: the Manager/Admin who recorded the cash receipt (who). <see cref="PaidAt"/> is when, <see cref="AmountPaid"/> how much,
+    /// <summary>CASH only: who confirmed the cash (Business V4: the assigned technician; an Admin for a legacy 100 % payment; earlier: the reviewer). <see cref="PaidAt"/> is when, <see cref="AmountPaid"/> how much,
     /// <see cref="ProviderReference"/> the receipt reference (unique per provider).</summary>
     public Guid? ConfirmedByUserId { get; set; }
 
@@ -212,6 +212,8 @@ public static class PaymentErrorCodes
 {
     public const string ContractNotFound = "PAYMENT_CONTRACT_NOT_FOUND";
     public const string ContractNotSigned = "PAYMENT_CONTRACT_NOT_SIGNED";
+    /// <summary>Business V4: installment / repair / package cash is confirmed by the assigned technician, not by staff (409).</summary>
+    public const string CashConfirmedByTechnician = "PAYMENT_CASH_CONFIRMED_BY_TECHNICIAN";
     public const string AlreadyPaid = "PAYMENT_ALREADY_PAID";
     public const string AmountNotSupported = "PAYMENT_AMOUNT_NOT_SUPPORTED";
     public const string TooManyAttempts = "PAYMENT_TOO_MANY_ATTEMPTS";

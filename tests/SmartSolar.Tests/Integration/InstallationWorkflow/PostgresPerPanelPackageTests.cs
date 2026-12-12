@@ -48,7 +48,7 @@ public sealed class PostgresPerPanelPackageTests
         await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: Previous);
         await using (var before = database.NewContext())
         {
-            Assert.Equal([Migration, "20261125094516_SchedulingEffectiveBusyAfterCompletion", "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening", "20261203185505_LegacySchemaCleanup", "20261204032225_RedundantForeignKeyReduction", "20261204035417_TechnicianDomainForeignKeyNormalization", "20261204044736_TechnicianActorForeignKeyNormalization", "20261204044819_CustomerDomainForeignKeyNormalization", "20261208152909_AssetSerialAndOffSiteRepair"], await before.Database.GetPendingMigrationsAsync());
+            Assert.Equal([Migration, "20261125094516_SchedulingEffectiveBusyAfterCompletion", "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening", "20261203185505_LegacySchemaCleanup", "20261204032225_RedundantForeignKeyReduction", "20261204035417_TechnicianDomainForeignKeyNormalization", "20261204044736_TechnicianActorForeignKeyNormalization", "20261204044819_CustomerDomainForeignKeyNormalization", "20261208152909_AssetSerialAndOffSiteRepair", .. PostgresTestDatabase.MigrationsAfterAssetSerial], await before.Database.GetPendingMigrationsAsync());
             // A package of the previous schema (no pricing unit column yet).
             await before.Database.ExecuteSqlRawAsync("""
                 INSERT INTO service_package (id, kind, name, price, duration_months, visit_months, is_active, created_at, updated_at, revision)
@@ -85,7 +85,7 @@ public sealed class PostgresPerPanelPackageTests
     [PostgresFact]
     public async Task The_bundled_flow_runs_on_postgres_and_constraints_hold_on_real_data_and_down_is_refused()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // the flow runs on the latest schema; rewound below for the Down check
         await using var after = AfterSalesTestContext.CreateOn(database.NewContext());
         var (w, flow, projectId, bundled) = await PerPanelServicePackageTests.ProvisionedAsync(after);
         AppDbContextFactory db = database.NewContext;
@@ -112,11 +112,6 @@ public sealed class PostgresPerPanelPackageTests
         Assert.Equal(PostgresErrorCodes.CheckViolation, await SqlStateAsync(database,
             $"UPDATE contract_service_package SET status = 'COMMITTED' WHERE id = '{commitmentId}'"));   // a provisioned commitment keeps its subscription
 
-        // Down is refused while per-panel data exists; the schema stays.
-        await using (var down = database.NewContext())
-            Assert.Contains("per-panel package data exists", (await Record.ExceptionAsync(() => down.GetService<IMigrator>().MigrateAsync(Previous)))?.ToString());
-        Assert.Equal(Migration, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
-
         // Per-panel terms of one kind on different panels may overlap in time (the installation-wide exclusion does not apply to PANEL scope).
         var panels = await w.Ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel).ToListAsync();
         foreach (var panel in panels.Take(2))
@@ -128,6 +123,14 @@ public sealed class PostgresPerPanelPackageTests
         }
         Assert.Equal(2, await ScalarAsync<int>(db,
             "SELECT count(*)::int AS \"Value\" FROM service_subscription WHERE kind = 'MAINTENANCE' AND coverage_scope = 'PANEL' AND status = 'ACTIVE'"));
+
+        // Down is refused while per-panel data exists; the schema stays. The data is rewound to the last reversible schema first (the Down must not
+        // cross the irreversible LegacySchemaCleanup). The in-app signature images (a file purpose added by Business V3) and cash confirmed by the technician
+        // without an evidence file (Business V4) cannot exist at that schema; the per-panel rows the guard protects are all kept.
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration, "file_reference", "payment_attempt");
+        await using (var down = database.NewContext())
+            Assert.Contains("per-panel package data exists", (await Record.ExceptionAsync(() => down.GetService<IMigrator>().MigrateAsync(Previous)))?.ToString());
+        Assert.Equal(Migration, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
     }
 
     [PostgresFact]

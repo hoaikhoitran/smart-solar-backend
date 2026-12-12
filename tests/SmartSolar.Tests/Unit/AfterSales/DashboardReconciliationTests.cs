@@ -36,9 +36,11 @@ public sealed class DashboardReconciliationTests
         async Task<CashConfirmation> Receipt(decimal amount, string reference)
             => new(amount, reference, await installation.VerifiedFileAsync(manager.Id, FilePurposes.PaymentEvidence), null);
 
-        // A: one cash payment for the contract and both packages.
+        // A: one cash payment for the contract and its package (an installation-wide disaster package is not sold since 2026-12-10).
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId,
+            new PurchaseInput(a.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);
         var bundle = (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId,
-            new PurchaseInput(a.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).Value!.Checkout;
+            new PurchaseInput(a.Contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None)).Value!.Checkout;
         Assert.True((await payments.ConfirmCashAsync(manager.Id, a.Contract.ContractId, await Receipt(bundle.Amount, "PT-A"), None)).Succeeded);
 
         // B: cash confirmed, then the old online link is paid too (duplicate, REFUND_REQUIRED), and its webhook delivered twice.
@@ -60,12 +62,12 @@ public sealed class DashboardReconciliationTests
 
         var contractRevenue = a.Contract.TotalAmount + b.Contract.TotalAmount;   // each contract once; C is pending
         Assert.Equal(contractRevenue, Metric("collected_contracts"));
-        Assert.Equal(3_500_000m, Metric("collected_packages"));                    // bundle lines, not the whole bundle
+        Assert.Equal(2_000_000m, Metric("collected_packages"));                    // bundle lines, not the whole bundle
         Assert.Equal(0m, Metric("collected_services"));
         Assert.Equal(b.Contract.TotalAmount, Metric("collected_unapplied"));       // the duplicate, once despite two deliveries
-        Assert.Equal(contractRevenue + 3_500_000m + b.Contract.TotalAmount, Metric("collected_total"));
+        Assert.Equal(contractRevenue + 2_000_000m + b.Contract.TotalAmount, Metric("collected_total"));
         Assert.Equal(Metric("collected_total"), Metric("net_collected"));          // nothing actually refunded
-        Assert.Equal(2m, Metric("package_purchases"));
+        Assert.Equal(1m, Metric("package_purchases"));
 
         // Reconciliation with the detail records: gross = every amount actually received in the period.
         var received = await ctx.Db.PaymentAttempts.AsNoTracking()

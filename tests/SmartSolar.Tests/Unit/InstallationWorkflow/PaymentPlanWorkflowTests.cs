@@ -10,7 +10,11 @@ using static SmartSolar.Tests.TestSupport.PaymentPlanFlow;
 
 namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
-/// <summary>30/70 plan on the production handlers (SQLite): agreement contract, deposit, paper signature, readiness, customer acceptance, balance.</summary>
+/// <summary>
+/// 30/70 plan on the production handlers (SQLite): agreement contract, deposit, paper signature, readiness, customer acceptance, balance. Tests of the
+/// deposit-first sequence run on legacy contracts still in flight (no review lifecycle); Business V4 signing before the deposit is covered by
+/// <see cref="ContractSignBeforeDepositTests"/> and <see cref="TechnicianCashConfirmationTests"/>.
+/// </summary>
 public sealed class PaymentPlanWorkflowTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
@@ -106,6 +110,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var quotation = await ctx.Db.Quotations.AsNoTracking().SingleAsync(q => q.Id == flow.Cart.Quotation.QuotationId);
 
         var cash = await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, flow.TechnicianId, flow.ContractId, 1, "CASH", None);
@@ -134,6 +139,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var paid = await PayCashAsync(ctx, flow, 1);
         Assert.Equal(PaymentStatuses.Paid, paid.Status);
 
@@ -176,6 +182,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var opened = (await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, flow.TechnicianId, flow.ContractId, 1, "ONLINE", None)).Value!;
         Assert.Equal(InstallmentPaymentStates.OnlineInProgress, opened.PaymentState);
         Assert.NotNull(opened.Current!.QrCode ?? opened.Current.CheckoutUrl);
@@ -207,6 +214,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var qr = (await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, flow.TechnicianId, flow.ContractId, 1, "ONLINE", None)).Value!.Current!;
         Assert.True((await ctx.InstallmentPayments().CancelAsync(InstallmentPayer.Technician, flow.TechnicianId, flow.ContractId, 1, None)).Succeeded);
         var quotation = await ctx.Db.Quotations.AsNoTracking().SingleAsync(q => q.Id == flow.Cart.Quotation.QuotationId);
@@ -248,6 +256,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         var signatures = ctx.PaperSignatures();
         Assert.Equal(PaymentPlanErrorCodes.DepositRequired,
             (await signatures.StartAsync(SignatureActor.Technician, flow.TechnicianId, flow.ContractId, new StartSignatureSetInput(2, null, null), None)).ErrorCode);
@@ -304,6 +313,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         await PayCashAsync(ctx, flow, 1);
         var signatures = ctx.PaperSignatures();
         var stranger = await ctx.Scheduling.SeedTechnicianAsync("Stranger", SchedulingTestContext.BinhTan);
@@ -334,6 +344,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         await PayCashAsync(ctx, flow, 1);
         var signatures = ctx.PaperSignatures();
         await signatures.StartAsync(SignatureActor.Technician, flow.TechnicianId, flow.ContractId, new StartSignatureSetInput(1, null, null), None);
@@ -353,6 +364,7 @@ public sealed class PaymentPlanWorkflowTests
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit); V4: ContractSignBeforeDepositTests
         Assert.Equal(InstallationErrorCodes.ContractNotPaid, (await ctx.Installations().CreateProjectAsync(flow.Manager.Id, flow.ContractId, None)).ErrorCode);
         await PayCashAsync(ctx, flow, 1);
         Assert.Equal(InstallationErrorCodes.ContractNotPaid, (await ctx.Installations().CreateProjectAsync(flow.Manager.Id, flow.ContractId, None)).ErrorCode);

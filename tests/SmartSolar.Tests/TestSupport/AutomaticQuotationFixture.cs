@@ -45,8 +45,13 @@ public static class AutomaticQuotationFixture
     }
 
     /// <summary>Full survey data (as the existing tests) with a feasibility and an optional bill of materials.</summary>
+    /// <remarks>Business V3: a NOT_FEASIBLE or FEASIBLE_WITH_CONDITIONS conclusion states its reasons (required at completion).</remarks>
     public static OnSiteSurveyData Data(BillOfMaterialsInput? bom, string feasibility = "FEASIBLE")
-        => Unit.InstallationWorkflow.OnSiteSurveyTests.FullData() with { InstallationFeasibility = feasibility, BillOfMaterials = bom };
+        => Unit.InstallationWorkflow.OnSiteSurveyTests.FullData() with
+        {
+            InstallationFeasibility = feasibility, BillOfMaterials = bom,
+            FeasibilityReasons = feasibility is "NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS" ? "Roof truss needs reinforcement before mounting." : null,
+        };
 
     /// <summary>Technician on site: start → save (with the bill of materials) → roof photo → complete, with the production wiring.</summary>
     public static async Task<Modules.Common.Results.OperationResult<OnSiteSurveyView>> CompleteAsync(InstallationWorkflowTestContext ctx, ConfirmedSurvey s,

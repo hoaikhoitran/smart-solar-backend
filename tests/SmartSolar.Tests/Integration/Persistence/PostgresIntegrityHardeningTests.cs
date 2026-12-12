@@ -6,6 +6,7 @@ using SmartSolar.Infrastructure.Persistence;
 using SmartSolar.Modules.CustomerContracts;
 using SmartSolar.Modules.Files;
 using SmartSolar.Modules.Identity.Constants;
+using SmartSolar.Modules.Payments;
 using SmartSolar.Modules.Scheduling.Dispatch;
 using SmartSolar.Tests.TestSupport;
 using SmartSolar.Tests.Unit.AfterSales;
@@ -109,7 +110,8 @@ public sealed class PostgresIntegrityHardeningTests
             Assert.Equal(["358"], await RowsAsync(atHardening, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction)
         // + 15 (AssetSerialAndOffSiteRepair: equipment_pickup_receipt 2, equipment_pickup_item 13) = 304.
-        Assert.Equal(["304"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // + 25 (BusinessV3StructuredWarranty: 10 added keys + 15 in new tables) + 0 (ContractSignBeforeDepositAndDirectCash) = 329.
+        Assert.Equal(["329"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
         // Ownership evidence: every object the migration created carries the marker; no build index is left behind.
         Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
@@ -132,7 +134,7 @@ public sealed class PostgresIntegrityHardeningTests
 
     // ================================================================== legitimate workflows + rejection of every inconsistent relationship
 
-    private sealed record World(PostgresTestDatabase Database, AfterSalesTestContext After, UnifiedCashReceiptTests.Quoted Q, Guid AfterSalesAttempt, Guid SuspectedRequest,
+    private sealed record World(PostgresTestDatabase Database, AfterSalesTestContext After, AfterSalesTechnicianCashTests.Quoted Q, Guid AfterSalesAttempt, Guid SuspectedRequest,
         PaymentPlanFlow.Agreed Bundle, Guid BundleProject, Guid SubscriptionId, PaymentPlanFlow.Agreed Second, Guid SecondProject, Guid DepositAttempt) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync() => await After.DisposeAsync();
@@ -140,22 +142,17 @@ public sealed class PostgresIntegrityHardeningTests
 
     /// <summary>
     /// Every supported shape of data written by the production handlers in one database, with the constraints active from the start: a legacy 100 %
-    /// PayOS contract with handover, after-sales request and quotation, a rejected then accepted SERVICE_QUOTATION cash receipt, a fault with a suspected
+    /// PayOS contract with handover, after-sales request and quotation paid in cash confirmed by the technician, a fault with a suspected
     /// asset and an IoT binding; a provisioned 30/70 bundle (cash installments, paper signature, schedule, project, acceptance, commitment ⇄ subscription);
-    /// a second 30/70 contract with rejected then accepted INSTALLMENT receipts, a replaced signed page, an equipment substitution, a keyed asset
+    /// a second (deposit-first) 30/70 contract with a technician-confirmed cash deposit, a replaced signed page, an equipment substitution, a keyed asset
     /// registration, a pending PayOS balance (installment pointer) and an overdue collection case; and a dispatch request.
     /// </summary>
     private static async Task<World> WorldAsync(PostgresTestDatabase database)
     {
         var after = AfterSalesTestContext.CreateOn(database.NewContext());
-        var q = await UnifiedCashReceiptTests.TechnicianQuotedAsync(after);
-        var sales = await after.Installation.Scheduling.SeedStaffAsync("Hardening sales desk", RoleCodes.Sales);
-        var asAttempt = await UnifiedCashReceiptTests.CashOpenedAsync(after, q.H.TechnicianId, q.Quotation.QuotationId);
-        var asFirst = await UnifiedCashReceiptTests.SentAsync(after, q.H.TechnicianId, q.Quotation.QuotationId, asAttempt);
-        Assert.True((await after.Payments().RejectCashReceiptAsync(sales.Id, asFirst.CashReceiptId, asFirst.Revision, "Ảnh bị mờ", None)).Succeeded);
-        var asSecond = await UnifiedCashReceiptTests.SentAsync(after, q.H.TechnicianId, q.Quotation.QuotationId, asAttempt);
-        var asAccepted = await after.Payments().AcceptCashReceiptAsync(sales.Id, asSecond.CashReceiptId, asSecond.Revision, null, None);
-        Assert.True(asAccepted.Succeeded, asAccepted.ErrorCode + " " + asAccepted.Message);
+        var q = await AfterSalesTechnicianCashTests.TechnicianQuotedAsync(after);
+        var asAttempt = await AfterSalesTechnicianCashTests.CashOpenedAsync(after, q.H.TechnicianId, q.Quotation.QuotationId);
+        await AfterSalesTechnicianCashTests.ConfirmedAsync(after, q.H.TechnicianId, q.Quotation.QuotationId, asAttempt, q.Quotation.CustomerAmount);
         var suspected = await after.FaultAsync(q.H, "Inverter shows error 2001", q.H.InverterId);
         var iot = IotTestContext.Over(after.Installation);
         var device = await iot.DeviceAsync(await iot.AdminAsync(), "ESP32-HARDENING");
@@ -168,12 +165,28 @@ public sealed class PostgresIntegrityHardeningTests
         var cctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var (w2, second) = await PerPanelServicePackageTests.AgreedBundleAsync(on: cctx);
         var ctx = cctx.Installation;
-        var depositAttempt = await TechnicianCashReceiptTests.CashChosenAsync(ctx, second, 1);
-        var depFirst = await TechnicianCashReceiptTests.SentAsync(ctx, second, 1, depositAttempt, $"PT-{Guid.NewGuid():N}"[..20]);
-        Assert.True((await ctx.PaymentsWithCash().RejectCashReceiptAsync(sales.Id, depFirst.CashReceiptId, depFirst.Revision, "Sai số phiếu", None)).Succeeded);
-        var depSecond = await TechnicianCashReceiptTests.SentAsync(ctx, second, 1, depositAttempt, $"PT-{Guid.NewGuid():N}"[..20]);
-        var depAccepted = await ctx.PaymentsWithCash().AcceptCashReceiptAsync(sales.Id, depSecond.CashReceiptId, depSecond.Revision, null, None);
-        Assert.True(depAccepted.Succeeded, depAccepted.ErrorCode + " " + depAccepted.Message);
+        // A deposit-first contract still in flight (paper pages after the deposit); its cash deposit is confirmed by the assigned technician (Business V4).
+        await PaymentPlanFlow.LegacyDepositFirstAsync(ctx, second);
+        var depositAttempt = await TechnicianCashConfirmationTests.CashChosenAsync(ctx, second, 1);
+        var depAmount = (await PaymentPlanFlow.InstallmentAsync(ctx, second.ContractId, 1)).Amount;
+        var depConfirmed = await TechnicianCashConfirmationTests.ConfirmAsync(ctx, second, 1, depositAttempt, depAmount, $"PT-{Guid.NewGuid():N}"[..20]);
+        Assert.True(depConfirmed.Succeeded, depConfirmed.ErrorCode + " " + depConfirmed.Message);
+        // Legacy receipt history from before Business V4 (rejected receipts of both kinds): kept as data, checked by the receipt constraints below.
+        foreach (var legacy in new[]
+                 {
+                     await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, second, 1, depositAttempt, "PT-LEGACY-INST"),
+                     await AfterSalesTechnicianCashTests.LegacyReceiptAsync(after, q, asAttempt, "PT-LEGACY-AS"),
+                 })
+        {
+            await using var db = database.NewContext();
+            var row = await db.CashReceiptSubmissions.SingleAsync(r => r.Id == legacy.Id);
+            row.Status = CashReceiptStatuses.Rejected;
+            row.ReviewedAt = row.SubmittedAt;
+            row.ReviewedByUserId = second.Manager.Id;
+            row.ReviewReason = "Legacy review (before Business V4)";
+            row.Revision++;
+            await db.SaveChangesAsync();
+        }
         Assert.True((await ctx.Schedules().ProposeAsync(second.TechnicianId, false, second.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var signatures = ctx.PaperSignatures();
         Assert.True((await signatures.StartAsync(SignatureActor.Technician, second.TechnicianId, second.ContractId, new StartSignatureSetInput(2, null, "signed"), None)).Succeeded);
@@ -202,8 +215,9 @@ public sealed class PostgresIntegrityHardeningTests
         var uncovered = await sched.SeedSurveyRequestAsync(null, "Uncovered hardening customer", communeCode: SchedulingTestContext.BenThanh);
         Assert.True((await sched.Dispatch().CreateAsync(new CreateDispatchRequestCommand(uncovered.Customer.Id, uncovered.Request.Id, [], "Please call first"), None)).Succeeded);
 
-        // Every data shape is present (receipts of both kinds and outcomes, pending and paid installments, a replaced page, …).
-        Assert.Equal(["INSTALLMENT:ACCEPTED, INSTALLMENT:REJECTED, SERVICE_QUOTATION:ACCEPTED, SERVICE_QUOTATION:REJECTED"],
+        // Every data shape is present (legacy receipt history of both kinds, pending and paid installments, a replaced page, …). Business V4: the workflows
+        // write no cash receipt any more (the assigned technician confirms cash directly); the receipt table keeps legacy history.
+        Assert.Equal(["INSTALLMENT:REJECTED, SERVICE_QUOTATION:REJECTED"],
             await RowsAsync(database, "SELECT string_agg(kind || ':' || status, ', ' ORDER BY kind, status) FROM cash_receipt_submission"));
         Assert.Equal(["1"], await RowsAsync(database, "SELECT count(*) FROM contract_installment WHERE status <> 'PAID' AND current_payment_attempt_id IS NOT NULL"));
         Assert.Equal(["1 | 1 | 1 | 1 | 1"], await RowsAsync(database,

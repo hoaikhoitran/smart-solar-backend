@@ -125,31 +125,28 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
         var live = (await payments.ListInstallmentAttemptsAsync(installment!.Id, cancellationToken)).FirstOrDefault(a => PaymentStatuses.Payable.Contains(a.Status));
         if (live is null) return Fail(PaymentErrorCodes.AttemptNotFound, "There is no open payment for this installment.");
         if (live.Provider == PaymentProviders.Cash && (await payments.ListCashReceiptsAsync([live.Id], cancellationToken)).Any(r => r.Status == CashReceiptStatuses.Submitted))
-            return Fail(CashReceiptErrorCodes.UnderReview, "The technician sent the cash receipt of this payment; a Manager must review it before the cash choice can be cancelled.");
+            return Fail(CashReceiptErrorCodes.UnderReview, "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
         var ended = await payments.CancelAttemptAsync(live.Id, payer == InstallmentPayer.Technician ? "cancelled on site by the technician" : "cancelled by the customer",
             cancellationToken);
         if (ended?.Status == PaymentStatuses.Paid) return Fail(PaymentErrorCodes.AlreadyPaid, "The payment was completed meanwhile; it cannot be cancelled.");
         if (ended is not null && PaymentStatuses.Payable.Contains(ended.Status) && ended.Provider == PaymentProviders.Cash)
-            return Fail(CashReceiptErrorCodes.UnderReview, "The technician sent the cash receipt of this payment meanwhile; a Manager must review it first.");
+            return Fail(CashReceiptErrorCodes.UnderReview, "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
         return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract!.Id, installment.Id, cancellationToken, payer != InstallmentPayer.Customer));
     }
 
     /// <summary>
-    /// The assigned technician sends the photographed physical receipt of the cash they took for the installment's open CASH payment
-    /// (<paramref name="input"/>.PaymentAttemptId must be that payment). Nothing is paid: the installment stays DUE and the payment
-    /// AWAITING_CASH_CONFIRMATION until a Manager/Admin accepts the receipt. Another technician gets 404 (as for every installment read).
+    /// Business V4: the technician assigned to the contract (the one who made the on-site sale) confirms the cash they received for the installment's open
+    /// CASH payment <paramref name="paymentAttemptId"/>. The installment is settled at once (deposit → installation eligibility; balance → fully paid), with
+    /// no receipt and no staff review. Another technician gets 404 (as for every installment read).
     /// </summary>
-    public async Task<OperationResult<InstallmentPaymentView>> SubmitCashReceiptAsync(Guid technicianUserId, Guid contractId, int sequence, CashReceiptInput input,
-        CancellationToken cancellationToken)
+    public async Task<OperationResult<InstallmentPaymentView>> ConfirmCashAsync(Guid technicianUserId, Guid contractId, int sequence, Guid paymentAttemptId,
+        TechnicianCashConfirmation input, CancellationToken cancellationToken)
     {
         var (contract, installment, error) = await ResolveAsync(InstallmentPayer.Technician, technicianUserId, contractId, sequence, cancellationToken);
         if (error is not null) return error;
-        if (installment!.Status == InstallmentStatuses.Paid) return Fail(PaymentPlanErrorCodes.InstallmentPaid, $"Installment {installment.Sequence} is already paid.");
-        var live = (await payments.ListInstallmentAttemptsAsync(installment.Id, cancellationToken)).FirstOrDefault(a => PaymentStatuses.Payable.Contains(a.Status));
-        if (live is null || live.Provider != PaymentProviders.Cash)
-            return Fail(PaymentErrorCodes.CashNotSelected, "Cash was not chosen for this installment: choose CASH before sending the receipt.");
-        var sent = await payments.SubmitCashReceiptAsync(technicianUserId, contract!.Id, installment.Id, live.Id, input, cancellationToken);
-        if (!sent.Succeeded) return sent.As<InstallmentPaymentView>();
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForInstallment(contract!.Id, installment!.Id), paymentAttemptId,
+            input, cancellationToken);
+        if (!confirmed.Succeeded) return confirmed.As<InstallmentPaymentView>();
         return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract.Id, installment.Id, cancellationToken));
     }
 
@@ -171,10 +168,12 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
         if (i.Status == InstallmentStatuses.Pending)
             return "The balance becomes payable when the customer accepts the installation.";
         if (i.Status != InstallmentStatuses.Due) return $"Installment {i.Sequence} is {i.Status}; it is not payable.";
-        if (i.Kind == InstallmentKinds.Deposit && !ContractTechnicalReviewStatuses.AllowsProgress(c.TechnicalReviewStatus))
-            return $"The deposit is payable after the Manager's technical approval of the contract; the review is {c.TechnicalReviewStatus}.";
-        if (i.Kind == InstallmentKinds.Deposit && c.Status != ContractStatuses.Draft)
+        if (i.Kind == InstallmentKinds.Deposit && c.TechnicalReviewStatus is null && c.Status != ContractStatuses.Draft)
             return $"The deposit is payable only before the paper signature; the contract is {c.Status}.";
+        // Business V4: the deposit opens only once the customer signed and the Manager countersigned (contract SIGNED, review APPROVED).
+        if (i.Kind == InstallmentKinds.Deposit && c.TechnicalReviewStatus is not null
+            && (c.Status != ContractStatuses.Signed || c.TechnicalReviewStatus != ContractTechnicalReviewStatuses.Approved))
+            return $"The deposit is payable once the customer has signed the contract and the Manager has countersigned it; the contract is {c.Status}.";
         if (i.Kind == InstallmentKinds.Balance && c.Status != ContractStatuses.Signed)
             return $"The balance is payable once the paper contract is signed and the installation accepted; the contract is {c.Status}.";
         return null;

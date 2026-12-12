@@ -29,9 +29,12 @@ public sealed class PostgresBundledCashTests
         var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
         var customer = ready.Survey.Request.Customer.Id;
 
+        // An installation-wide disaster package cannot be bundled any more (2026-12-10: disaster protection is sold per panel, after handover).
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await ctx.Packages().PurchaseAsync(customer,
+            new PurchaseInput(contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);
         // Five concurrent "buy with cash" clicks: one checkout, one set of orders.
         var purchases = await RaceAsync(database, 5, (db, _) => AfterSalesTestContext.CreateOn(db).Packages(db)
-            .PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None));
+            .PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None));
         var won = Assert.Single(purchases, p => p.Succeeded);
         Assert.All(purchases.Where(p => !p.Succeeded), p => Assert.Contains(p.ErrorCode, new[] { PaymentErrorCodes.CheckoutInProgress, PaymentErrorCodes.CashSelected }));
         var amount = won.Value!.Checkout.Amount;
@@ -52,12 +55,12 @@ public sealed class PostgresBundledCashTests
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync(c => c.Id == contract.ContractId)).Status);
         Assert.Equal(1, await check.ContractEvents.CountAsync(e => e.ContractId == contract.ContractId && e.ToStatus == ContractStatuses.Paid));
         var orders = await check.ServiceSubscriptions.AsNoTracking().Where(s => s.ContractId == contract.ContractId).ToListAsync();
-        Assert.Equal(2, orders.Count);
+        Assert.Equal(ServicePackageKinds.Maintenance, Assert.Single(orders).Kind);
         Assert.All(orders, s => Assert.Equal(SubscriptionStatuses.Paid, s.Status));
         var lines = await check.PaymentAttemptItems.AsNoTracking().ToListAsync();
-        Assert.Equal(3, lines.Count);
+        Assert.Equal(2, lines.Count);
         Assert.All(lines, l => Assert.Equal(PaymentItemStatuses.Settled, l.Status));
         Assert.Equal(0, await check.RefundRecords.CountAsync());
-        Assert.Equal(2, await check.AfterSalesEvents.CountAsync(e => e.EventType == "PAID"));
+        Assert.Equal(1, await check.AfterSalesEvents.CountAsync(e => e.EventType == "PAID"));
     }
 }

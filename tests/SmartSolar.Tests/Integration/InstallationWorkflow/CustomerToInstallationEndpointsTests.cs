@@ -71,11 +71,16 @@ public sealed class CustomerToInstallationEndpointsTests
         foreach (var call in new[]
                  {
                      new Call("GET", "/api/manager/installation-schedules"), new Call("GET", $"/api/manager/contracts/{id}/installation-schedule"),
+                 })
+            await AssertRolesAsync(factory, call, RoleCodes.Manager, RoleCodes.Admin);
+        // Business V3: recording, confirming and cancelling an installation schedule is Admin dispatch.
+        foreach (var call in new[]
+                 {
                      new Call("POST", $"/api/manager/contracts/{id}/installation-schedule", plan),
                      new Call("POST", $"/api/manager/contracts/{id}/installation-schedule/confirm"),
                      new Call("POST", $"/api/manager/installation-schedules/{id}/cancel", new { reason = "x" }),
                  })
-            await AssertRolesAsync(factory, call, RoleCodes.Manager, RoleCodes.Admin);
+            await AssertRolesAsync(factory, call, RoleCodes.Admin);
 
         // The advisor (and the chat) are for every signed-in role, never anonymous.
         await AssertRolesAsync(factory, new Call("POST", "/api/chat/advisor", new { roofAreaM2 = 30 }), AllRoles);

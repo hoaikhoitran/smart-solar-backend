@@ -423,15 +423,15 @@ public sealed class InstallationMaterialConsumptionTests
         var issued = await ctx.Quotations().IssueCartAsync(cart.TechnicianId, view.QuotationId, view.Revision, None);
         Assert.True(issued.Succeeded, issued.Message + " " + JsonSerializer.Serialize(issued.Details));
         await ctx.EnsureInstallationWarrantyOptionAsync();
-        var manager = await ctx.Scheduling.Inner.SeedUserAsync("Manager");
+        var manager = await ctx.Scheduling.SeedStaffAsync("Manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
         var agreed = await ctx.QuotationsWithPaymentPlan().RecordOnSiteDecisionAsync(cart.TechnicianId, view.QuotationId,
             new OnSiteDecisionInput(OnSiteDecisions.Agreed, issued.Value!.Revision, "Agreed with 30 m of cable"), None);
         Assert.True(agreed.Succeeded, agreed.Message);
         var flow = new PaymentPlanFlow.Agreed(cart with { Quotation = agreed.Value! }, manager, agreed.Value!.ContractId!.Value);
 
+        await PaymentPlanFlow.SignedAsync(ctx, flow);   // Business V4: both signatures before the deposit
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
-        await PaymentPlanFlow.SignOnPaperAsync(ctx, flow);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await SatisfyPrerequisitesAsync(ctx, projectId, manager.Id);
         Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);

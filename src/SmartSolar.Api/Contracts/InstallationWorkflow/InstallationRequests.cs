@@ -86,6 +86,15 @@ public sealed record InstallmentPaymentRequest(string? Method);
 /// </summary>
 public sealed record CashReceiptRequest(Guid? PaymentAttemptId, string? ReceiptNumber, Guid? EvidenceFileId, DateTimeOffset? CollectedAt, string? Note);
 
+/// <summary>
+/// Business V4: the assigned technician confirms the cash they received for the open CASH payment <c>paymentAttemptId</c>. <c>amount</c> must be exactly
+/// the amount due; <c>paymentReference</c> (≤ 100, unique among cash payments) is optional — <c>CASH-{orderCode}</c> when omitted; <c>note</c> ≤ 500.
+/// </summary>
+public sealed record TechnicianCashConfirmRequest(Guid? PaymentAttemptId, decimal? Amount, string? PaymentReference, string? Note)
+{
+    public SmartSolar.Modules.Payments.TechnicianCashConfirmation ToInput() => new(Amount ?? 0, PaymentReference, Note);
+}
+
 /// <summary>Number of pages of the printed contract (1–50), optional local signing date and note.</summary>
 public sealed record StartSignatureSetRequest(int? ExpectedPageCount, DateOnly? SignedOn, string? Note);
 

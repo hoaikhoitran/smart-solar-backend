@@ -34,7 +34,7 @@ public sealed class InstallationTests
         var customer = ready.Survey.Request.Customer.Id;
         var attempt = (await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Value!;
         await ctx.Payments().HandleWebhookAsync(ctx.PayOs.Webhook(attempt.OrderCode, (long)attempt.Amount, $"FT-{attempt.OrderCode}"), None);
-        var manager = await ctx.Scheduling.Inner.SeedUserAsync("Manager");
+        var manager = await ctx.Scheduling.SeedStaffAsync("Manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
         return new Paid(ctx, contract.ContractId, customer, manager.Id);
     }
 
@@ -75,6 +75,24 @@ public sealed class InstallationTests
                 new ChecklistUpdate(true, ChecklistStatuses.Satisfied, document, "Approval document on file"), None);
             Assert.True(satisfied.Succeeded, satisfied.Message);
         }
+        await ApproveReadinessAsync(ctx, projectId);
+    }
+
+    /// <summary>
+    /// Business V3 start gate: a technical Manager approves the readiness (after the checklist, which resets it; the survey's mandatory assessment is
+    /// completed first as a technician would). Idempotent.
+    /// </summary>
+    internal static async Task ApproveReadinessAsync(InstallationWorkflowTestContext ctx, Guid projectId)
+    {
+        var project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        if (project.ReadinessStatus == ReadinessStatuses.Approved) return;
+        await ContractSigningFlow.CompleteSurveyAssessmentAsync(ctx, project.SurveyRequestId);
+        var manager = await ctx.Db.UserRoles.AsNoTracking().Where(r => r.Role.Code == SmartSolar.Modules.Identity.Constants.RoleCodes.Manager).Select(r => (Guid?)r.UserId)
+                          .FirstOrDefaultAsync()
+                      ?? (await ctx.Scheduling.SeedStaffAsync("Technical manager (readiness)", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager)).Id;
+        project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        var decided = await ctx.Installations().DecideReadinessAsync(manager, projectId, project.Revision, true, null, None);
+        Assert.True(decided.Succeeded, decided.ErrorCode + " " + decided.Message);
     }
 
     /// <summary>SCHEDULED → IN_PROGRESS on the scheduled day (prerequisites satisfied first).</summary>
@@ -148,7 +166,7 @@ public sealed class InstallationTests
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
         var (ready, signed) = await ContractTests.SignedAsync(ctx);
-        var manager = await ctx.Scheduling.Inner.SeedUserAsync("Manager");
+        var manager = await ctx.Scheduling.SeedStaffAsync("Manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
 
         Assert.Equal(InstallationErrorCodes.ContractNotPaid, (await ctx.Installations().CreateProjectAsync(manager.Id, signed.ContractId, None)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ContractNotFound, (await ctx.Installations().CreateProjectAsync(manager.Id, Guid.NewGuid(), None)).ErrorCode);
@@ -161,8 +179,10 @@ public sealed class InstallationTests
         Assert.Equal(InstallationStatuses.PendingAssignment, project.Status);
         Assert.Null(project.ResponsibleTechnician);
         Assert.Equal("Binh Tan", project.Zone!.Name);
-        Assert.Equal(3, project.Checklist.Count);
-        Assert.All(project.Checklist, i => Assert.True(i.IsRequired));   // EVN, PCCC and structural are mandatory unless waived with a reason
+        // EVN, PCCC and structural are mandatory unless waived with a reason; since Business V3 the 4 technical readiness items are copied too (required).
+        Assert.Equal(DefaultInstallationPlan.Checklist.Count + DefaultInstallationPlan.ReadinessChecklist.Count, project.Checklist.Count);
+        Assert.Equal(7, project.Checklist.Count);
+        Assert.All(project.Checklist, i => Assert.True(i.IsRequired));
         Assert.Equal(InstallationStatuses.PendingAssignment, Assert.Single(project.Events).ToStatus);
         Assert.Equal(InstallationErrorCodes.ProjectExists, (await ctx.Installations().CreateProjectAsync(manager.Id, signed.ContractId, None)).ErrorCode);
         Assert.Equal(1, await ctx.Db.InstallationProjects.CountAsync(p => p.ContractId == signed.ContractId));
@@ -515,10 +535,14 @@ public sealed class InstallationTests
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, blocked.ErrorCode);
         Assert.Contains("GRID_CONNECTION_APPROVAL", JsonSerializer.Serialize(blocked.Details));
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!.StartBlockedReason);
-        Assert.Equal(InstallationErrorCodes.EvidenceRequired, (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, item.ItemId, required.Revision,
-            new ChecklistUpdate(true, "SATISFIED", null, null), None)).ErrorCode);
+        // Since 2026-12-10 the evidence of a satisfied prerequisite is optional (an exemption still needs its document, below); the document is attached
+        // when there is one.
+        var noDocument = await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, item.ItemId, required.Revision,
+            new ChecklistUpdate(true, "SATISFIED", null, null), None);
+        Assert.True(noDocument.Succeeded, noDocument.ErrorCode + " " + noDocument.Message);
+        Assert.Null(noDocument.Value!.Checklist.Single(i => i.Code == "GRID_CONNECTION_APPROVAL").EvidenceFileId);
         var permit = await ctx.VerifiedFileAsync(paid.ManagerId, FilePurposes.ProjectDocument, "pdf");
-        var grid = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, item.ItemId, required.Revision,
+        var grid = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, item.ItemId, noDocument.Value.Revision,
             new ChecklistUpdate(true, "SATISFIED", permit, "Approval letter"), None)).Value!;
         // D-04: the other mandatory prerequisites still block the start. A Manager note alone never exempts one: without an approved
         // exemption rule the item must be satisfied; a mandatory item cannot be made optional either.
@@ -550,6 +574,19 @@ public sealed class InstallationTests
         var waivedStructural = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, structural.ItemId, waivedFire.Revision,
             new ChecklistUpdate(true, "SATISFIED", structuralReport, "Structural report"), None)).Value!;
         Assert.All(waivedStructural.Checklist, i => Assert.True(i.IsRequired));
+
+        // Business V3: the readiness items still block, then the Manager's readiness approval; the technician view tells the same reason as the start.
+        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        foreach (var code in DefaultInstallationPlan.ReadinessChecklist.Select(c => c.Code))
+        {
+            var current = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
+            Assert.True((await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, current.Checklist.Single(i => i.Code == code).ItemId, current.Revision,
+                new ChecklistUpdate(true, "SATISFIED", null, "Checked on site"), None)).Succeeded);
+        }
+        Assert.Equal(InstallationErrorCodes.ReadinessNotApproved, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        var waiting = (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
+        Assert.Equal((false, InstallationErrorCodes.ReadinessNotApproved), (waiting.CanStart, waiting.StartBlockedReason));
+        await ApproveReadinessAsync(ctx, project.ProjectId);
 
         Assert.True((await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!.CanStart);
         var started = (await installs.StartProjectAsync(tech, project.ProjectId, None)).Value!;

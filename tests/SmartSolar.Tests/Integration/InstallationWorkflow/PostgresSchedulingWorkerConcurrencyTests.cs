@@ -110,6 +110,7 @@ public sealed class PostgresSchedulingWorkerConcurrencyTests
     private static async Task<(PaymentPlanFlow.Agreed Flow, Guid PlanId)> PlannedReadyAsync(InstallationWorkflowTestContext ctx)
     {
         var flow = await PaymentPlanFlow.AgreedAsync(ctx);
+        await PaymentPlanFlow.LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit)
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         var planned = await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId,
             InstallationScheduleTests.Plan(At(13, 0, Thu), At(17, 0, Thu), note: "Agreed in person"), None);

@@ -181,7 +181,7 @@ public sealed class PostgresCustomerToInstallationTests
         await db.GetService<IMigrator>().MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'survey_request' AND column_name = 'property_site_id') AS \"Value\"").SingleAsync());
-        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening, PostgresTestDatabase.IrreversibleMigration, FkReduction, FkTechnicianDomain, FkTechnicianActor, FkCustomerDomain, SerialOffSite], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([Migration, Compatibility, CostControl, SlotOffers, TechnicianQuotation, OnSiteSales, PaymentPlan, SharedKnowledge, PerPanel, Scheduling, Overtime, CashReceipts, UnifiedCashReceipts, MaterialUsage, Hardening, PostgresTestDatabase.IrreversibleMigration, FkReduction, FkTechnicianDomain, FkTechnicianActor, FkCustomerDomain, SerialOffSite, .. PostgresTestDatabase.MigrationsAfterAssetSerial], await db.Database.GetPendingMigrationsAsync());
 
         await db.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
         await using (var check = database.NewContext())

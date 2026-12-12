@@ -55,8 +55,9 @@ public sealed class FaultRequestTests
         Assert.Equal(first.RequestId, Assert.Single(second.PossibleDuplicates).RequestId);
         Assert.Equal(2, (await customer.ListAsync(h.CustomerId, None)).Count);
 
-        // The Manager may close the duplicate; it keeps the link to the original.
-        var closed = (await ctx.Manager().MarkDuplicateAsync(h.ManagerId, second.RequestId, first.RequestId, "same inverter", None)).Value!;
+        // Business V3: the Admin (dispatch) closes the duplicate, a Manager no longer does; it keeps the link to the original.
+        Assert.Equal(AfterSalesErrorCodes.RoleNotAuthorized, (await ctx.Manager().MarkDuplicateAsync(h.ManagerId, second.RequestId, first.RequestId, "same inverter", None)).ErrorCode);
+        var closed = (await ctx.Manager().MarkDuplicateAsync(h.AdminId, second.RequestId, first.RequestId, "same inverter", None)).Value!;
         Assert.Equal(ServiceRequestStatuses.ClosedDuplicate, closed.Status);
         Assert.Equal(first.RequestId, closed.DuplicateOfRequestId);
         Assert.Equal(AfterSalesErrorCodes.RequestNotFound, (await customer.GetAsync(h.SalesId, first.RequestId, None)).ErrorCode);
@@ -154,7 +155,7 @@ public sealed class FaultRequestTests
         // A repair visit cannot start before the payment: no authorized item yet.
         var ready = (await ctx.Manager().GetAsync(request.RequestId, None)).Value!;
         Assert.Equal(ServiceRequestStatuses.AwaitingCustomer, ready.Status);
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId,
+        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId,
             new ScheduleVisitInput(h.TechnicianId, Later(6), null, null, ready.Revision), None)).ErrorCode);
 
         var attempt = await ctx.PayAsync(checkout);

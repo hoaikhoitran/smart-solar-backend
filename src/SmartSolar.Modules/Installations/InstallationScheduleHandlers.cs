@@ -109,7 +109,7 @@ public sealed partial class InstallationScheduleHandlers(
             return Fail(InstallationScheduleErrorCodes.ContractNotFound, "Contract was not found.");
         if (!Schedulable(contract))
             return Fail(InstallationScheduleErrorCodes.ContractNotSigned,
-                "An installation date can be agreed once the contract exists and is paid (or SIGNED for a contract of the previous flow).");
+                "An installation date can be agreed once the 30/70 deposit is paid (Business V4: after both signatures), or once a contract of the previous flows is paid or SIGNED.");
         var technicianId = isStaff ? input.TechnicianUserId ?? contract.SurveyTechnicianUserId : actorUserId;
         if (technicianId is not { } technician)
             return Fail(CommonErrorCodes.ValidationFailed, "'technicianUserId' is required: this contract has no surveying technician.");
@@ -549,10 +549,13 @@ public sealed partial class InstallationScheduleHandlers(
     /// SIGNED / PAID (previous flow: signed, then paid), or any live contract created from a paid quotation (technician-led flow: paid first,
     /// signed after). Superseded and discarded contracts are never scheduled.
     /// </summary>
-    /// <remarks>30/70 contracts (2026-11-19): from the verified deposit on (AWAITING_SIGNATURE, SIGNED, PAID); confirmed once SIGNED (ready).</remarks>
+    /// <remarks>
+    /// 30/70 contracts: from the verified deposit on; confirmed once SIGNED by both parties (ready). Business V4: a contract SIGNED before its deposit is not
+    /// schedulable until the deposit is paid.
+    /// </remarks>
     private static bool Schedulable(ScheduleContractInfo c)
         => c.PaymentPlan is not null
-            ? c.Status is ContractStatuses.AwaitingSignature or ContractStatuses.Signed or ContractStatuses.Paid
+            ? c.DepositPaid && c.Status is ContractStatuses.AwaitingSignature or ContractStatuses.Signed or ContractStatuses.Paid
             : c.Status is ContractStatuses.Signed or ContractStatuses.Paid || (c.Prepaid && ContractStatuses.IsLive(c.Status));
     private DateTimeOffset Local(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, calendar.TimeZone);
     private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().Length <= MaxNote ? value.Trim() : value.Trim()[..MaxNote];

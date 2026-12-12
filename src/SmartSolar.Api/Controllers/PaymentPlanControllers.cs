@@ -15,7 +15,8 @@ namespace SmartSolar.Api.Controllers;
 /// <summary>
 /// 30/70 plan (2026-11-19), technician on site: open / read / cancel the payment of an installment (deposit = 1, balance = 2) and upload the photographed
 /// pages of the paper contract signed after the deposit. Only the technician assigned to the on-site sale (the request's surveying technician); anyone
-/// else gets 404. The technician never marks money as received: CASH waits for a Manager/Admin confirmation.
+/// else gets 404. Business V4 (2026-12-12): when the customer pays CASH, this technician confirms the cash they received (<c>…/payment/cash/confirm</c>);
+/// no receipt photo, no Sales/Admin approval.
 /// </summary>
 [ApiController]
 [Route("api/technician/contracts/{contractId:guid}")]
@@ -25,18 +26,28 @@ public sealed class TechnicianContractPaymentPlanController(InstallmentPaymentHa
     : OperationResultControllerBase
 {
     /// <summary>
-    /// Sends the photo of the physical receipt for the installment's open CASH payment (after the technician took the cash). The installment stays DUE
-    /// and the payment AWAITING_CASH_CONFIRMATION (<c>currentCashReceipt.status</c> = SUBMITTED) until a Manager/Admin accepts it; after a rejection send
-    /// a new one. 400 VALIDATION_FAILED (missing photo / number), 409 PAYMENT_CASH_RECEIPT_* / PAYMENT_CASH_NOT_SELECTED, FILE_* for the photo.
+    /// Business V4: confirms the cash you received for the installment's open CASH payment (30 % deposit or 70 % balance). Settled at once: the installment
+    /// becomes PAID (deposit → installation can be scheduled once both signatures exist; balance → contract PAID). Retrying the same confirmation returns the
+    /// same paid installment. 400 VALIDATION_FAILED; 409 PAYMENT_CASH_AMOUNT_MISMATCH / PAYMENT_CASH_NOT_SELECTED (cancelled, expired or replaced) /
+    /// PAYMENT_ALREADY_PAID / PAYMENT_CASH_RECEIPT_CONTEXT_MISMATCH / PAYMENT_CASH_RECEIPT_DUPLICATE (reference used); 404 when you are not the assigned technician.
     /// </summary>
-    [HttpPost("installments/{sequence:int}/payment/cash-receipt")]
+    [HttpPost("installments/{sequence:int}/payment/cash/confirm")]
     [ProducesResponseType(typeof(ApiResponse<InstallmentPaymentView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
-    public async Task<IActionResult> SubmitCashReceipt(Guid contractId, int sequence, [FromBody] CashReceiptRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await installments.SubmitCashReceiptAsync(user, contractId, sequence, new SmartSolar.Modules.Payments.CashReceiptInput(request.PaymentAttemptId ?? Guid.Empty,
-                request.ReceiptNumber, request.EvidenceFileId ?? Guid.Empty, request.CollectedAt, request.Note), cancellationToken))
-            : UnauthorizedFailure();
+    public async Task<IActionResult> ConfirmCash(Guid contractId, int sequence, [FromBody] TechnicianCashConfirmRequest request, CancellationToken cancellationToken)
+    {
+        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
+        if (request.PaymentAttemptId is not { } attemptId) return Invalid("paymentAttemptId", "'paymentAttemptId' is required.");
+        if (request.Amount is null) return Invalid("amount", "'amount' is required.");
+        return Respond(await installments.ConfirmCashAsync(user, contractId, sequence, attemptId, request.ToInput(), cancellationToken));
+    }
+
+    /// <summary>Retired (Business V4): cash receipts are no longer sent for review — use <c>…/payment/cash/confirm</c>.</summary>
+    [HttpPost("installments/{sequence:int}/payment/cash-receipt")]
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult SubmitCashReceipt(Guid contractId, int sequence)
+        => RetiredCashReceipt("Technician: POST /api/technician/contracts/{contractId}/installments/{sequence}/payment/cash/confirm");
 
     /// <summary>Short-lived URL of the photo of one of this installment's receipts (<c>disposition</c> inline | attachment). Audited; <c>Cache-Control: no-store</c>.</summary>
     [HttpGet("installments/{sequence:int}/payment/cash-receipts/{receiptId:guid}/evidence/url")]
