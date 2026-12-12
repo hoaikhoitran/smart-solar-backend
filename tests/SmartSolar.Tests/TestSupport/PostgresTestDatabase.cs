@@ -48,11 +48,11 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
     public static readonly string[] MigrationsAfterAssetSerial =
     [
         "20261210070547_WarrantyExtensionMvp", "20261210081831_ChecklistEvidenceOptional", "20261210102909_CashReceiptServicePackage",
-        "20261211072726_BusinessV3StructuredWarranty", LatestMigration,
+        "20261211072726_BusinessV3StructuredWarranty", "20261211155912_ContractSignBeforeDepositAndDirectCash", LatestMigration,
     ];
 
-    /// <summary>The newest migration (Business V4, 2026-12-12).</summary>
-    public const string LatestMigration = "20261211155912_ContractSignBeforeDepositAndDirectCash";
+    /// <summary>The newest migration (simplified installation workflow and no refunds, 2026-12-12).</summary>
+    public const string LatestMigration = "20261212060559_SimplifiedInstallationStartAndNoRefund";
 
     /// <summary>The irreversible migration right after <see cref="LastReversibleMigration"/>.</summary>
     public const string IrreversibleMigration = "20261203185505_LegacySchemaCleanup";

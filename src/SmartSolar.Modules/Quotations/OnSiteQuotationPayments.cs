@@ -134,7 +134,7 @@ public sealed class OnSiteQuotationPaymentHandlers(IQuotationUnitOfWork quotatio
         var live = attempts.FirstOrDefault(a => PaymentStatuses.Payable.Contains(a.Status));
         var state = paid is { ContractId: not null } ? QuotationPaymentStates.Paid
             : live is not null ? (live.Provider == PaymentProviders.Cash ? QuotationPaymentStates.AwaitingCashConfirmation : QuotationPaymentStates.OnlineInProgress)
-            : paid is not null || attempts.Any(a => a.Status is PaymentStatuses.ReviewRequired or PaymentStatuses.RefundRequired) ? QuotationPaymentStates.ReviewRequired
+            : paid is not null || attempts.Any(a => a.Status is PaymentStatuses.ReviewRequired or PaymentStatuses.LegacyRefundRequired) ? QuotationPaymentStates.ReviewRequired
             : q.Status == QuotationStatuses.Accepted && q.ValidUntil > time.GetUtcNow() ? QuotationPaymentStates.AwaitingPayment
             : QuotationPaymentStates.NotPayable;
         var current = paid ?? live;

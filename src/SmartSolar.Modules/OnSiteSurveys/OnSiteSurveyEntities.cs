@@ -38,6 +38,22 @@ public sealed class OnSiteSurveyReport
     public string? SafetyRequirements { get; set; }
     /// <summary>Why the installation is not feasible or feasible only with conditions (mandatory for NOT_FEASIBLE).</summary>
     public string? FeasibilityReasons { get; set; }
+
+    // ---- simplified installation workflow (2026-12-12): the fire-safety (PCCC) and legal-document assessment belong to the technician's survey.
+    /// <summary><see cref="OnSiteSurveyVocabulary.Suitability"/>: the technician's fire-safety (PCCC) assessment of the site (not a legal approval).</summary>
+    public string? FireSafetySuitability { get; set; }
+    /// <summary>
+    /// The legal documents / approvals this site needs before work starts (<see cref="OnSiteSurveyVocabulary.Permits"/>, comma separated): empty = none
+    /// required, NULL = not assessed (older reports). The technician assesses applicability; the documents themselves are recorded on the project
+    /// checklist and nothing marks them approved automatically.
+    /// </summary>
+    public string? RequiredPermits { get; set; }
+    /// <summary>The survey version whose conditions (FEASIBLE_WITH_CONDITIONS / SUITABLE_WITH_CONDITIONS) the technician confirmed as met. A new version
+    /// (amendment) needs a new confirmation.</summary>
+    public int? ConditionsConfirmedVersion { get; set; }
+    public DateTimeOffset? ConditionsConfirmedAt { get; set; }
+    public Guid? ConditionsConfirmedByUserId { get; set; }
+    public string? ConditionsConfirmationNote { get; set; }
     public string? ProposedInverterLocation { get; set; }
     public string? ProposedPanelLayoutNotes { get; set; }
     public decimal? MeasuredLatitude { get; set; }
@@ -109,6 +125,15 @@ public static class OnSiteSurveyVocabulary
     public static readonly IReadOnlyList<string> Feasibility = ["FEASIBLE", "FEASIBLE_WITH_CONDITIONS", "NOT_FEASIBLE"];
     /// <summary>Structural / electrical assessment outcome (the technician's professional assessment; no universal threshold is applied by the system).</summary>
     public static readonly IReadOnlyList<string> Suitability = ["SUITABLE", "SUITABLE_WITH_CONDITIONS", "NOT_SUITABLE"];
+    /// <summary>
+    /// Legal documents / approvals a site may need before work starts (same codes as the project checklist): grid connection (EVN), fire safety (PCCC),
+    /// a formal structural inspection document. Which ones apply is assessed per site by the technician; no site needs them all by default.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Permits = ["GRID_CONNECTION_APPROVAL", "FIRE_SAFETY_APPROVAL", "STRUCTURAL_ASSESSMENT"];
+
+    /// <summary>Parses a stored permit list: null = not assessed, empty = none required.</summary>
+    public static IReadOnlyList<string>? ParsePermits(string? stored)
+        => stored is null ? null : stored.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
     public static readonly IReadOnlyList<string> AttachmentCategories = ["ROOF", "ELECTRICAL", "OBSTACLE", "SITE", "DOCUMENT"];
     public static readonly IReadOnlyList<string> ObstacleKinds = ["CHIMNEY", "WATER_TANK", "SKYLIGHT", "ANTENNA", "VENT", "TREE_SHADE", "BUILDING_SHADE", "OTHER"];
 }

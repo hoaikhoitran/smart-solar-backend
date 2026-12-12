@@ -124,7 +124,7 @@ public sealed class PerPanelServicePackageTests
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         var registered = await ctx.Installations().RegisterAssetsAsync(flow.TechnicianId, projectId, assets(w.Cart.Catalog.Panel.Id, w.Cart.Catalog.Inverter.Id), None);
         Assert.True(registered.Succeeded, registered.Message);
@@ -499,7 +499,7 @@ public sealed class PerPanelServicePackageTests
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, flow.TechnicianId)).Succeeded);
         Assert.True((await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "Done.", null, None)).Succeeded);

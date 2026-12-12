@@ -11,7 +11,7 @@ namespace SmartSolar.Modules.CustomerContracts;
 /// <item>every other line (packages, repair / maintenance quotations) goes to the after-sales settlement unchanged (after-sales stays 100% upfront).</item>
 /// </list>
 /// Runs inside the payment confirmation transaction, so a line is applied at most once. Money that cannot be applied is never ignored: the line becomes
-/// REVIEW_REQUIRED and an unapplied-money (refund) record is opened for a Manager — no refund is executed automatically.
+/// REVIEW_REQUIRED and the money is recorded as unapplied (a record only: SmartSolar does not refund in the application).
 /// </summary>
 public sealed class InstallationQuotationPaymentSettlement(ContractHandlers contracts, IPaymentItemSettlement? afterSales = null, PaymentPlanLedger? ledger = null)
     : IPaymentItemSettlement

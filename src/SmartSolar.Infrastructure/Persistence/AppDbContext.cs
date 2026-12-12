@@ -208,7 +208,11 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.AfterSales.SalesTask> SalesTasks => Set<SmartSolar.Modules.AfterSales.SalesTask>();
 
+    /// <summary>HISTORY ONLY (2026-12-12): refund_record rows written before SmartSolar stopped supporting refunds; no code writes them.</summary>
     public DbSet<SmartSolar.Modules.AfterSales.RefundRecord> RefundRecords => Set<SmartSolar.Modules.AfterSales.RefundRecord>();
+
+    /// <summary>Money received but not applied (record only, no refund workflow).</summary>
+    public DbSet<SmartSolar.Modules.Payments.UnappliedPayment> UnappliedPayments => Set<SmartSolar.Modules.Payments.UnappliedPayment>();
 
     public DbSet<SmartSolar.Modules.AfterSales.AfterSalesEvent> AfterSalesEvents => Set<SmartSolar.Modules.AfterSales.AfterSalesEvent>();
 

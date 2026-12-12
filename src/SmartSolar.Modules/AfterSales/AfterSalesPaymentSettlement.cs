@@ -6,7 +6,7 @@ namespace SmartSolar.Modules.AfterSales;
 /// Applies the after-sales lines of a verified PayOS payment, inside the payment confirmation transaction (so every line is applied once).
 /// A line is valid only when its package / quotation still waits for exactly this checkout and the provider-confirmed transaction time is
 /// within the checkout deadline (a late webhook is not a late payment). Money that cannot be applied is never ignored: the line is marked
-/// REVIEW_REQUIRED and a refund request is created for a Manager.
+/// REVIEW_REQUIRED and the money is recorded as an <see cref="UnappliedPayment"/> (a record, not a refund: SmartSolar does not refund in the application).
 /// </summary>
 public sealed class AfterSalesPaymentSettlement(IAfterSalesUnitOfWork data, SubscriptionTerms terms) : IPaymentItemSettlement
 {
@@ -27,14 +27,12 @@ public sealed class AfterSalesPaymentSettlement(IAfterSalesUnitOfWork data, Subs
             }
             item.Status = PaymentItemStatuses.ReviewRequired;
             item.Note = problem.Length <= 300 ? problem : problem[..300];
-            var refund = new RefundRecord
+            Record(new UnappliedPayment
             {
-                Id = Guid.NewGuid(), CustomerUserId = attempt.CustomerUserId, PaymentAttemptId = attempt.Id, SubscriptionId = item.SubscriptionId,
-                QuotationId = item.QuotationId, OriginalAmount = item.Amount, Reason = $"Payment received but not applied: {problem}",
-                Status = RefundStatuses.PendingApproval, CreatedAt = now, UpdatedAt = now,
-            };
-            data.Add(refund);
-            AfterSalesHistory.Record(data, EventSubjects.Refund, refund.Id, "REFUND_REQUESTED", null, refund.Reason, now);
+                Id = Guid.NewGuid(), PaymentAttemptId = attempt.Id, PaymentAttemptItemId = item.Id, CustomerUserId = attempt.CustomerUserId,
+                ContractId = item.ContractId ?? attempt.ContractId, SubscriptionId = item.SubscriptionId, QuotationId = item.QuotationId, Amount = item.Amount,
+                Reason = Text.Trim($"Payment received but not applied: {problem}", 1000)!, RecordedAt = now,
+            }, now);
         }
     }
 
@@ -93,15 +91,19 @@ if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
 
     public Task RecordUnappliedPaymentAsync(PaymentAttempt attempt, decimal amount, string reason, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var refund = new RefundRecord
+        Record(new UnappliedPayment
         {
-            Id = Guid.NewGuid(), CustomerUserId = attempt.CustomerUserId, PaymentAttemptId = attempt.Id, OriginalAmount = amount,
-            Reason = Text.Trim($"Payment {attempt.OrderCode} received but not applied: {reason}", 1000)!, Status = RefundStatuses.PendingApproval,
-            CreatedAt = now, UpdatedAt = now,
-        };
-        data.Add(refund);
-        AfterSalesHistory.Record(data, EventSubjects.Refund, refund.Id, "REFUND_REQUESTED", null, refund.Reason, now);
+            Id = Guid.NewGuid(), PaymentAttemptId = attempt.Id, CustomerUserId = attempt.CustomerUserId, ContractId = attempt.ContractId, Amount = amount,
+            Reason = Text.Trim($"Payment {attempt.OrderCode} received but not applied: {reason}", 1000)!, RecordedAt = now,
+        }, now);
         return Task.CompletedTask;
+    }
+
+    /// <summary>Records money received but not applied, with an audit event; nothing else happens to it in the application.</summary>
+    private void Record(UnappliedPayment money, DateTimeOffset now)
+    {
+        data.Add(money);
+        AfterSalesHistory.Record(data, EventSubjects.UnappliedPayment, money.Id, "PAYMENT_NOT_APPLIED", null, $"{money.Amount:0} VND: {money.Reason}", now);
     }
 
     private async Task<string?> SettleSubscriptionAsync(PaymentAttempt attempt, Guid subscriptionId, DateTimeOffset providerPaidAt, DateTimeOffset now, CancellationToken token)

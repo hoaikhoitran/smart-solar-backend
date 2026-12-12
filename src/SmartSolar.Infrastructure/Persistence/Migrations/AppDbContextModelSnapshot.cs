@@ -5342,6 +5342,28 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("revision");
 
+                    b.Property<Guid?>("SafetyCheckAssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("safety_check_assignment_id");
+
+                    b.Property<string>("SafetyCheckNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("safety_check_note");
+
+                    b.Property<string>("SafetyCheckStatus")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("safety_check_status");
+
+                    b.Property<DateTimeOffset?>("SafetyCheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("safety_checked_at");
+
+                    b.Property<Guid?>("SafetyCheckedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("safety_checked_by_user_id");
+
                     b.Property<DateTimeOffset?>("ScheduledEndsAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("scheduled_ends_at");
@@ -5387,6 +5409,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasIndex("ResponsibleTechnicianUserId")
                         .HasDatabaseName("ix_installation_project_responsible_technician");
 
+                    b.HasIndex("SafetyCheckAssignmentId");
+
+                    b.HasIndex("SafetyCheckedByUserId");
+
                     b.HasIndex("SurveyRequestId");
 
                     b.HasIndex("CustomerUserId", "Status")
@@ -5411,6 +5437,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_installation_project_readiness_status", "readiness_status IS NULL OR readiness_status IN ('PENDING', 'APPROVED', 'REJECTED')");
 
                             t.HasCheckConstraint("ck_installation_project_round", "acceptance_round >= 0");
+
+                            t.HasCheckConstraint("ck_installation_project_safety_check", "safety_check_status IS NULL OR (safety_check_status IN ('CONFIRMED', 'ISSUE_REPORTED') AND safety_checked_at IS NOT NULL AND safety_checked_by_user_id IS NOT NULL AND safety_check_assignment_id IS NOT NULL AND (safety_check_status <> 'ISSUE_REPORTED' OR safety_check_note IS NOT NULL))");
 
                             t.HasCheckConstraint("ck_installation_project_schedule", "(scheduled_starts_at IS NULL) = (scheduled_ends_at IS NULL) AND (scheduled_ends_at IS NULL OR scheduled_ends_at > scheduled_starts_at)");
 
@@ -7461,6 +7489,23 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("completed_at");
 
+                    b.Property<string>("ConditionsConfirmationNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("conditions_confirmation_note");
+
+                    b.Property<DateTimeOffset?>("ConditionsConfirmedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("conditions_confirmed_at");
+
+                    b.Property<Guid?>("ConditionsConfirmedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("conditions_confirmed_by_user_id");
+
+                    b.Property<int?>("ConditionsConfirmedVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("conditions_confirmed_version");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -7484,6 +7529,11 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("feasibility_reasons");
+
+                    b.Property<string>("FireSafetySuitability")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("fire_safety_suitability");
 
                     b.Property<string>("InstallationFeasibility")
                         .HasMaxLength(30)
@@ -7514,6 +7564,11 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("proposed_panel_layout_notes");
+
+                    b.Property<string>("RequiredPermits")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("required_permits");
 
                     b.Property<int>("Revision")
                         .IsConcurrencyToken()
@@ -7601,6 +7656,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasIndex("AppointmentId")
                         .HasDatabaseName("ix_onsite_survey_report_appointment");
 
+                    b.HasIndex("ConditionsConfirmedByUserId");
+
                     b.HasIndex("SurveyRequestId")
                         .IsUnique()
                         .HasDatabaseName("ux_onsite_survey_report_survey_request");
@@ -7613,9 +7670,13 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_onsite_survey_report_completed", "status <> 'COMPLETED' OR (completed_at IS NOT NULL AND started_at IS NOT NULL AND version >= 1)");
 
+                            t.HasCheckConstraint("ck_onsite_survey_report_conditions_confirmation", "(conditions_confirmed_version IS NULL) = (conditions_confirmed_at IS NULL) AND (conditions_confirmed_version IS NULL) = (conditions_confirmed_by_user_id IS NULL) AND (conditions_confirmed_version IS NULL OR (conditions_confirmed_version BETWEEN 1 AND version AND conditions_confirmation_note IS NOT NULL))");
+
                             t.HasCheckConstraint("ck_onsite_survey_report_dimensions", "(roof_length_m IS NULL OR roof_length_m > 0) AND (roof_width_m IS NULL OR roof_width_m > 0) AND (usable_area_m2 IS NULL OR usable_area_m2 > 0)");
 
                             t.HasCheckConstraint("ck_onsite_survey_report_electrical_suitability", "electrical_suitability IS NULL OR electrical_suitability IN ('SUITABLE', 'SUITABLE_WITH_CONDITIONS', 'NOT_SUITABLE')");
+
+                            t.HasCheckConstraint("ck_onsite_survey_report_fire_safety_suitability", "fire_safety_suitability IS NULL OR fire_safety_suitability IN ('SUITABLE', 'SUITABLE_WITH_CONDITIONS', 'NOT_SUITABLE')");
 
                             t.HasCheckConstraint("ck_onsite_survey_report_location_paired", "(measured_latitude IS NULL) = (measured_longitude IS NULL)");
 
@@ -8178,6 +8239,79 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.ToTable("payment_webhook_event", null, t =>
                         {
                             t.HasCheckConstraint("ck_payment_webhook_event_outcome", "outcome IN ('APPLIED', 'DUPLICATE', 'IGNORED', 'REJECTED')");
+                        });
+                });
+
+            modelBuilder.Entity("SmartSolar.Modules.Payments.UnappliedPayment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<Guid?>("ContractId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_id");
+
+                    b.Property<Guid>("CustomerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_user_id");
+
+                    b.Property<Guid?>("LegacyRefundRecordId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("legacy_refund_record_id");
+
+                    b.Property<Guid>("PaymentAttemptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_attempt_id");
+
+                    b.Property<Guid?>("PaymentAttemptItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_attempt_item_id");
+
+                    b.Property<Guid?>("QuotationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("quotation_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<Guid?>("SubscriptionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("subscription_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerUserId");
+
+                    b.HasIndex("LegacyRefundRecordId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_unapplied_payment_legacy_refund_record")
+                        .HasFilter("legacy_refund_record_id IS NOT NULL");
+
+                    b.HasIndex("PaymentAttemptId")
+                        .HasDatabaseName("ix_unapplied_payment_payment_attempt");
+
+                    b.HasIndex("PaymentAttemptItemId");
+
+                    b.HasIndex("RecordedAt", "Id")
+                        .HasDatabaseName("ix_unapplied_payment_recorded_at");
+
+                    b.ToTable("unapplied_payment", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_unapplied_payment_amount", "amount > 0");
                         });
                 });
 
@@ -12100,6 +12234,18 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_installation_project_responsible_technician");
 
+                    b.HasOne("SmartSolar.Modules.Installations.InstallationAssignment", null)
+                        .WithMany()
+                        .HasForeignKey("SafetyCheckAssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_installation_project_safety_check_assignment");
+
+                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("SafetyCheckedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_installation_project_safety_checked_by");
+
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.SurveyRequest", null)
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
@@ -12590,6 +12736,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_onsite_survey_report_appointment_survey");
 
+                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ConditionsConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_onsite_survey_report_conditions_confirmed_by");
+
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.SurveyRequest", null)
                         .WithMany()
                         .HasForeignKey("SurveyRequestId")
@@ -12745,6 +12897,29 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasForeignKey("PaymentAttemptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("SmartSolar.Modules.Payments.UnappliedPayment", b =>
+                {
+                    b.HasOne("SmartSolar.Modules.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_unapplied_payment_customer");
+
+                    b.HasOne("SmartSolar.Modules.Payments.PaymentAttempt", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentAttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_unapplied_payment_payment_attempt");
+
+                    b.HasOne("SmartSolar.Modules.Payments.PaymentAttemptItem", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentAttemptItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_unapplied_payment_payment_attempt_item");
                 });
 
             modelBuilder.Entity("SmartSolar.Modules.PreSurvey.Entities.PreSurvey", b =>

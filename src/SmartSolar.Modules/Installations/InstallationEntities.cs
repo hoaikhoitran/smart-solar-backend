@@ -49,13 +49,23 @@ public sealed class InstallationProject
     public string? CancellationReason { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
-    // ---- Manager technical readiness gate (Business V3, 2026-12-11). Null for projects created before it (not gated).
-    /// <summary><see cref="ReadinessStatuses"/>: the installation starts only once a Manager APPROVED the pre-installation checklist.</summary>
+    // ---- Former Manager technical readiness decision (Business V3, 2026-12-11). HISTORY ONLY since the simplified installation workflow (2026-12-12):
+    // never written and never read by the start rules (no project is held by an old PENDING / REJECTED value).
+    /// <summary><see cref="ReadinessStatuses"/> recorded by the retired readiness decision (history).</summary>
     public string? ReadinessStatus { get; set; }
     public int ReadinessRound { get; set; }
     public Guid? ReadinessDecidedByUserId { get; set; }
     public DateTimeOffset? ReadinessDecidedAt { get; set; }
     public string? ReadinessReason { get; set; }
+
+    // ---- Technician's on-site safety check before the start (simplified installation workflow, 2026-12-12).
+    /// <summary><see cref="SiteSafetyCheckStatuses"/>: CONFIRMED (safe, matches the survey) or ISSUE_REPORTED (start refused until a new confirmation).</summary>
+    public string? SafetyCheckStatus { get; set; }
+    public DateTimeOffset? SafetyCheckedAt { get; set; }
+    public Guid? SafetyCheckedByUserId { get; set; }
+    /// <summary>The assignment the check was made under: a confirmation is valid only for the current accepted assignment.</summary>
+    public Guid? SafetyCheckAssignmentId { get; set; }
+    public string? SafetyCheckNote { get; set; }
     public int Revision { get; set; }
 
     /// <summary>The evidence round the next completion report is judged on.</summary>
@@ -426,13 +436,23 @@ public static class AcceptanceDeciders
     public const string Staff = "STAFF";
 }
 
-/// <summary>The Manager's technical readiness decision of an installation project (Business V3).</summary>
+/// <summary>The retired Manager readiness decision (Business V3): values kept for the stored history only (2026-12-12).</summary>
 public static class ReadinessStatuses
 {
     public const string Pending = "PENDING";
     public const string Approved = "APPROVED";
     public const string Rejected = "REJECTED";
     public static readonly IReadOnlyList<string> All = [Pending, Approved, Rejected];
+}
+
+/// <summary>The responsible technician's on-site safety check before the installation starts.</summary>
+public static class SiteSafetyCheckStatuses
+{
+    /// <summary>The site is safe and matches the survey: the start is allowed (for the assignment the check was made under).</summary>
+    public const string Confirmed = "CONFIRMED";
+    /// <summary>Unsafe, or different from the survey: the start is refused until the technician re-assesses and confirms (with a note).</summary>
+    public const string IssueReported = "ISSUE_REPORTED";
+    public static readonly IReadOnlyList<string> All = [Confirmed, IssueReported];
 }
 
 public static class ChecklistStatuses
@@ -480,6 +500,10 @@ public static class InstallationEventTypes
     public const string AssignmentAccepted = "ASSIGNMENT_ACCEPTED";
     public const string AssignmentDeclined = "ASSIGNMENT_DECLINED";
     public const string ProjectStarted = "PROJECT_STARTED";
+    /// <summary>The responsible technician confirmed on site that the site is safe and matches the survey (before the start).</summary>
+    public const string SiteSafetyConfirmed = "SITE_SAFETY_CONFIRMED";
+    /// <summary>The responsible technician reported an unsafe site or a difference with the survey: the start is refused (also the staff notification type).</summary>
+    public const string SiteSafetyIssueReported = "SITE_SAFETY_ISSUE_REPORTED";
     public const string EvidenceAdded = "EVIDENCE_ADDED";
     public const string AssetsRegistered = "ASSETS_REGISTERED";
     /// <summary>
@@ -539,9 +563,16 @@ public static class InstallationErrorCodes
 
     /// <summary>No longer returned since 2026-11-17: a start after the planned interval is allowed. Kept for client compatibility.</summary>
     public const string ScheduleExpired = "INSTALLATION_SCHEDULE_EXPIRED";
+    /// <summary>A legal document the site survey requires is not recorded (SATISFIED with a document, or exempted under an approved rule) (409).</summary>
     public const string ChecklistIncomplete = "INSTALLATION_CHECKLIST_INCOMPLETE";
-    /// <summary>The Manager has not approved the technical readiness of this project (409).</summary>
-    public const string ReadinessNotApproved = "INSTALLATION_READINESS_NOT_APPROVED";
+    /// <summary>The site survey no longer supports the installation: NOT_FEASIBLE / NOT_SUITABLE, or incomplete for a contract signed in the app (409).</summary>
+    public const string SurveyNotValid = "INSTALLATION_SURVEY_NOT_VALID";
+    /// <summary>The survey concluded with conditions not confirmed as met for its current version (409).</summary>
+    public const string SurveyConditionsNotConfirmed = "INSTALLATION_SURVEY_CONDITIONS_NOT_CONFIRMED";
+    /// <summary>The technician has not confirmed on site, for the current accepted assignment, that the site is safe and matches the survey (409).</summary>
+    public const string SiteSafetyNotConfirmed = "INSTALLATION_SITE_SAFETY_NOT_CONFIRMED";
+    /// <summary>An unsafe site / a difference with the survey was reported and not re-assessed yet (409).</summary>
+    public const string SiteIssueReported = "INSTALLATION_SITE_ISSUE_REPORTED";
     public const string EvidenceRequired = "INSTALLATION_EVIDENCE_REQUIRED";
     public const string AssetsRequired = "INSTALLATION_ASSETS_REQUIRED";
     public const string DuplicateSerial = "INSTALLATION_DUPLICATE_SERIAL";
@@ -622,26 +653,31 @@ public static class InstallationErrorCodes
 /// <summary>Default checklist copied into each new project (projects never share a mutable template).</summary>
 public static class DefaultInstallationPlan
 {
-    /// <summary>Not every site needs every approval: items start not required; the manager decides applicability.</summary>
+    /// <summary>
+    /// The legal documents / approvals a site may need before work starts (same codes as <see cref="OnSiteSurveys.OnSiteSurveyVocabulary.Permits"/>). Which ones a
+    /// project needs comes from the technician's survey (<see cref="RequiredDocuments"/>); a required one blocks the start until it is SATISFIED with a document
+    /// (or exempted under an approved rule with a document). Nothing marks a document approved automatically.
+    /// </summary>
     public static readonly IReadOnlyList<(string Code, string Title)> Checklist =
     [
         ("GRID_CONNECTION_APPROVAL", "Grid connection / EVN approval"),
         ("FIRE_SAFETY_APPROVAL", "Fire safety (PCCC) approval"),
-        ("STRUCTURAL_ASSESSMENT", "Roof structural assessment"),
+        ("STRUCTURAL_ASSESSMENT", "Formal structural inspection document"),
     ];
 
-    /// <summary>EVN, PCCC and structural assessment are mandatory prerequisites of every installation.</summary>
-    public static bool IsMandatory(string code) => Checklist.Any(c => c.Code == code);
+    /// <summary>A legal-document code of the checklist.</summary>
+    public static bool IsDocument(string code) => Checklist.Any(c => c.Code == code);
 
     /// <summary>
-    /// Technical readiness items of projects created since Business V3 (required; the Manager confirms each, or records NOT_APPLICABLE with a reason). Contract
-    /// approval, deposit, signature and survey completion are verified from the system records at the readiness decision (no duplicate upload).
+    /// The legal documents this project needs: the survey's assessed list; when the survey did not assess them (a report completed before 2026-12-12) every
+    /// document stays required, as before — an unassessed requirement is never dropped silently.
     /// </summary>
-    public static readonly IReadOnlyList<(string Code, string Title)> ReadinessChecklist =
-    [
-        ("INSTALLATION_CONFIGURATION_VERIFIED", "Installation configuration verified against the approved contract and survey"),
-        ("ELECTRICAL_SAFETY_READINESS", "Electrical connection and safety readiness"),
-        ("EQUIPMENT_MATERIALS_AVAILABLE", "Required equipment and materials available"),
-        ("OUTSTANDING_CONDITIONS_RESOLVED", "Outstanding technical conditions resolved"),
-    ];
+    public static IReadOnlySet<string> RequiredDocuments(IReadOnlyList<string>? surveyPermits)
+        => (surveyPermits ?? Checklist.Select(c => c.Code).ToList()).Where(IsDocument).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Codes of the retired Manager readiness checklist (Business V3). Rows with these codes stay on older projects as history; they never block the start.
+    /// </summary>
+    public static readonly IReadOnlyList<string> RetiredReadinessCodes =
+        ["INSTALLATION_CONFIGURATION_VERIFIED", "ELECTRICAL_SAFETY_READINESS", "EQUIPMENT_MATERIALS_AVAILABLE", "OUTSTANDING_CONDITIONS_RESOLVED"];
 }

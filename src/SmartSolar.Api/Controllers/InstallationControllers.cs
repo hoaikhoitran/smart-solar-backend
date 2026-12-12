@@ -87,7 +87,7 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
             request.CrossZoneAuthorized == true), cancellationToken));
     }
 
-    /// <summary>Cancel before work starts (reason required). Contract and payment are not changed; refunds are a manual business process.</summary>
+    /// <summary>Cancel before work starts (reason required). Contract and payments are not changed; nothing is refunded by the application.</summary>
     // Business V3 role split: Admin owns installation dispatch.
     [Authorize(Roles = RoleCodes.Admin)]
     [HttpPost("installation-projects/{projectId:guid}/cancel")]
@@ -140,7 +140,7 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
         return Respond(await handlers.ApproveSubstitutionAsync(user, projectId, revision, request.Reason, cancellationToken));
     }
 
-    // Business V3 role split: the Manager owns the technical readiness checklist.
+    // The Manager records the legal documents the site survey requires (SATISFIED with a document, or an approved exemption); no readiness approval exists.
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPut("installation-projects/{projectId:guid}/checklist/{itemId:guid}")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
@@ -205,10 +205,25 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
     public async Task<IActionResult> Decline(Guid projectId, [FromBody] DeclineAssignmentRequest request, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await handlers.DeclineAssignmentAsync(user, projectId, request.Reason, request.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>
+    /// Starts the installation (SCHEDULED → IN_PROGRESS). Optional body <c>{ siteSafe: true, matchesSurvey: true, note }</c> records the on-site safety
+    /// confirmation in the same call; without it a prior confirmation (POST …/safety-check) for the current assignment is required.
+    /// </summary>
     [HttpPost("{projectId:guid}/start")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Start(Guid projectId, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await handlers.StartProjectAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
+    public async Task<IActionResult> Start(Guid projectId, [FromBody] SiteSafetyCheckRequest? request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.StartProjectAsync(user, projectId, cancellationToken, request?.ToInput()))
+            : UnauthorizedFailure();
+
+    /// <summary>
+    /// On-site safety check before the start: <c>siteSafe</c> and <c>matchesSurvey</c> true = CONFIRMED; otherwise ISSUE_REPORTED (note required, optional verified
+    /// INSTALLATION_EVIDENCE photo ids) — the start is refused until a later confirmation (with a note describing the re-assessment).
+    /// </summary>
+    [HttpPost("{projectId:guid}/safety-check")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> SafetyCheck(Guid projectId, [FromBody] SiteSafetyCheckRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.RecordSafetyCheckAsync(user, projectId, request.ToInput(), cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>Links a verified INSTALLATION_EVIDENCE photo uploaded by the responsible technician to the current round.</summary>
     [HttpPost("{projectId:guid}/evidence")]

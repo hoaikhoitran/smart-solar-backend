@@ -26,6 +26,10 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
                 $"readiness_status IS NULL OR readiness_status = '{ReadinessStatuses.Pending}' OR (readiness_decided_by_user_id IS NOT NULL AND readiness_decided_at IS NOT NULL)");
             t.HasCheckConstraint("ck_installation_project_readiness_rejection",
                 $"readiness_status IS NULL OR readiness_status <> '{ReadinessStatuses.Rejected}' OR readiness_reason IS NOT NULL");
+            t.HasCheckConstraint("ck_installation_project_safety_check",
+                $"safety_check_status IS NULL OR (safety_check_status IN ({string.Join(", ", SiteSafetyCheckStatuses.All.Select(s => $"'{s}'"))}) "
+                + "AND safety_checked_at IS NOT NULL AND safety_checked_by_user_id IS NOT NULL AND safety_check_assignment_id IS NOT NULL "
+                + $"AND (safety_check_status <> '{SiteSafetyCheckStatuses.IssueReported}' OR safety_check_note IS NOT NULL))");
             t.HasCheckConstraint("ck_installation_project_dates", "planned_end_date IS NULL OR planned_start_date IS NULL OR planned_end_date >= planned_start_date");
             t.HasCheckConstraint("ck_installation_project_completed", $"status <> '{InstallationStatuses.Completed}' OR (completed_at IS NOT NULL AND handover_at IS NOT NULL)");
             t.HasCheckConstraint("ck_installation_project_schedule",
@@ -73,6 +77,11 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.ReadinessDecidedByUserId).HasColumnName("readiness_decided_by_user_id");
         builder.Property(x => x.ReadinessDecidedAt).HasColumnName("readiness_decided_at");
         builder.Property(x => x.ReadinessReason).HasColumnName("readiness_reason").HasMaxLength(1000);
+        builder.Property(x => x.SafetyCheckStatus).HasColumnName("safety_check_status").HasMaxLength(20);
+        builder.Property(x => x.SafetyCheckedAt).HasColumnName("safety_checked_at");
+        builder.Property(x => x.SafetyCheckedByUserId).HasColumnName("safety_checked_by_user_id");
+        builder.Property(x => x.SafetyCheckAssignmentId).HasColumnName("safety_check_assignment_id");
+        builder.Property(x => x.SafetyCheckNote).HasColumnName("safety_check_note").HasMaxLength(1000);
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
@@ -84,6 +93,10 @@ public sealed class InstallationProjectConfiguration : IEntityTypeConfiguration<
         builder.HasOne<PropertySite>().WithMany().HasForeignKey(x => x.PropertySiteId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ManagerUserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.SafetyCheckedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_project_safety_checked_by");
+        builder.HasOne<InstallationAssignment>().WithMany().HasForeignKey(x => x.SafetyCheckAssignmentId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_installation_project_safety_check_assignment");
         builder.HasOne<OperationalZone>().WithMany().HasForeignKey(x => x.OperationalZoneId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installation_project_operational_zone");
         builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.ResponsibleTechnicianUserId).OnDelete(DeleteBehavior.Restrict)

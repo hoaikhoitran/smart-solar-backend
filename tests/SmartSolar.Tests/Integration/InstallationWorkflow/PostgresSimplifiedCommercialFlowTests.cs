@@ -159,9 +159,10 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         await RaceAsync(database, 4, (db, _) => after.Payments(db).HandleWebhookAsync(body, None));
 
         await using var check = database.NewContext();
-        Assert.Equal(PaymentStatuses.RefundRequired, (await check.PaymentAttempts.SingleAsync(a => a.Id == online.PaymentAttemptId)).Status);
+        Assert.Equal(PaymentStatuses.ReviewRequired, (await check.PaymentAttempts.SingleAsync(a => a.Id == online.PaymentAttemptId)).Status);
         Assert.Equal(1, await check.PaymentAttempts.CountAsync(a => a.ContractId == contractId && a.Status == PaymentStatuses.Paid));
-        Assert.Equal(1, await check.RefundRecords.CountAsync(r => r.PaymentAttemptId == online.PaymentAttemptId));
+        Assert.Equal(1, await check.UnappliedPayments.CountAsync(r => r.PaymentAttemptId == online.PaymentAttemptId));
+        Assert.Equal(0, await check.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync()).Status);
     }
 

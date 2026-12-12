@@ -68,6 +68,18 @@ public abstract class OperationResultControllerBase : ControllerBase
     protected IActionResult RetiredV4(string message, string replacement)
         => StatusCode(StatusCodes.Status410Gone, ApiResponse<object>.Failure(new ApiError(EndpointRetiredCode, message, new { replacement }), HttpContext.GetTraceId()));
 
+    /// <summary>410 for the retired Manager installation readiness decision and its read model (2026-12-12).</summary>
+    protected IActionResult RetiredReadiness()
+        => RetiredV4("The Manager installation readiness approval was retired (2026-12-12): the technician confirms the site safety and starts when the contract is "
+            + "signed, the deposit verified, the survey valid and the required legal documents recorded.",
+            "Staff: GET /api/installation-projects/{projectId} (startConditions); technician: POST /api/technicians/me/installation-projects/{projectId}/safety-check and …/start");
+
+    /// <summary>410 for the retired refund routes: SmartSolar does not handle refunds in the application (2026-12-12).</summary>
+    protected IActionResult RetiredRefund()
+        => RetiredV4("SmartSolar does not support refunds (2026-12-12): no refund is computed, requested, approved or settled in the application. Money received "
+            + "but not applied stays visible in the unapplied-payment ledger; any settlement happens outside the system.",
+            "Manager/Admin: GET /api/manager/after-sales/unapplied-money (read only)");
+
     /// <summary>410 for a technician cash receipt submission or its Sales/Admin review (Business V4).</summary>
     protected IActionResult RetiredCashReceipt(string replacement)
         => RetiredV4("Cash receipts and their Sales/Admin review were retired (Business V4, 2026-12-12): the assigned technician confirms the cash directly when "

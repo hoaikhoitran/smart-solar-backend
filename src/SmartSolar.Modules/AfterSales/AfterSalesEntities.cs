@@ -6,7 +6,7 @@ namespace SmartSolar.Modules.AfterSales;
 //   2. Purchased packages     (subscriptions with an immutable snapshot, maintenance visit entitlements)
 //   3. Service requests       (faults, maintenance visits, one-time maintenance; items, visits, evidence, quotations)
 //   4. Disaster protection    (claims with reserved / consumed support)
-//   5. Sales queue, refunds, audit events and in-app notifications
+//   5. Sales queue, historical refund records, audit events and in-app notifications
 // Money is VND in decimal(18,0); every timestamp is UTC; every period end is EXCLUSIVE.
 // =====================================================================================================================
 
@@ -734,7 +734,7 @@ public static class QuotationStatuses
     public const string Superseded = "SUPERSEDED";
     public const string Expired = "EXPIRED";
 
-    /// <summary>The request was cancelled before the paid work (a refund may follow).</summary>
+    /// <summary>The request was cancelled before the paid work (nothing is refunded by the application).</summary>
     public const string Cancelled = "CANCELLED";
 
     public static readonly IReadOnlyList<string> All = [Issued, Accepted, Paid, Rejected, Superseded, Expired, Cancelled];
@@ -797,7 +797,7 @@ public static class ClaimStatuses
     public static readonly IReadOnlyList<string> All = [NotEligible, Submitted, Approved, Rejected, ReconsiderationRequested];
 }
 
-// ------------------------------------------------------------------------------------------------ 5. sales, refunds, audit
+// ------------------------------------------------------------------------------------------------ 5. sales, refund history, audit
 
 /// <summary>
 /// Shared Sales work queue item. Every active Sales user sees OPEN tasks; the first to claim owns it (revision-checked). A Manager
@@ -853,10 +853,9 @@ public static class FollowUpOutcomes
 }
 
 /// <summary>
-/// Money PayOS confirmed that could not be applied to anything (a second payment of a paid contract, a wrong amount, a payment after the
-/// checkout deadline): written by the payment settlement so no collected money is ever only a log line. The system does not process
-/// these rows any further (there is no refund workflow: SmartSolar decided not to handle refunds in the application); how such money is
-/// settled is a pending business decision. Rows written by the former approval/recording flow are kept as history.
+/// HISTORY ONLY (2026-12-12): rows of the table <c>refund_record</c> written before SmartSolar stopped supporting refunds (unapplied money recorded as
+/// "refund requests", and the retired Business V3 failed-repair refunds). Nothing reads or writes them any more; they are kept unchanged as financial
+/// history. Unapplied money carried over from them lives in <see cref="Payments.UnappliedPayment"/> (with <c>LegacyRefundRecordId</c>).
 /// </summary>
 public sealed class RefundRecord
 {
@@ -888,6 +887,7 @@ public sealed class RefundRecord
     public int Revision { get; set; }
 }
 
+/// <summary>Values of the historical <see cref="RefundRecord"/> rows (database check only).</summary>
 public static class RefundStatuses
 {
     public const string PendingApproval = "PENDING_APPROVAL";
@@ -919,7 +919,8 @@ public static class EventSubjects
     public const string Package = "PACKAGE";
     public const string WarrantyOption = "WARRANTY_OPTION";
     public const string SalesTask = "SALES_TASK";
-    public const string Refund = "REFUND";
+    /// <summary>Money received but not applied (<see cref="Payments.UnappliedPayment"/>). Older history rows use the subject "REFUND".</summary>
+    public const string UnappliedPayment = "UNAPPLIED_PAYMENT";
     public const string Asset = "ASSET";
     public const string Claim = "CLAIM";
     /// <summary>A per-panel package bundled into an installation contract (contract_service_package).</summary>
@@ -1036,9 +1037,6 @@ public static class AfterSalesErrorCodes
     public const string PartialRemedyUndetermined = "AFTER_SALES_PARTIAL_REMEDY_UNDETERMINED";
     /// <summary>A quotation prices a component the item's warranty covers (409).</summary>
     public const string CoveredComponentCharged = "AFTER_SALES_COVERED_COMPONENT_CHARGED";
-    /// <summary>A refund or financial review of this request is open: it is settled before the final closure (409).</summary>
-    public const string FinancialResolutionPending = "AFTER_SALES_FINANCIAL_RESOLUTION_PENDING";
-    public const string RefundNotFound = "AFTER_SALES_REFUND_NOT_FOUND";
     /// <summary>The actor does not hold the role this decision belongs to (403).</summary>
     public const string RoleNotAuthorized = "FORBIDDEN";
 }

@@ -14,8 +14,8 @@ public sealed record DashboardView(DateOnly From, DateOnly To, DateOnly CompareF
 
 /// <summary>
 /// Admin-only cash-collection and activity dashboard (not an accounting system). Periods are local calendar days in the business time
-/// zone; money is collected PayOS money by provider transaction time split per item category, and refunds by the date they were
-/// actually returned, so net = collected − refunded.
+/// zone; money is collected PayOS money by provider transaction time split per item category (no refund figure: SmartSolar does not refund in the
+/// application).
 /// </summary>
 public sealed class AfterSalesDashboard(IAfterSalesReportQueries reports, WorkingCalendar calendar, TimeProvider time)
 {
@@ -83,11 +83,9 @@ public sealed class AfterSalesDashboard(IAfterSalesReportQueries reports, Workin
             M("collected_contracts", "Installation contract money collected and applied (PayOS or confirmed cash; transaction time)", c.CollectedContracts, p.CollectedContracts),
             M("collected_packages", "Service package money collected and applied", c.CollectedPackages, p.CollectedPackages),
             M("collected_services", "Repair and one-time maintenance money collected and applied", c.CollectedServices, p.CollectedServices),
-            M("collected_unapplied", "Money received but not applied (duplicate payment, wrong amount, late payment): pending a manual decision, not revenue",
+            M("collected_unapplied", "Money received but not applied (duplicate payment, wrong amount, late payment): handled outside the system, not revenue",
                 c.CollectedUnapplied, p.CollectedUnapplied),
             M("collected_total", "Gross money collected (applied + unapplied)", c.CollectedTotal, p.CollectedTotal),
-            M("refunded", "Manual refunds actually returned in the period", c.Refunded, p.Refunded),
-            M("net_collected", "Gross collected minus refunded", c.NetCollected, p.NetCollected),
         ];
     }
 

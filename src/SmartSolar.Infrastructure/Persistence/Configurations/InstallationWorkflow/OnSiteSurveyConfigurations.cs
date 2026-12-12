@@ -18,6 +18,11 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
                 $"structural_suitability IS NULL OR structural_suitability IN ({string.Join(", ", OnSiteSurveyVocabulary.Suitability.Select(s => $"'{s}'"))})");
             t.HasCheckConstraint("ck_onsite_survey_report_electrical_suitability",
                 $"electrical_suitability IS NULL OR electrical_suitability IN ({string.Join(", ", OnSiteSurveyVocabulary.Suitability.Select(s => $"'{s}'"))})");
+            t.HasCheckConstraint("ck_onsite_survey_report_fire_safety_suitability",
+                $"fire_safety_suitability IS NULL OR fire_safety_suitability IN ({string.Join(", ", OnSiteSurveyVocabulary.Suitability.Select(s => $"'{s}'"))})");
+            t.HasCheckConstraint("ck_onsite_survey_report_conditions_confirmation",
+                "(conditions_confirmed_version IS NULL) = (conditions_confirmed_at IS NULL) AND (conditions_confirmed_version IS NULL) = (conditions_confirmed_by_user_id IS NULL) "
+                + "AND (conditions_confirmed_version IS NULL OR (conditions_confirmed_version BETWEEN 1 AND version AND conditions_confirmation_note IS NOT NULL))");
             t.HasCheckConstraint("ck_onsite_survey_report_status",
                 $"status IN ('{OnSiteSurveyStatuses.Draft}', '{OnSiteSurveyStatuses.InProgress}', '{OnSiteSurveyStatuses.Completed}')");
             t.HasCheckConstraint("ck_onsite_survey_report_completed",
@@ -52,6 +57,12 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.Property(x => x.ElectricalSuitability).HasColumnName("electrical_suitability").HasMaxLength(30);
         builder.Property(x => x.SafetyRequirements).HasColumnName("safety_requirements").HasMaxLength(2000);
         builder.Property(x => x.FeasibilityReasons).HasColumnName("feasibility_reasons").HasMaxLength(2000);
+        builder.Property(x => x.FireSafetySuitability).HasColumnName("fire_safety_suitability").HasMaxLength(30);
+        builder.Property(x => x.RequiredPermits).HasColumnName("required_permits").HasMaxLength(200);
+        builder.Property(x => x.ConditionsConfirmedVersion).HasColumnName("conditions_confirmed_version");
+        builder.Property(x => x.ConditionsConfirmedAt).HasColumnName("conditions_confirmed_at");
+        builder.Property(x => x.ConditionsConfirmedByUserId).HasColumnName("conditions_confirmed_by_user_id");
+        builder.Property(x => x.ConditionsConfirmationNote).HasColumnName("conditions_confirmation_note").HasMaxLength(1000);
         builder.Property(x => x.ProposedInverterLocation).HasColumnName("proposed_inverter_location").HasMaxLength(500);
         builder.Property(x => x.ProposedPanelLayoutNotes).HasColumnName("proposed_panel_layout_notes").HasMaxLength(2000);
         builder.Property(x => x.MeasuredLatitude).HasColumnName("measured_latitude").HasPrecision(9, 6);
@@ -69,6 +80,8 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.HasOne<TechnicianAppointment>().WithMany().HasForeignKey(x => x.AppointmentId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("FK_onsite_survey_report_user_account_technician_user_id");
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ConditionsConfirmedByUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_onsite_survey_report_conditions_confirmed_by");
     }
 }
 

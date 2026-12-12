@@ -116,7 +116,8 @@ public sealed class OnSiteQuotationPaymentTests
         var attempt = await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync();
         Assert.Equal(PaymentStatuses.ReviewRequired, attempt.Status);
         Assert.Equal(0, await ctx.Db.CustomerContracts.CountAsync());
-        Assert.Equal(1, await ctx.Db.RefundRecords.CountAsync(r => r.PaymentAttemptId == attempt.Id && r.Status == RefundStatuses.PendingApproval));
+        Assert.Equal(1, await ctx.Db.UnappliedPayments.CountAsync(r => r.PaymentAttemptId == attempt.Id));   // recorded as unapplied money, never a refund
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         // The quotation stays agreed: a correct payment can still be opened.
         Assert.True((await ctx.OnSitePayments().StartAsync(cart.TechnicianId, cart.Quotation.QuotationId, "CASH", None)).Succeeded);
     }

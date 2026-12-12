@@ -118,7 +118,8 @@ public sealed class EquipmentPickupItem
     /// <summary>The customer's acknowledgment that the device was handed back (any return).</summary>
     public DateTimeOffset? ReturnAcknowledgedAt { get; set; }
     public string? ReturnAcknowledgementNote { get; set; }
-    /// <summary>UNRESOLVED_PAID_REPAIR: a paid repair failed; what happens to that payment is an open business decision (nothing is refunded, kept or credited).</summary>
+    /// <summary>UNRESOLVED_PAID_REPAIR: a paid repair failed. A record only: nothing is refunded, kept or credited by the application; any financial settlement
+    /// with the customer happens outside the system. The other values are history of the retired refund rule (before 2026-12-12).</summary>
     public string? FinancialResolutionStatus { get; set; }
 
     public DateTimeOffset UpdatedAt { get; set; }
@@ -181,19 +182,17 @@ public static class ReplacementFundings
     public static readonly IReadOnlyList<string> All = [Warranty, Purchased];
 }
 
+/// <summary>
+/// The financial record of a failed paid off-site repair. SmartSolar does not refund in the application (2026-12-12): a failed paid repair is recorded as
+/// <see cref="UnresolvedPaidRepair"/> and nothing blocks the request's closure (no in-app resolution exists). The retired refund rule (Business V3) wrote
+/// REFUND_PENDING, REFUNDED, NO_REFUND_DUE and REQUIRES_FINANCIAL_REVIEW: those values stay valid in the database for the stored history only.
+/// </summary>
 public static class FinancialResolutionStatuses
 {
-    /// <summary>Earlier rows (before the refund rule): a paid repair failed without a computed resolution. Treated like REQUIRES_FINANCIAL_REVIEW.</summary>
+    /// <summary>A paid repair failed (any settlement with the customer happens outside the system).</summary>
     public const string UnresolvedPaidRepair = "UNRESOLVED_PAID_REPAIR";
-    /// <summary>The refund of the unsuccessful work is computed and waits for Sales to record the actual settlement.</summary>
-    public const string RefundPending = "REFUND_PENDING";
-    public const string Refunded = "REFUNDED";
-    /// <summary>Nothing of the paid amount is attributable to the unsuccessful work (e.g. only completed transport was paid).</summary>
-    public const string NoRefundDue = "NO_REFUND_DUE";
-    /// <summary>The refundable amount cannot be determined from identifiable components (disaster-supported payment): Sales decides within the paid amount.</summary>
-    public const string RequiresFinancialReview = "REQUIRES_FINANCIAL_REVIEW";
-
-    public static bool BlocksClosure(string? status) => status is UnresolvedPaidRepair or RefundPending or RequiresFinancialReview;
+    /// <summary>Every value the database accepts: the current one and the history of the retired refund rule.</summary>
+    public static readonly IReadOnlyList<string> All = [UnresolvedPaidRepair, "REFUND_PENDING", "REFUNDED", "NO_REFUND_DUE", "REQUIRES_FINANCIAL_REVIEW"];
 }
 
 public static class OffSiteLabels

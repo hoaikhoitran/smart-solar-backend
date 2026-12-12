@@ -169,6 +169,8 @@ public sealed class PostgresContractSigningAndCashV4Tests
             receiptAttempt = await TechnicianCashConfirmationTests.CashChosenAsync(ctx, pending, 1);
             legacyReceipt = (await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, pending, 1, receiptAttempt, "PT-PG-MIG")).Id;
         }
+        // The later migration (simplified installation, 2026-12-12) refuses its Down once its data exists: rewind to the V4 schema first.
+        await database.RewindToSchemaAsync(V4Migration);
         await using (var down = database.NewContext()) await down.GetService<IMigrator>().MigrateAsync(V3Migration);
         await using var connection = new NpgsqlConnection(database.ConnectionString);
         await connection.OpenAsync();
@@ -187,7 +189,11 @@ public sealed class PostgresContractSigningAndCashV4Tests
         await ExecuteAsync($"UPDATE customer_contract SET technical_review_status = 'APPROVED', technical_reviewed_by_user_id = technical_submitted_by_user_id, "
                            + $"technical_reviewed_at = now() WHERE id = '{approvedContract}'");
 
-        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(V4Migration);
+        await using (var up = database.NewContext())
+        {
+            await up.GetService<IMigrator>().MigrateAsync(V4Migration);
+            await up.Database.MigrateAsync();   // and the later migrations: today's code continues the in-flight work below
+        }
         Assert.Equal("PENDING_REVIEW", await ScalarAsync($"SELECT technical_review_status FROM customer_contract WHERE id = '{approvedContract}'"));
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM customer_contract WHERE id = '{approvedContract}' AND technical_approved_fingerprint IS NOT NULL"));
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM customer_contract c JOIN contract_installment i ON i.contract_id = c.id AND i.kind = 'DEPOSIT' "
@@ -198,7 +204,8 @@ public sealed class PostgresContractSigningAndCashV4Tests
         await using (var head = database.NewContext())
         {
             Assert.Empty(await head.Database.GetPendingMigrationsAsync());
-            Assert.Equal(V4Migration, (await head.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(PostgresTestDatabase.LatestMigration, (await head.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Contains(V4Migration, await head.Database.GetAppliedMigrationsAsync());
         }
         // The migrated approved draft is signed by both parties on the V4 rules.
         await using (var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext()))
@@ -333,6 +340,8 @@ public sealed class PostgresContractSigningAndCashV4Tests
             var h = await after.HandedOverAsync();
             termId = (await after.ActiveTermAsync(h, await after.PackageAsync(h.AdminId, SmartSolar.Modules.AfterSales.ServicePackageKinds.DisasterProtection))).Id;
         }
+        // The later migration (simplified installation, 2026-12-12) refuses its Down once its data exists: rewind to the V4 schema first.
+        await database.RewindToSchemaAsync(V4Migration);
 
         await using var connection = new NpgsqlConnection(database.ConnectionString);
         await connection.OpenAsync();
@@ -380,9 +389,13 @@ public sealed class PostgresContractSigningAndCashV4Tests
         var preflight = await ScriptAsync("business-v4-preflight-readonly.sql");
         Assert.True(preflight.Count >= 15, string.Join("\n", preflight.Keys));
         Assert.Equal(before[0], await RowAsync(Snapshot));
-        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(V4Migration);
+        await using (var up = database.NewContext())
+        {
+            await up.GetService<IMigrator>().MigrateAsync(V4Migration);
+            await up.Database.MigrateAsync();   // and the later migrations: today's code continues the in-flight work below
+        }
         var verify = await ScriptAsync("business-v4-postmigration-verify-readonly.sql");
-        Assert.Contains(V4Migration, verify.Values);   // check 1: V4 is the latest migration
+        Assert.Contains(PostgresTestDatabase.LatestMigration, verify.Values);   // check 1: the latest migration (V4 or later) is applied
         Assert.Equal("", verify["id,contract_number,paid_at"]);   // check 2: no paid deposit without deposit_paid_at
         Assert.Contains(verify, r => r.Key.StartsWith("draft_still_approved", StringComparison.Ordinal) && r.Value == "0");   // check 3
         Assert.Contains(verify, r => r.Key.Contains("guard_accepts_in_app_signatures", StringComparison.Ordinal) && r.Value == "True");   // check 4

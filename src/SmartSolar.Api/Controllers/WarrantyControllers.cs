@@ -25,7 +25,6 @@ public sealed record PolicyRequest(string? Category, Guid? ProductId, string? Pr
 public sealed record ExpectedRevisionRequest(int ExpectedRevision);
 public sealed record ReviewDecisionRequest(int ExpectedRevision, string? Reason);
 public sealed record SupplementRequest(int ExpectedRevision, JsonElement? Supplement);
-public sealed record ReadinessDecisionRequest(int Revision, bool Approve, string? Reason);
 public sealed record WarrantyEvaluationRequest(Guid? AssetId, string? FaultCode);
 public sealed record DiagnosisCorrectionRequest(string? FaultCode, bool Unresolved, string? ObservedCondition, string? Cause, string? Diagnosis, string? RepairMethod);
 public sealed record DiagnosisCorrectionDemand(string? Reason);
@@ -103,7 +102,7 @@ public sealed class AdminWarrantyController(WarrantyCatalogHandlers catalog) : O
         => CurrentUserId() is { } user ? Respond(await catalog.RetirePolicyAsync(user, policyId, body.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
 }
 
-/// <summary>Manager: technical validation of warranty policies, contract technical review, installation readiness and diagnosis review.</summary>
+/// <summary>Manager: technical validation of warranty policies, contract technical review and diagnosis review (installation readiness routes retired).</summary>
 [ApiController]
 [Route("api/manager")]
 [Authorize(Roles = RoleCodes.Manager)]
@@ -190,17 +189,17 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
         => RetiredV4("The separate Manager technical review was retired (Business V4, 2026-12-12): the Manager rejects the finalized contract with a reason.",
             "Manager: POST /api/contracts/{contractId}/signing/reject");
 
+    /// <summary>Retired (2026-12-12): there is no Manager readiness decision; the start conditions are in the project view (<c>startConditions</c>).</summary>
     [HttpGet("installation-projects/{projectId:guid}/readiness")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> Readiness(Guid projectId, CancellationToken cancellationToken) => Respond(await installations.GetReadinessAsync(projectId, cancellationToken));
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult Readiness(Guid projectId) => RetiredReadiness();
 
-    /// <summary>Approves (no blocking item, contract approved / deposit-verified / signed) or rejects (reason) the technical readiness.</summary>
+    /// <summary>Retired (2026-12-12): the Manager no longer approves the installation readiness; the technician confirms the site safety and starts.</summary>
     [HttpPost("installation-projects/{projectId:guid}/readiness")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> DecideReadiness(Guid projectId, [FromBody] ReadinessDecisionRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await installations.DecideReadinessAsync(user, projectId, body.Revision, body.Approve, body.Reason, cancellationToken))
-            : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult DecideReadiness(Guid projectId) => RetiredReadiness();
 
     /// <summary>
     /// Confirms one policy fact (CONDITIONS: SATISFIED|NOT_SATISFIED, EXCLUSIONS: NOT_APPLICABLE|APPLIES, EVIDENCE: SUFFICIENT|INSUFFICIENT) of the item's evaluated
@@ -229,7 +228,7 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
     }
 }
 
-/// <summary>Staff reads (Manager and Admin): structured diagnosis of a request and the readiness of a project.</summary>
+/// <summary>Staff reads (Manager and Admin): structured diagnosis of a request (the project readiness route is retired).</summary>
 [ApiController]
 [Route("api/staff")]
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
@@ -246,9 +245,11 @@ public sealed class StaffTechnicalReadController(WarrantyDiagnosisService diagno
     public async Task<IActionResult> RepairWarranties(Guid requestId, CancellationToken cancellationToken)
         => Ok(ApiResponse<object>.Success(await diagnosis.RepairWarrantiesAsync(requestId, cancellationToken), HttpContext.GetTraceId()));
 
+    /// <summary>Retired (2026-12-12): read <c>startConditions</c> of the staff project view instead.</summary>
     [HttpGet("installation-projects/{projectId:guid}/readiness")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> Readiness(Guid projectId, CancellationToken cancellationToken) => Respond(await installations.GetReadinessAsync(projectId, cancellationToken));
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult Readiness(Guid projectId) => RetiredReadiness();
 }
 
 /// <summary>Customer: repair warranties of a request and acknowledgment of a returned device.</summary>
@@ -356,38 +357,28 @@ public sealed class TechnicianWarrantyController(WarrantyCatalogHandlers catalog
             : UnauthorizedFailure();
 }
 
-public sealed record SettleRefundRequest(string? RefundReference, DateTimeOffset? RefundedAt, Guid? EvidenceFileId, string? Note, int ExpectedRevision);
-public sealed record FinancialReviewRequest(decimal? RefundAmount, string? Reason);
-
 /// <summary>
-/// Sales (Admin fallback): refunds of failed paid repairs. Records only actual settlements (reference + verified PAYMENT_EVIDENCE); decides the refund of a
-/// disaster-supported failed repair within the paid amount. The handler re-checks the role.
+/// RETIRED refund routes (2026-12-12): SmartSolar does not support refunds, so nothing is listed, settled or decided here any more (410). Clients that still call
+/// them get the replacement: the read-only unapplied-payment ledger. Routes and roles are kept so old clients get a clear answer instead of 404.
 /// </summary>
 [ApiController]
 [Route("api/sales/after-sales")]
 [Authorize(Roles = $"{RoleCodes.Sales},{RoleCodes.Admin}")]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class AfterSalesRefundsController(FailedRepairRefunds refunds) : OperationResultControllerBase
+public sealed class AfterSalesRefundsController : OperationResultControllerBase
 {
     [HttpGet("refunds")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken cancellationToken)
-    {
-        var paging = PageRequest.Parse(page ?? 1, pageSize);
-        if (!paging.Succeeded) return Respond(paging);
-        return Ok(ApiResponse<object>.Success(await refunds.PageAsync(status, paging.Value!, cancellationToken), HttpContext.GetTraceId()));
-    }
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult List() => RetiredRefund();
 
     [HttpPost("refunds/{refundId:guid}/settle")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Settle(Guid refundId, [FromBody] SettleRefundRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await refunds.SettleAsync(user, refundId, new SettleRefundInput(body.RefundReference, body.RefundedAt, body.EvidenceFileId, body.Note, body.ExpectedRevision),
-                cancellationToken))
-            : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult Settle(Guid refundId) => RetiredRefund();
 
     [HttpPost("pickup-items/{pickupItemId:guid}/financial-review")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> FinancialReview(Guid pickupItemId, [FromBody] FinancialReviewRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await refunds.ResolveReviewAsync(user, pickupItemId, body.RefundAmount, body.Reason, cancellationToken)) : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    public IActionResult FinancialReview(Guid pickupItemId) => RetiredRefund();
 }

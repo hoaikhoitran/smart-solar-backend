@@ -59,10 +59,9 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
             .CountAsync(v => db.ServiceRequests.Any(r => r.Id == v.RequestId && projects.Any(p => p.Id == r.ProjectId)), cancellationToken);
 
         var (contracts, packages, services, unapplied) = await CollectedAsync(projects, zoneId, fromUtc, toUtc, cancellationToken);
-        var refunded = await RefundedAsync(projects, zoneId, fromUtc, toUtc, cancellationToken);
 
         return new DashboardNumbers(totalCustomers, newCustomers, newProjects, handedOver, activeWarranties, faultsReported, repairsCompleted,
-            maintenanceCompleted, activeMaintenance, activeDisaster, purchases, activeTechnicians, reportedVisits, contracts, packages, services, refunded, unapplied);
+            maintenanceCompleted, activeMaintenance, activeDisaster, purchases, activeTechnicians, reportedVisits, contracts, packages, services, unapplied);
     }
 
     /// <summary>Handed-over installations whose warranty (handover + contract months, local calendar) covers the end of the period.</summary>
@@ -76,8 +75,8 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
     }
 
     /// <summary>
-    /// Verified money of the period (PayOS by provider transaction time, CASH by its confirmation time) received by attempts in PAID,
-    /// REFUND_REQUIRED or REVIEW_REQUIRED. Applied money per category: SETTLED lines of PAID attempts (a combined checkout is split by its
+    /// Verified money of the period (PayOS by provider transaction time, CASH by its confirmation time) received by attempts in PAID or
+    /// REVIEW_REQUIRED (and historical REFUND_REQUIRED rows). Applied money per category: SETTLED lines of PAID attempts (a combined checkout is split by its
     /// lines, never counted as a whole), plus PAID contract-only attempts without lines (whole amount = the contract). Everything else that was
     /// received is unapplied: gross per attempt is its amount paid, so applied + unapplied = gross exactly. The zone filter follows each attempt
     /// to its installation (through its contract or any of its lines).
@@ -86,7 +85,7 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
         Guid? zoneId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken)
     {
         var received = db.PaymentAttempts.AsNoTracking()
-            .Where(a => a.AmountPaid != null && (a.Status == PaymentStatuses.Paid || a.Status == PaymentStatuses.RefundRequired || a.Status == PaymentStatuses.ReviewRequired))
+            .Where(a => a.AmountPaid != null && (a.Status == PaymentStatuses.Paid || a.Status == PaymentStatuses.LegacyRefundRequired || a.Status == PaymentStatuses.ReviewRequired))
             .Where(a => (a.ProviderTransactionAt ?? a.PaidAt ?? a.UpdatedAt) >= fromUtc && (a.ProviderTransactionAt ?? a.PaidAt ?? a.UpdatedAt) < toUtc);
         var lines = db.PaymentAttemptItems.AsNoTracking();
         var inZone = zoneId == null
@@ -136,21 +135,5 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
             unapplied += gross - settled.Sum(l => l.Amount);
         }
         return (contracts, packages, services, unapplied);
-    }
-
-    /// <summary>Manual refunds actually returned in the period (refund date), not approvals.</summary>
-    private async Task<decimal> RefundedAsync(IQueryable<InstallationProject> projects, Guid? zoneId, DateTimeOffset fromUtc, DateTimeOffset toUtc,
-        CancellationToken cancellationToken)
-    {
-        var amounts = await db.RefundRecords.AsNoTracking()
-            .Where(r => r.Status == RefundStatuses.Refunded && r.RefundedAt >= fromUtc && r.RefundedAt < toUtc)
-            .Where(r => zoneId == null
-                        || (r.SubscriptionId != null && db.ServiceSubscriptions.Any(s => s.Id == r.SubscriptionId && projects.Any(p => p.ContractId == s.ContractId)))
-                        || (r.RequestId != null && db.ServiceRequests.Any(q => q.Id == r.RequestId && projects.Any(p => p.Id == q.ProjectId)))
-                        || (r.QuotationId != null && db.ServiceQuotations.Any(q => q.Id == r.QuotationId
-                            && db.ServiceRequests.Any(x => x.Id == q.RequestId && projects.Any(p => p.Id == x.ProjectId)))))
-            .Select(r => r.ApprovedAmount ?? 0)
-            .ToListAsync(cancellationToken);
-        return amounts.Sum();
     }
 }

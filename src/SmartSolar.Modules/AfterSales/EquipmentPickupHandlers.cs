@@ -470,11 +470,17 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             }
             var failedItem = (await data.ListItemsAsync(request!.Id, false, token)).FirstOrDefault(i => i.Id == item.ServiceItemId);
             var coverage = failedItem?.Coverage ?? ItemCoverages.Pending;
-            // Business V3: a PAID repair that failed — refund of the unsuccessful work computed from the agreed quotation line (parts + labor; completed transport
-            // retained), to be settled and recorded by Sales; disaster-supported payments go to a Sales financial review. Payments and custody history are kept.
-            if (failedItem is not null)
-                await FailedRepairRefunds.ApplyAsync(data, request, failedItem, item, managerUserId, now, token,
-                    transportPerformed: receipt.Status == PickupReceiptStatuses.Confirmed && receipt.CustomerAcknowledgedAt is not null);
+            // A PAID repair that failed: recorded as such (who, when, which item and payment) — nothing is refunded, kept or credited by the application
+            // (SmartSolar does not support refunds, 2026-12-12); any financial settlement with the customer happens outside the system. Payments stay PAID.
+            if (failedItem?.QuotationId is { } paidQuotationId && await data.FindQuotationAsync(paidQuotationId, false, token) is { Status: QuotationStatuses.Paid } paid)
+            {
+                item.FinancialResolutionStatus = FinancialResolutionStatuses.UnresolvedPaidRepair;
+                AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "PAID_REPAIR_NOT_COMPLETED", managerUserId,
+                    $"item {failedItem.Id}: quotation {paid.Id} ({paid.CustomerAmount:0} VND) was paid and the repair failed; no refund in the application, "
+                    + "any financial settlement is handled outside the system", now);
+                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "PAID_REPAIR_NOT_COMPLETED",
+                    $"{request.RequestNumber}: a paid repair could not be completed; any financial arrangement is handled outside the system.", now, request.Id);
+            }
             var evidence = Evidence(request.Id, null, input.EvidenceFileId!.Value, $"repair failed {receipt.ReceiptNumber}: {item.OriginalSerialNumber}", managerUserId, now);
             item.OutcomeEvidenceId = evidence.Id;
             item.OriginalDisposition = disposition;

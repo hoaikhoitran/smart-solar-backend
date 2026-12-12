@@ -43,7 +43,7 @@ public sealed class DashboardReconciliationTests
             new PurchaseInput(a.Contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None)).Value!.Checkout;
         Assert.True((await payments.ConfirmCashAsync(manager.Id, a.Contract.ContractId, await Receipt(bundle.Amount, "PT-A"), None)).Succeeded);
 
-        // B: cash confirmed, then the old online link is paid too (duplicate, REFUND_REQUIRED), and its webhook delivered twice.
+        // B: cash confirmed, then the old online link is paid too (duplicate: REVIEW_REQUIRED, unapplied — never refunded), and its webhook delivered twice.
         var online = (await payments.CreateOrGetAttemptAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Value!;
         Assert.True((await payments.CancelCurrentAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Succeeded);
         Assert.True((await payments.SelectCashAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Succeeded);
@@ -51,7 +51,7 @@ public sealed class DashboardReconciliationTests
         var webhook = installation.PayOs.Webhook(online.OrderCode, (long)online.Amount, "FT-LATE");
         await payments.HandleWebhookAsync(webhook, None);
         await payments.HandleWebhookAsync(webhook, None);
-        Assert.Equal(PaymentStatuses.RefundRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(x => x.Id == online.PaymentAttemptId)).Status);
+        Assert.Equal(PaymentStatuses.ReviewRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(x => x.Id == online.PaymentAttemptId)).Status);
 
         // C: cash chosen, never confirmed.
         Assert.True((await payments.SelectCashAsync(c.Cart.CustomerId, c.Contract.ContractId, None)).Succeeded);
@@ -66,21 +66,21 @@ public sealed class DashboardReconciliationTests
         Assert.Equal(0m, Metric("collected_services"));
         Assert.Equal(b.Contract.TotalAmount, Metric("collected_unapplied"));       // the duplicate, once despite two deliveries
         Assert.Equal(contractRevenue + 2_000_000m + b.Contract.TotalAmount, Metric("collected_total"));
-        Assert.Equal(Metric("collected_total"), Metric("net_collected"));          // nothing actually refunded
+        Assert.DoesNotContain(view.Metrics, m => m.Key is "refunded" or "net_collected");   // no refund figure (SmartSolar does not refund in the app)
         Assert.Equal(1m, Metric("package_purchases"));
 
         // Reconciliation with the detail records: gross = every amount actually received in the period.
         var received = await ctx.Db.PaymentAttempts.AsNoTracking()
-            .Where(x => x.AmountPaid != null && (x.Status == PaymentStatuses.Paid || x.Status == PaymentStatuses.RefundRequired || x.Status == PaymentStatuses.ReviewRequired))
+            .Where(x => x.AmountPaid != null && (x.Status == PaymentStatuses.Paid || x.Status == PaymentStatuses.LegacyRefundRequired || x.Status == PaymentStatuses.ReviewRequired))
             .Select(x => x.AmountPaid!.Value).ToListAsync();
         Assert.Equal(received.Sum(v => (decimal)v), Metric("collected_total"));
 
         // The same duplicate is listed once on the read-only unapplied-money ledger (reconciliation; nothing is resolved there).
-        var ledger = await ctx.Manager().PageUnappliedMoneyAsync(null, new SmartSolar.Modules.Common.Paging.PageRequest(1, 20), None);
+        var ledger = await ctx.Manager().PageUnappliedMoneyAsync(new SmartSolar.Modules.Common.Paging.PageRequest(1, 20), None);
         var row = Assert.Single(ledger.Items);
-        Assert.Equal((RefundStatuses.PendingApproval, b.Contract.TotalAmount, (Guid?)online.PaymentAttemptId), (row.Status, row.Amount, row.PaymentAttemptId));
+        Assert.Equal((b.Contract.TotalAmount, online.PaymentAttemptId), (row.Amount, row.PaymentAttemptId));
         Assert.Equal(Metric("collected_unapplied"), ledger.Items.Sum(r => r.Amount));
-        Assert.Equal(0, (await ctx.Manager().PageUnappliedMoneyAsync(RefundStatuses.Refunded, new SmartSolar.Modules.Common.Paging.PageRequest(1, 20), None)).TotalItems);
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());   // no refund is ever created
     }
 
     [Fact]

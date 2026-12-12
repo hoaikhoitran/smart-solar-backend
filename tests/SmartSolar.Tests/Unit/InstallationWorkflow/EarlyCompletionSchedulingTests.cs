@@ -202,7 +202,7 @@ public sealed class EarlyCompletionSchedulingTests
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
         ctx.Clock.Now = At(9, 0, Wed).ToUniversalTime();
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, flow.TechnicianId)).Succeeded);
         return new Installation(ctx, flow, projectId);
@@ -357,7 +357,7 @@ public sealed class EarlyCompletionSchedulingTests
         await ReportAsync(i, At(11, 0, Wed));
         // A second report while the customer decides, a re-start, and a Manager reassignment while awaiting acceptance stay refused.
         Assert.Equal(InstallationErrorCodes.InvalidState, (await i.Ctx.Installations().ReportCompletionAsync(i.TechnicianId, i.ProjectId, "again", null, None)).ErrorCode);
-        Assert.Equal(InstallationErrorCodes.InvalidState, (await i.Ctx.Installations().StartProjectAsync(i.TechnicianId, i.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.InvalidState, (await i.Ctx.Installations().StartProjectAsync(i.TechnicianId, i.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         var revision = (await i.Ctx.Installations().GetForManagerAsync(i.ProjectId, None)).Value!.Revision;
         Assert.Equal(InstallationErrorCodes.InvalidState, (await i.Ctx.Installations().AssignAsync(i.Flow.Manager.Id, i.ProjectId,
             new AssignTechnicianInput(i.TechnicianId, At(8, 0, Thu), At(12, 0, Thu), "move", revision), None)).ErrorCode);

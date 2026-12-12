@@ -11,7 +11,8 @@ public sealed record MoneyBucket(string Key, int Count, decimal Amount);
 /// [from, to] (local dates of the business time zone, converted to a UTC range). Rules (no double counting):
 /// <list type="bullet">
 /// <item>Applied money = SETTLED payment lines of PAID attempts only (deposit / balance installment lines, legacy contract lines). PENDING attempts,
-/// pending cash choices, REVIEW_REQUIRED / REFUND_REQUIRED money are never counted as collected; they appear as unapplied.</item>
+/// pending cash choices, REVIEW_REQUIRED money (and historical REFUND_REQUIRED rows) are never counted as collected; they appear as unapplied. There is
+/// no refund figure: SmartSolar does not refund in the application (2026-12-12).</item>
 /// <item>Period time of a payment: PayOS provider transaction time, CASH confirmation time.</item>
 /// <item>Outstanding = Σ installments not PAID of live 30/70 contracts (PENDING balance included); due now = DUE installments; overdue = DUE past due_at.</item>
 /// <item>Zone filter: the installation project's operational zone (contracts without a project are excluded when a zone is given).</item>
@@ -32,7 +33,7 @@ public sealed record FinanceOverviewView(
     IReadOnlyList<MoneyBucket> OpenCollectionCasesByStatus, MoneyBucket Negotiations, MoneyBucket Escalations,
     // ---- period
     MoneyBucket DepositsCollected, MoneyBucket BalancesCollected, IReadOnlyList<MoneyBucket> InstallmentsCollectedByMethod,
-    MoneyBucket LegacyContractPaymentsCollected, MoneyBucket Unapplied, MoneyBucket Refunded,
+    MoneyBucket LegacyContractPaymentsCollected, MoneyBucket Unapplied,
     IReadOnlyList<MoneyBucket>? CollectedByComponent = null);
 
 public interface IFinanceOverviewQueries

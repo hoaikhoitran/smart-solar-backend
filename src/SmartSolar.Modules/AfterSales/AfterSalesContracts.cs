@@ -74,12 +74,6 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<IReadOnlyList<ServiceItem>> ListRepairWarrantyItemsAsync(Guid projectId, CancellationToken cancellationToken);
     /// <summary>The item's policy-fact confirmations (CURRENT and SUPERSEDED), oldest first.</summary>
     Task<IReadOnlyList<ServiceItemFactConfirmation>> ListFactConfirmationsAsync(Guid itemId, bool track, CancellationToken cancellationToken);
-    // ---- failed paid repair refunds (Business V3)
-    Task<RefundRecord?> FindRefundRecordAsync(Guid refundId, bool track, CancellationToken cancellationToken);
-    Task<RefundRecord?> FindRefundForItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken);
-    /// <summary>Refund records of a quotation or of its verified payment attempt.</summary>
-    Task<IReadOnlyList<RefundRecord>> ListRefundsForPaymentAsync(Guid quotationId, Guid? paymentAttemptId, CancellationToken cancellationToken);
-    Task<EquipmentPickupItem?> FindPickupItemForServiceItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
     Task<ServiceVisit?> FindVisitAsync(Guid visitId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsForTechnicianAsync(Guid technicianUserId, CancellationToken cancellationToken);
@@ -126,8 +120,8 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<IReadOnlyList<ServiceQuotation>> ListQuotationsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
     Task<ServiceQuotation?> FindQuotationAsync(Guid quotationId, bool track, CancellationToken cancellationToken);
 
-    /// <summary>One page of unapplied-money records (newest first, id tie-breaker), optionally one status, with the total.</summary>
-    Task<(IReadOnlyList<RefundRecord> Rows, int Total)> PageRefundRecordsAsync(string? status, int skip, int take, CancellationToken cancellationToken);
+    /// <summary>One page of money received but not applied (newest first, id tie-breaker), with the total.</summary>
+    Task<(IReadOnlyList<Payments.UnappliedPayment> Rows, int Total)> PageUnappliedPaymentsAsync(int skip, int take, CancellationToken cancellationToken);
 
     /// <summary>One page of Sales tasks (oldest first, id tie-breaker): statuses (null = any) and owner (null = any) filtered in SQL, with the total.</summary>
     Task<(IReadOnlyList<SalesTask> Rows, int Total)> PageTasksAsync(IReadOnlyCollection<string>? statuses, Guid? assignedSalesUserId, int skip, int take,
@@ -164,7 +158,7 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<MaintenanceEntitlement?> FindEntitlementAsync(Guid entitlementId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<MaintenanceEntitlement>> ListEntitlementsByStatusAsync(IReadOnlyCollection<string> statuses, CancellationToken cancellationToken);
 
-    // ---- sales queue, history (money that PayOS confirmed but that could not be applied is kept as RefundRecord rows; see AfterSalesPaymentSettlement)
+    // ---- sales queue, history (money that PayOS confirmed but that could not be applied is kept as UnappliedPayment rows; see AfterSalesPaymentSettlement)
     Task<IReadOnlyList<SalesTask>> ListTasksAsync(string? status, Guid? assignedSalesUserId, CancellationToken cancellationToken);
     Task<SalesTask?> FindTaskAsync(Guid taskId, bool track, CancellationToken cancellationToken);
     Task<SalesTask?> FindOpenTaskAsync(Guid? requestId, Guid? entitlementId, string taskType, bool track, CancellationToken cancellationToken);
@@ -210,14 +204,13 @@ public sealed record DashboardFilter(Guid? OperationalZoneId, string? ServiceTyp
 /// category amounts count only money APPLIED to its item (a SETTLED line of a PAID attempt, or a PAID contract-only attempt without lines), split
 /// per line so a combined checkout is never counted twice. Money received but not applied (a second payment of an already paid contract, a wrong
 /// amount, a package paid after its deadline) is <see cref="CollectedUnapplied"/>: it is never revenue of a contract or a package.
-/// Gross = applied + unapplied; refunds are money actually returned (refund date), so net = gross − refunded.
+/// Gross = applied + unapplied (there is no refund figure: SmartSolar does not refund in the application).
 /// </summary>
 public sealed record DashboardNumbers(
     int TotalCustomers, int NewCustomers, int InstallationProjects, int CompletedInstallations, int ActiveInstallationWarranties,
     int ReportedFaultRequests, int CompletedRepairs, int CompletedMaintenanceVisits, int ActiveMaintenanceSubscriptions,
     int ActiveDisasterSubscriptions, int PackagePurchases, int ActiveTechnicians, int TechnicianServiceVisits,
-    decimal CollectedContracts, decimal CollectedPackages, decimal CollectedServices, decimal Refunded, decimal CollectedUnapplied = 0)
+    decimal CollectedContracts, decimal CollectedPackages, decimal CollectedServices, decimal CollectedUnapplied = 0)
 {
     public decimal CollectedTotal => CollectedContracts + CollectedPackages + CollectedServices + CollectedUnapplied;
-    public decimal NetCollected => CollectedTotal - Refunded;
 }

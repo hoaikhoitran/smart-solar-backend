@@ -99,7 +99,7 @@ public sealed class PaymentAttemptItem
     public Guid? ContractInstallmentId { get; set; }
     public decimal Amount { get; set; }
 
-    /// <summary>PENDING until the payment is verified, then SETTLED, or REVIEW_REQUIRED when the money cannot be applied (manual refund).</summary>
+    /// <summary>PENDING until the payment is verified, then SETTLED, or REVIEW_REQUIRED when the money cannot be applied (recorded as an <see cref="UnappliedPayment"/>).</summary>
     public string Status { get; set; } = null!;
 
     public string? Note { get; set; }
@@ -179,12 +179,18 @@ public static class PaymentStatuses
     public const string Cancelled = "CANCELLED";
     public const string Expired = "EXPIRED";
     public const string Failed = "FAILED";
-    /// <summary>Money arrived but does not match the contract (wrong amount): manual handling, contract not paid.</summary>
+    /// <summary>
+    /// Money arrived but could not be applied (wrong amount, contract already paid by another attempt, contract no longer payable): nothing is paid by it; the
+    /// money is recorded as an <see cref="UnappliedPayment"/> and handled outside the application (SmartSolar does not process refunds).
+    /// </summary>
     public const string ReviewRequired = "REVIEW_REQUIRED";
-    /// <summary>A second successful payment for an already paid contract: must be refunded manually.</summary>
-    public const string RefundRequired = "REFUND_REQUIRED";
+    /// <summary>
+    /// HISTORY ONLY: the status a second payment of an already paid contract received before 2026-12-12 ("refund required"). Never written any more (such money
+    /// is REVIEW_REQUIRED); kept so stored rows stay valid and are read like REVIEW_REQUIRED.
+    /// </summary>
+    public const string LegacyRefundRequired = "REFUND_REQUIRED";
 
-    public static readonly IReadOnlyList<string> All = [Pending, Processing, Paid, Cancelled, Expired, Failed, ReviewRequired, RefundRequired];
+    public static readonly IReadOnlyList<string> All = [Pending, Processing, Paid, Cancelled, Expired, Failed, ReviewRequired, LegacyRefundRequired];
     public static readonly IReadOnlyList<string> Payable = [Pending, Processing];
 }
 
@@ -234,4 +240,27 @@ public static class PaymentErrorCodes
     public const string CashItemNotPayable = "PAYMENT_CASH_ITEM_NOT_PAYABLE";
     /// <summary>The contract is paid in installments (30/70 plan): use the installment payment endpoints, never a 100% contract payment (409).</summary>
     public const string ContractHasInstallments = "PAYMENT_CONTRACT_HAS_INSTALLMENTS";
+}
+
+/// <summary>
+/// Money a provider (PayOS) confirmed that could not be applied to anything: a second payment of an already paid contract, a wrong amount, a payment for an
+/// item that no longer waits for it, a payment after the checkout deadline. Written in the confirmation transaction so collected money is never only a log
+/// line. It is a record, not a workflow: SmartSolar does not refund in the application (2026-12-12); how such money is settled is decided and done outside the
+/// system. Rows are never updated or deleted.
+/// </summary>
+public sealed class UnappliedPayment
+{
+    public Guid Id { get; set; }
+    public Guid PaymentAttemptId { get; set; }
+    /// <summary>The line that could not be settled (null when the whole attempt was not applied).</summary>
+    public Guid? PaymentAttemptItemId { get; set; }
+    public Guid CustomerUserId { get; set; }
+    public Guid? ContractId { get; set; }
+    public Guid? SubscriptionId { get; set; }
+    public Guid? QuotationId { get; set; }
+    public decimal Amount { get; set; }
+    public string Reason { get; set; } = null!;
+    public DateTimeOffset RecordedAt { get; set; }
+    /// <summary>The historical refund_record row this one was carried over from by the 2026-12-12 migration (traceability; null for new rows).</summary>
+    public Guid? LegacyRefundRecordId { get; set; }
 }
