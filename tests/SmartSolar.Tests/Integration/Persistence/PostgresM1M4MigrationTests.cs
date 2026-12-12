@@ -49,7 +49,7 @@ public sealed class PostgresM1M4MigrationTests
     [PostgresFact]
     public async Task M1_to_M4_go_down_and_up_over_real_data_and_backfill_legacy_rows_safely()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var h = await ctx.HandedOverAsync();   // contract, paid, project, 13 assets (inverter with a 120-month catalog warranty)
         await using var db = database.NewContext();
@@ -59,12 +59,14 @@ public sealed class PostgresM1M4MigrationTests
         var inverterId = h.InverterId;
         var panelId = (await db.InstalledAssets.AsNoTracking().FirstAsync(a => a.ProjectId == h.ProjectId && a.AssetType == "PANEL")).Id;
         var requestId = (await db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == h.ContractId)).SurveyRequestId;
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
+        foreach (var t in tables) Assert.Equal(countsBefore[t], await CountAsync(db, t));   // the rewind keeps every scenario row
 
         // Down to the schema before M-1 (disposable database only).
         await db.GetService<IMigrator>().MigrateAsync(BeforeM1);
         // Readiness reports exactly the missing migrations: M-1..M-4 and the later M-7.
-        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31), await db.Database.GetPendingMigrationsAsync());
-        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31), await ProbeAsync(database));
+        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31).Concat(PostgresTestDatabase.MigrationsAfterAssetSerial), await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal(M1ToM4.Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26).Append(M26L).Append(M27).Append(M28).Append(M29).Append(M30).Append(M31).Concat(PostgresTestDatabase.MigrationsAfterAssetSerial), await ProbeAsync(database));
         Assert.False(await db.Database.SqlQueryRaw<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'knowledge_document' AND column_name = 'audience') AS \"Value\"").SingleAsync());
 
@@ -135,10 +137,11 @@ public sealed class PostgresM1M4MigrationTests
     [PostgresFact]
     public async Task M1_down_refuses_while_terminal_rows_exist_and_leaves_the_schema_at_M1()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var (survey, issued) = await SmartSolar.Tests.Unit.InstallationWorkflow.QuotationTests.IssuedAsync(ctx);
         Assert.True((await OnSiteDecision.DeclineAsync(ctx, survey.Technician.Id, issued.QuotationId, "no")).Succeeded);
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         await db.GetService<IMigrator>().MigrateAsync(M1ToM4[0]);   // M-2..M-4 rolled back (no data loss in this scenario)
         var refused = await Record.ExceptionAsync(() => db.GetService<IMigrator>().MigrateAsync(BeforeM1));
@@ -190,7 +193,7 @@ public sealed class PostgresM1M4MigrationTests
     [PostgresFact]
     public async Task M7_goes_down_and_up_over_draft_issued_signed_and_paid_contracts_without_changing_them()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var w = ctx.Installation;
         // Each journey books a survey on the fixture day: reset the fixed clock before each one.
@@ -206,6 +209,7 @@ public sealed class PostgresM1M4MigrationTests
         var (_, signed) = await SmartSolar.Tests.Unit.InstallationWorkflow.ContractTests.SignedAsync(w, "Signed customer");
         Reset();
         var h = await ctx.HandedOverAsync();   // a PAID contract with its project
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         const string snapshotSql = "SELECT id::text || '|' || status || '|' || coalesce(canonical_hash, '') || '|' || coalesce(issued_at::text, '') || '|' || coalesce(signed_at::text, '') || '|' || coalesce(paid_at::text, '') || '|' || revision::text AS \"Value\" FROM customer_contract ORDER BY id";
         var before = await db.Database.SqlQueryRaw<string>(snapshotSql).ToListAsync();
@@ -213,10 +217,10 @@ public sealed class PostgresM1M4MigrationTests
 
         // Down to M-4: the readiness probe reports exactly M-7; Up restores it; history lists all seven pending-era migrations in order.
         await db.GetService<IMigrator>().MigrateAsync(M1ToM4[^1]);
-        Assert.Equal([M7, M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
+        Assert.Equal([M7, M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31, .. PostgresTestDatabase.MigrationsAfterAssetSerial], await ProbeAsync(database));
         // Up to the last reversible migration only: the M-7 Down below must not cross the irreversible LegacySchemaCleanup.
         await db.GetService<IMigrator>().MigrateAsync(M26);
-        Assert.Equal([M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
+        Assert.Equal([M26L, M27, M28, M29, M30, M31, .. PostgresTestDatabase.MigrationsAfterAssetSerial], await ProbeAsync(database));
         var applied = (await db.Database.GetAppliedMigrationsAsync()).ToList();
         Assert.Equal(M26, applied[^1]);
         Assert.Equal(new[] { "20261021164225_AddCommuneReferencePoints", "20261030122441_AutomatedInstallationQuotation" }.Concat(M1ToM4).Append(M7).Append(M8).Append(M9).Append(M10).Append(M11).Append(M12).Append(M13).Append(M14).Append(M15).Append(M16).Append(M17).Append(M18).Append(M19).Append(M20).Append(M21).Append(M22).Append(M23).Append(M24).Append(M25).Append(M26),
@@ -237,15 +241,18 @@ public sealed class PostgresM1M4MigrationTests
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, await SqlStateAsync(database,
             $"UPDATE customer_contract SET status = 'DISCARDED', discarded_at = now(), discarded_by_user_id = {Guid.NewGuid()}, discard_reason = 'x' WHERE id = {draftId}"));
 
-        // The real workflow: discard the DRAFT, close its request; M-7 Down is then refused (a DISCARDED row) and the schema stays at M-7.
+        // The real workflow: discard the DRAFT, close its request; M-7 Down is then refused (a DISCARDED row) and the schema stays at M-7. Today's code
+        // runs on today's schema, so the database goes up to the latest migration for it and the data is rewound to the last reversible schema again.
+        await db.Database.MigrateAsync();
         Assert.True((await w.Contracts().DiscardAsync(draftReady.Survey.Sales.Id, draftId, draft.Revision, "Customer withdrew", CancellationToken.None)).Succeeded);
         Assert.True((await w.Quotations().CloseRequestAsync(draftReady.Survey.Sales.Id, draftReady.Survey.Request.Request.Id, "CUSTOMER_DECLINED", null,
             CancellationToken.None)).Succeeded);
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         Assert.NotNull(await Record.ExceptionAsync(() => db.GetService<IMigrator>().MigrateAsync(M1ToM4[^1])));
         await using var check = database.NewContext();
         // M-10, M-9 and M-8 (no lots yet) went down first; M-7 refused, so the schema stays at M-7 and M-8..M-10 are pending again.
         Assert.Equal(M7, (await check.Database.GetAppliedMigrationsAsync()).Last());
-        Assert.Equal([M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31], await ProbeAsync(database));
+        Assert.Equal([M8, M9, M10, M11, M12, M13, M14, M15, M16, M17, M18, M19, M20, M21, M22, M23, M24, M25, M26, M26L, M27, M28, M29, M30, M31, .. PostgresTestDatabase.MigrationsAfterAssetSerial], await ProbeAsync(database));
         Assert.Equal("DISCARDED", await check.Database.SqlQuery<string>($"SELECT status AS \"Value\" FROM customer_contract WHERE id = {draftId}").SingleAsync());
     }
 }

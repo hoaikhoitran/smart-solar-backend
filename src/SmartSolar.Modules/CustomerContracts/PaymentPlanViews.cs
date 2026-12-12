@@ -19,7 +19,9 @@ public static class PaymentPlanStages
     public const string DraftCreated = "DRAFT_CREATED";
     /// <summary>Deposit verified; the paper contract may be signed.</summary>
     public const string DepositVerified = "DEPOSIT_VERIFIED";
-    /// <summary>Paper signed and finalized after the deposit: ready for installation (balance waits for acceptance).</summary>
+    /// <summary>Business V4: signed by the customer and countersigned by the Manager; the 30 % deposit is now payable (not yet paid).</summary>
+    public const string SignedAwaitingDeposit = "SIGNED_AWAITING_DEPOSIT";
+    /// <summary>Signed by both parties and the deposit verified: ready for installation (balance waits for acceptance).</summary>
     public const string ReadyForInstallation = "READY_FOR_INSTALLATION";
     /// <summary>Customer accepted; balance due before its deadline.</summary>
     public const string BalanceDue = "BALANCE_DUE";
@@ -66,14 +68,15 @@ public static class PaymentPlanViews
         var stage = c.Status == ContractStatuses.Discarded ? PaymentPlanStages.Discarded
             : summary.FullyPaid ? PaymentPlanStages.FullyPaid
             : balance?.Status == InstallmentStatuses.Due ? (summary.Overdue ? PaymentPlanStages.BalanceOverdue : PaymentPlanStages.BalanceDue)
-            : c.Status == ContractStatuses.Signed ? PaymentPlanStages.ReadyForInstallation
+            : c.Status == ContractStatuses.Signed
+                ? (ContractStatuses.IsReadyForInstallation(c) ? PaymentPlanStages.ReadyForInstallation : PaymentPlanStages.SignedAwaitingDeposit)
             : summary.DepositPaid ? PaymentPlanStages.DepositVerified
             : PaymentPlanStages.DraftCreated;
         var ownership = c.Status == ContractStatuses.Discarded ? OwnershipStatuses.NotApplicable
             : summary.FullyPaid ? OwnershipStatuses.TransferEligible
             : OwnershipStatuses.Retained;
         return new ContractPaymentPlanView(c.PaymentPlan, c.TermsVersion, stage, summary.Total, summary.Paid, summary.Outstanding, summary.DepositPaid, paperSigned,
-            ContractStatuses.IsReadyForInstallation(c.Status, c.PaymentPlan), summary.FullyPaid, summary.Overdue, summary.NextDueAt, ownership,
+            ContractStatuses.IsReadyForInstallation(c), summary.FullyPaid, summary.Overdue, summary.NextDueAt, ownership,
             c.TermsVersion?.Contains("PENDING_LEGAL_REVIEW", StringComparison.Ordinal) ?? false,
             cases?.Any(x => x.Status == CollectionCaseStatuses.LegalReviewRequired) ?? false,
             installments.OrderBy(i => i.Sequence).Select(i => View(i, now, packages)).ToList(),

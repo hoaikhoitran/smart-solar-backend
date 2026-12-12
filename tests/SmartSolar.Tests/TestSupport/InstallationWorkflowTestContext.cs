@@ -86,6 +86,21 @@ public sealed class InstallationWorkflowTestContext : IAsyncDisposable
     public LegacyAutomaticQuotationSurvey OnSiteWithAutomaticQuotation(AppDbContext? db = null)
         => new(new OnSiteSurveyHandlers(new OnSiteSurveyUnitOfWork(db ?? Db), Files(db), Scheduling.OnSiteOptions, Scheduling.Policies, Clock, Quotations(db)), Quotations(db));
 
+    /// <summary>SmartSolar's configured legal identity (part of the signed content; signing is refused while it is blank).</summary>
+    public SmartSolar.Modules.CustomerContracts.ContractDocumentOptions ContractDocuments { get; } = new()
+    {
+        Company = new SmartSolar.Modules.CustomerContracts.CompanyIdentity { LegalName = "Công ty SmartSolar (test fixture)", Address = "1 Test Street, District 1", TaxCode = "0000000000" },
+    };
+
+    /// <summary>Contract preparation (technician finalize / supplement, Manager queue) — production wiring.</summary>
+    public SmartSolar.Modules.CustomerContracts.ContractTechnicalReviewHandlers ContractReviews(AppDbContext? db = null)
+        => new(new ContractUnitOfWork(db ?? Db), new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db), Scheduling.Calendar, Clock);
+
+    /// <summary>In-app signing (customer signature, Manager countersignature / rejection) with the production installation follow-up; no PDF renderer.</summary>
+    public SmartSolar.Modules.CustomerContracts.ContractSigningHandlers ContractSigning(AppDbContext? db = null)
+        => new(new ContractUnitOfWork(db ?? Db), new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db), Files(db), ContractReviews(db),
+            Scheduling.Calendar, Clock, Schedules(db), null, ContractDocuments);
+
     /// <summary>The production wiring of payments, including cash evidence verification and the installation-quotation settlement.</summary>
     public SmartSolar.Modules.Payments.PaymentService PaymentsWithCash(AppDbContext? db = null) => new(new PaymentUnitOfWork(db ?? Db), PayOs.Gateway(), PaymentOptions, Clock,
         NullLogger<SmartSolar.Modules.Payments.PaymentService>.Instance, settlement: Settlement(db), orderCodes: OrderCodes, files: Files(db));
@@ -121,9 +136,19 @@ public sealed class InstallationWorkflowTestContext : IAsyncDisposable
         var scheduling = SchedulingWithInstallations(db);
         var planner = new SmartSolar.Modules.Installations.InstallationSchedulePlanner(Scheduling.Eligibility(scheduling), Scheduling.Calendar, InstallationOptions,
             Scheduling.Assignments(scheduling));
-        // Production wiring: the customer's acceptance opens the 30/70 balance (nothing for legacy contracts).
-        return new(new InstallationUnitOfWork(db ?? Db), scheduling, planner, Files(db), Scheduling.Calendar, InstallationOptions, Clock, Ledger(db));
+        // Production wiring: the customer's acceptance opens the 30/70 balance (nothing for legacy contracts). The warranty unit of work (actor role
+        // checks — Admin dispatch, Manager readiness — and the Business V3 link of each registered device to its contract warranty line) is wired only
+        // with InstallationsAsInProduction: the shared fixtures still dispatch as the Manager (KNOWN DIVERGENCE, see the property).
+        return new(new InstallationUnitOfWork(db ?? Db), scheduling, planner, Files(db), Scheduling.Calendar, InstallationOptions, Clock, Ledger(db),
+            InstallationsAsInProduction ? new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db) : null);
     }
+
+    /// <summary>
+    /// Builds <see cref="Installations"/> exactly as the API's DI does (with the warranty unit of work). Off by default: the shared SQLite fixtures
+    /// (InstallationTests.ScheduledAsync, AfterSalesTestContext.HandOverAsync, …) create and assign projects as the Manager, which production refuses
+    /// since Business V3 (Admin dispatch); 268 tests depend on them (measured 2026-12-12). The role rules are covered over HTTP with the real wiring.
+    /// </summary>
+    public bool InstallationsAsInProduction { get; set; }
 
     /// <summary>Technician-agreed installation schedules (production wiring: confirmation through <see cref="Installations"/>).</summary>
     public SmartSolar.Modules.Installations.InstallationScheduleHandlers Schedules(AppDbContext? db = null)

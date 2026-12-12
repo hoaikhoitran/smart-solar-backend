@@ -75,7 +75,7 @@ public sealed class OneTimeMaintenanceTests
         var request = (await ctx.Customer().RequestOneTimeMaintenanceAsync(h.CustomerId, h.ProjectId, Later(10), "Yearly clean", None)).Value!;
         var revision = (await ctx.Manager().GetAsync(request.RequestId, None)).Value!.Revision;
 
-        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, new ScheduleVisitInput(h.TechnicianId, Later(10), null, null, revision), None);
+        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, new ScheduleVisitInput(h.TechnicianId, Later(10), null, null, revision), None);
 
         Assert.True(scheduled.Succeeded, scheduled.Message);
         var visit = Assert.Single(scheduled.Value!.Visits);
@@ -160,11 +160,14 @@ public sealed class OneTimeMaintenanceTests
         var cash = (await ctx.Quotations().SelectCashAsync(m.H.CustomerId, q.QuotationId, None)).Value!;
         var evidence = await ctx.Installation.VerifiedFileAsync(m.H.ManagerId, FilePurposes.PaymentEvidence);
 
-        Assert.True((await ctx.Payments().ConfirmCashAttemptAsync(m.H.ManagerId, cash.PaymentAttemptId, new(880_000m, "PT-M8", evidence, null), None)).Succeeded);
+        Assert.Equal(PaymentErrorCodes.CashConfirmedByTechnician,
+            (await ctx.Payments().ConfirmCashAttemptAsync(m.H.ManagerId, cash.PaymentAttemptId, new(880_000m, "PT-M8", evidence, null), None)).ErrorCode);
+        Assert.True((await ctx.Quotations().ConfirmCashOnSiteAsync(m.H.TechnicianId, q.QuotationId, cash.PaymentAttemptId,
+            new TechnicianCashConfirmation(880_000m, "PT-M8", null), None)).Succeeded);
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await ctx.Manager().GetAsync(m.RequestId, None)).Value!.Status);
 
-        Assert.Equal(PaymentErrorCodes.AlreadyPaid, (await ctx.Payments().ConfirmCashAttemptAsync(m.H.ManagerId, cash.PaymentAttemptId,
-            new(880_000m, "PT-M8-2", await ctx.Installation.VerifiedFileAsync(m.H.ManagerId, FilePurposes.PaymentEvidence), null), None)).ErrorCode);
+        Assert.Equal(PaymentErrorCodes.AlreadyPaid, (await ctx.Quotations().ConfirmCashOnSiteAsync(m.H.TechnicianId, q.QuotationId, cash.PaymentAttemptId,
+            new TechnicianCashConfirmation(881_000m, "PT-M8-2", null), None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Quotations().CheckoutAsync(m.H.CustomerId, q.QuotationId, None)).ErrorCode);
         Assert.Equal(PaymentErrorCodes.AlreadyPaid, (await ctx.Quotations().SelectCashAsync(m.H.CustomerId, q.QuotationId, None)).ErrorCode);
         Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.ContractId == null && a.Status == PaymentStatuses.Paid));
@@ -247,8 +250,9 @@ public sealed class OneTimeMaintenanceTests
         var evidence = await ctx.Installation.VerifiedFileAsync(m.H.ManagerId, FilePurposes.PaymentEvidence);
 
         ctx.Clock.Now = q.ExpiresAt.AddMinutes(1).ToUniversalTime();
-        Assert.Equal(PaymentErrorCodes.CashItemNotPayable, (await ctx.Payments().ConfirmCashAttemptAsync(m.H.ManagerId, cash.PaymentAttemptId, new(880_000m, "PT-M13", evidence, null), None)).ErrorCode);
         await ctx.Sweep().RunOnceAsync(None);
+        Assert.Equal(PaymentErrorCodes.CashNotSelected, (await ctx.Quotations().ConfirmCashOnSiteAsync(m.H.TechnicianId, q.QuotationId, cash.PaymentAttemptId,
+            new TechnicianCashConfirmation(880_000m, "PT-M13", null), None)).ErrorCode);   // the expired cash choice was withdrawn
         Assert.Equal(QuotationStatuses.Expired, (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(ServiceRequestStatuses.AwaitingQuotation, (await ctx.Manager().GetAsync(m.RequestId, None)).Value!.Status);
 
@@ -280,7 +284,7 @@ public sealed class OneTimeMaintenanceTests
         ctx = next;
         // No maintenance visit before payment, no payment before acceptance.
         var revision = (await ctx.Manager().GetAsync(m.RequestId, None)).Value!.Revision;
-        Assert.False((await ctx.Manager().ScheduleVisitAsync(m.H.ManagerId, m.RequestId, new ScheduleVisitInput(m.H.TechnicianId, Later(20), null, null, revision), None)).Succeeded);
+        Assert.False((await ctx.Manager().ScheduleVisitAsync(m.H.AdminId, m.RequestId, new ScheduleVisitInput(m.H.TechnicianId, Later(20), null, null, revision), None)).Succeeded);
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Quotations().CheckoutAsync(m.H.CustomerId, q.QuotationId, None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Quotations().SelectCashAsync(m.H.CustomerId, q.QuotationId, None)).ErrorCode);
     }

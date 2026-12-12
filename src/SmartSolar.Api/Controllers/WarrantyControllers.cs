@@ -153,6 +153,10 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
     public async Task<IActionResult> Activate(Guid policyId, [FromBody] ExpectedRevisionRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await catalog.ActivatePolicyAsync(user, policyId, body.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>
+    /// Manager queue. Default <c>status=AWAITING_COUNTERSIGNATURE</c> (Business V4): contracts the customer signed, waiting for your review / countersignature or
+    /// rejection; also PENDING_REVIEW (finalized, waiting for signatures), RETURNED, DRAFT, APPROVED (countersigned).
+    /// </summary>
     [HttpGet("contracts/technical-reviews")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> Reviews([FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken cancellationToken)
@@ -167,16 +171,24 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
     public async Task<IActionResult> Review(Guid contractId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await reviews.GetAsync(ContractReviewer.Manager, user, contractId, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>
+    /// Retired (Business V4, 2026-12-12): there is no separate technical approval. The customer signs the finalized contract, then the Manager reviews and
+    /// countersigns it (<c>POST /api/contracts/{contractId}/signing/company-sign</c>) or rejects it (<c>…/signing/reject</c>).
+    /// </summary>
     [HttpPost("contracts/{contractId:guid}/technical-review/approve")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Approve(Guid contractId, [FromBody] ReviewDecisionRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await reviews.ApproveAsync(user, contractId, body.ExpectedRevision, body.Reason, cancellationToken)) : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult Approve(Guid contractId)
+        => RetiredV4("The separate Manager technical approval was retired (Business V4, 2026-12-12): the Manager reviews and countersigns after the customer's signature.",
+            "Manager: POST /api/contracts/{contractId}/signing/company-sign");
 
-    /// <summary>Returns the draft to the technician for correction (reason mandatory).</summary>
+    /// <summary>Retired (Business V4): the Manager rejects the finalized contract with a reason (<c>POST /api/contracts/{contractId}/signing/reject</c>).</summary>
     [HttpPost("contracts/{contractId:guid}/technical-review/return")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Return(Guid contractId, [FromBody] ReviewDecisionRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await reviews.ReturnAsync(user, contractId, body.ExpectedRevision, body.Reason, cancellationToken)) : UnauthorizedFailure();
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult Return(Guid contractId)
+        => RetiredV4("The separate Manager technical review was retired (Business V4, 2026-12-12): the Manager rejects the finalized contract with a reason.",
+            "Manager: POST /api/contracts/{contractId}/signing/reject");
 
     [HttpGet("installation-projects/{projectId:guid}/readiness")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]

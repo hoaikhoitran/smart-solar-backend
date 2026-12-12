@@ -302,7 +302,11 @@ public sealed class SchedulingEndpointsTests
             HttpStatusCode.BadRequest, SchedulingErrorCodes.ValidationFailed);
 
         var (_, manager) = await factory.SeedUserClientAsync(RoleCodes.Manager, "Manager");
-        var overridden = await DataOf(await manager.PostAsJsonAsync($"/api/admin/survey-appointments/{appointmentId}/assign-technician",
+        // Business V3: the technician override is Admin dispatch (a Manager gets 403).
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PostAsJsonAsync($"/api/admin/survey-appointments/{appointmentId}/assign-technician",
+            new { technicianUserId = second.Id, reason = "First is ill" })).StatusCode);
+        var (_, admin) = await factory.SeedUserClientAsync(RoleCodes.Admin, "Admin");
+        var overridden = await DataOf(await admin.PostAsJsonAsync($"/api/admin/survey-appointments/{appointmentId}/assign-technician",
             new { technicianUserId = second.Id, reason = "First is ill" }));
         Assert.Equal(AssignmentSources.ManagerOverride, overridden.GetProperty("assignmentSource").GetString());
         Assert.True(overridden.GetProperty("reassigned").GetBoolean());

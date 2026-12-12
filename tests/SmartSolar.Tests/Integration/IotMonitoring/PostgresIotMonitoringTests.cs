@@ -134,13 +134,13 @@ public sealed class PostgresIotMonitoringTests
         Assert.False(await TableExistsAsync(database, "iot_device_binding"));
         Assert.False(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.False(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration, HardeningMigration, PostgresTestDatabase.IrreversibleMigration, FkReductionMigration, FkTechnicianDomainMigration, FkTechnicianActorMigration, FkCustomerDomainMigration, SerialOffSiteMigration], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([IotMigration, OutboxMigration, CommercialMigration, BookingMigration, CompatibilityMigration, CostMigration, SlotOfferMigration, TechnicianQuotationMigration, OnSiteSalesMigration, PaymentPlanMigration, SharedKnowledgeMigration, PerPanelMigration, SchedulingMigration, OvertimeMigration, CashReceiptMigration, UnifiedCashReceiptMigration, MaterialUsageMigration, HardeningMigration, PostgresTestDatabase.IrreversibleMigration, FkReductionMigration, FkTechnicianDomainMigration, FkTechnicianActorMigration, FkCustomerDomainMigration, SerialOffSiteMigration, .. PostgresTestDatabase.MigrationsAfterAssetSerial], await db.Database.GetPendingMigrationsAsync());
 
         await db.Database.MigrateAsync();
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.True(await TableExistsAsync(database, "iot_telemetry_reading"));
         Assert.True(await TableExistsAsync(database, "password_reset_dispatch"));
-        Assert.Equal(SerialOffSiteMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Equal(PostgresTestDatabase.LatestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
     }
 
     private static async Task<string?> SqlStateAsync(PostgresTestDatabase database, string sql)

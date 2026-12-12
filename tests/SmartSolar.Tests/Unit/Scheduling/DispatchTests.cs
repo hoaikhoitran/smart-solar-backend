@@ -118,7 +118,8 @@ public sealed class DispatchTests
         var created1 = Assert.Single(await ctx.Db.Set<DispatchEvent>().Where(e => e.DispatchRequestId == stored.Id).ToListAsync());
         Assert.Equal(DispatchEventTypes.Created, created1.EventType);
         var notification = Assert.Single(await ctx.Db.Set<DispatchNotification>().ToListAsync());
-        Assert.Equal((w.Manager, "DISPATCH_CREATED", DispatchNotificationStatuses.NotDelivered), (notification.RecipientUserId, notification.Type, notification.DeliveryStatus));
+        // Business V3: manual dispatch belongs to the Admin, so active Admins are told (no zone: no responsible Manager to add).
+        Assert.Equal((w.Admin, "DISPATCH_CREATED", DispatchNotificationStatuses.NotDelivered), (notification.RecipientUserId, notification.Type, notification.DeliveryStatus));
         Assert.Equal(SurveyRequestStatus.Pending, (await ctx.RequestAsync(w.Request.Request.Id)).Status);
     }
 
@@ -523,8 +524,11 @@ public sealed class DispatchTests
         Assert.Equal(stored.Revision, after.Revision);                                   // SLA metadata never invalidates staff views
         var notifications = await ctx.Db.Set<DispatchNotification>().AsNoTracking().ToListAsync();
         Assert.Equal(w.Admin, Assert.Single(notifications, n => n.Type == "DISPATCH_ESCALATED").RecipientUserId);
-        Assert.Single(notifications, n => n.Type == "DISPATCH_OVERDUE" && n.RecipientUserId == w.Manager);
-        Assert.Equal(2, notifications.Count(n => n.Type == "DISPATCH_REMINDER"));
+        Assert.Single(notifications, n => n.Type == "DISPATCH_OVERDUE" && n.RecipientUserId == w.Admin);   // Business V3: the Admin dispatches
+        // Business V3: reviewing staff of a request without a zone = the Admins; after the escalation they are not reminded again (told once by the
+        // escalation), so the second reminder is recorded (ReminderCount 2) without a recipient.
+        Assert.Equal(1, notifications.Count(n => n.Type == "DISPATCH_REMINDER" && n.RecipientUserId == w.Admin));
+        Assert.Equal(1, notifications.Count(n => n.Type == "DISPATCH_REMINDER"));
         // Overdue requests stay actionable: staff can still propose.
         var proposed = await ctx.Dispatch().ProposeAsync(Command(w, stored.Id, (await ctx.SeedTechnicianAsync("Late tech", District1)).Id, At(9, date: Day.AddDays(2)), after.Revision), None);
         Assert.True(proposed.Succeeded, proposed.Message);

@@ -78,7 +78,7 @@ public sealed class PostgresForeignKeyNormalizationTests
         await MigrateAsync(database, TechnicianDomain);
         await using (var db = database.NewContext())
         {
-            Assert.Equal([TechnicianActor, CustomerDomain, "20261208152909_AssetSerialAndOffSiteRepair"], await db.Database.GetPendingMigrationsAsync());
+            Assert.Equal([TechnicianActor, CustomerDomain, "20261208152909_AssetSerialAndOffSiteRepair", .. PostgresTestDatabase.MigrationsAfterAssetSerial], await db.Database.GetPendingMigrationsAsync());
             Assert.Equal(TechnicianDomain, (await db.Database.GetAppliedMigrationsAsync()).Last());
             // The model keeps all 41 relationships, marked; none of them is in the PostgreSQL create script.
             Assert.Equal(41, db.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys())

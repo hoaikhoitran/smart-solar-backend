@@ -253,8 +253,8 @@ public sealed class RealtimeHubTests
         var (scope, db) = ApiDb(factory);
         using var _ = scope;
         var ctx = AfterSalesTestContext.CreateOn(db);
-        var t = await UnifiedCashReceiptTests.TechnicianQuotedAsync(ctx);
-        await UnifiedCashReceiptTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
+        var t = await AfterSalesTechnicianCashTests.TechnicianQuotedAsync(ctx);
+        await AfterSalesTechnicianCashTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
         await using var customer = await ConnectAsync(factory, TokenFor(factory, RoleCodes.Customer, t.H.CustomerId));
         await using var technician = await ConnectAsync(factory, TokenFor(factory, RoleCodes.Technician, t.H.TechnicianId));
 
@@ -280,10 +280,9 @@ public sealed class RealtimeHubTests
         var (scope, db) = ApiDb(factory);
         using var _ = scope;
         var ctx = AfterSalesTestContext.CreateOn(db);
-        var t = await UnifiedCashReceiptTests.TechnicianQuotedAsync(ctx);
-        var attemptId = await UnifiedCashReceiptTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
-        var receipt = await UnifiedCashReceiptTests.SentAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId, attemptId);
-        Assert.True((await ctx.Payments().AcceptCashReceiptAsync(t.H.ManagerId, receipt.CashReceiptId, receipt.Revision, null, None)).Succeeded);
+        var t = await AfterSalesTechnicianCashTests.TechnicianQuotedAsync(ctx);
+        var attemptId = await AfterSalesTechnicianCashTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
+        await AfterSalesTechnicianCashTests.ConfirmedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId, attemptId, t.Quotation.CustomerAmount);
         var visit = await ctx.VisitStartedAsync(t.H, t.RequestId, ctx.Clock.GetUtcNow().AddDays(2));
         Assert.True((await ctx.Technician().ReportWorkAsync(t.H.TechnicianId, visit, "Repaired", [new ItemResultInput(t.Items[0], "repaired", null)], [], null, None)).Succeeded);
 

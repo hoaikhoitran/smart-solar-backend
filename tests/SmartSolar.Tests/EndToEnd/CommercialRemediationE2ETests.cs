@@ -108,7 +108,7 @@ public sealed class CommercialRemediationE2ETests
     }
 
     [Fact]
-    public async Task E2E_R03_Installation_bundled_with_two_packages_is_one_PayOS_charge_with_item_lines_and_no_double_charge()
+    public async Task E2E_R03_Installation_bundled_with_a_package_is_one_PayOS_charge_with_item_lines_and_no_double_charge()
     {
         await using var after = AfterSalesTestContext.Create();
         var ctx = after.Installation;
@@ -118,10 +118,13 @@ public sealed class CommercialRemediationE2ETests
         var s = await PaperSignedAsync(ctx);
         await CustomerChoosesAsync(ctx, s);
 
-        var bought = await after.Packages().PurchaseAsync(s.Cart.CustomerId, new PurchaseInput(s.Contract.ContractId, care.Id, shield.Id, true), None);
+        // 2026-12-10: an installation-wide disaster package is not sold any more (disaster cover is per panel, after handover); maintenance is bundled.
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch,
+            (await after.Packages().PurchaseAsync(s.Cart.CustomerId, new PurchaseInput(s.Contract.ContractId, care.Id, shield.Id, true), None)).ErrorCode);
+        var bought = await after.Packages().PurchaseAsync(s.Cart.CustomerId, new PurchaseInput(s.Contract.ContractId, care.Id, null, true), None);
         Assert.True(bought.Succeeded, bought.Message);
         var checkout = bought.Value!.Checkout;
-        Assert.Equal((s.Contract.TotalAmount + 3_500_000m, 1), (checkout.Amount, ctx.PayOs.CreateCalls));   // one PayOS link for everything
+        Assert.Equal((s.Contract.TotalAmount + 2_000_000m, 1), (checkout.Amount, ctx.PayOs.CreateCalls));   // one PayOS link for everything
         // A second purchase or a contract-only link meanwhile never opens a second charge.
         Assert.False((await after.Packages().PurchaseAsync(s.Cart.CustomerId, new PurchaseInput(s.Contract.ContractId, care.Id, null, true), None)).Succeeded);
         Assert.Equal(1, ctx.PayOs.CreateCalls);
@@ -132,7 +135,7 @@ public sealed class CommercialRemediationE2ETests
         Assert.Equal(WebhookOutcomes.Duplicate, (await payments.HandleWebhookAsync(webhook, None)).Outcome);
 
         var lines = await ctx.Db.PaymentAttemptItems.AsNoTracking().Where(i => i.PaymentAttemptId == checkout.PaymentAttemptId).ToListAsync();
-        Assert.Equal(3, lines.Count);
+        Assert.Equal(2, lines.Count);
         Assert.All(lines, l => Assert.Equal(PaymentItemStatuses.Settled, l.Status));
         Assert.Equal(checkout.Amount, lines.Sum(l => l.Amount));
         Assert.All(await ctx.Db.ServiceSubscriptions.AsNoTracking().ToListAsync(), sub => Assert.Equal(SubscriptionStatuses.Paid, sub.Status));
@@ -161,7 +164,7 @@ public sealed class CommercialRemediationE2ETests
     }
 
     [Fact]
-    public async Task E2E_R04_Installation_with_two_packages_paid_in_one_cash_payment_confirms_the_customer_chosen_schedule()
+    public async Task E2E_R04_Installation_with_a_package_paid_in_one_cash_payment_confirms_the_customer_chosen_schedule()
     {
         await using var after = AfterSalesTestContext.Create();
         var ctx = after.Installation;
@@ -171,11 +174,13 @@ public sealed class CommercialRemediationE2ETests
         var s = await PaperSignedAsync(ctx);
         await CustomerChoosesAsync(ctx, s);
 
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await after.Packages().PurchaseAsync(s.Cart.CustomerId,
+            new PurchaseInput(s.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);   // 2026-12-10 rule
         var bought = await after.Packages().PurchaseAsync(s.Cart.CustomerId,
-            new PurchaseInput(s.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None);
+            new PurchaseInput(s.Contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None);
         Assert.True(bought.Succeeded, bought.Message);
         var due = bought.Value!.Checkout.Amount;
-        Assert.Equal(s.Contract.TotalAmount + 3_500_000m, due);
+        Assert.Equal(s.Contract.TotalAmount + 2_000_000m, due);
         Assert.Equal(0, ctx.PayOs.CreateCalls);
 
         var evidence = await ctx.VerifiedFileAsync(s.ManagerId, FilePurposes.PaymentEvidence);

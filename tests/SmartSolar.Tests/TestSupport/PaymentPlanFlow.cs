@@ -10,9 +10,10 @@ using SmartSolar.Tests.Unit.InstallationWorkflow;
 namespace SmartSolar.Tests.TestSupport;
 
 /// <summary>
-/// The 30/70 flow (2026-11-19) step by step on the production handlers: issued cart → AGREED (contract DRAFT + installments) → deposit 30% (cash
-/// confirmed by a Manager, or PayOS webhook) → paper signed on site (photographed pages, finalized) → schedule confirmed → installation → customer
-/// ACCEPT (balance due ≤ 72 h) → balance 70% → FULLY PAID. Catalog prices are SYNTHETIC fixture values.
+/// The 30/70 flow step by step on the production handlers (Business V4, 2026-12-12): issued cart → AGREED (contract DRAFT + installments) → technician
+/// finalizes → customer signs in the app → Manager countersigns (SIGNED) → deposit 30% (cash confirmed by the assigned technician, or PayOS webhook) →
+/// schedule confirmed → installation → customer ACCEPT (balance due ≤ 72 h) → balance 70% → FULLY PAID. Deposit-first contracts created before the review
+/// lifecycle (<see cref="LegacyDepositFirstAsync"/>) keep the paper-page signature after the deposit. Catalog prices are SYNTHETIC fixture values.
 /// </summary>
 public static class PaymentPlanFlow
 {
@@ -30,7 +31,7 @@ public static class PaymentPlanFlow
         ctx.Clock.Now = SchedulingTestContext.DefaultNow.ToUniversalTime();   // each journey starts at the fixture's "now" (survey booking horizon)
         var cart = await SimplifiedFlowFixture.IssuedAsync(ctx, customer);
         await ctx.EnsureInstallationWarrantyOptionAsync();
-        var manager = await ctx.Scheduling.Inner.SeedUserAsync($"Manager of {customer}");
+        var manager = await ctx.Scheduling.SeedStaffAsync($"Manager of {customer}", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
         var agreed = await ctx.QuotationsWithPaymentPlan().RecordOnSiteDecisionAsync(cart.TechnicianId, cart.Quotation.QuotationId,
             new OnSiteDecisionInput(OnSiteDecisions.Agreed, cart.Quotation.Revision, "Agreed at the customer's home"), None);
         Assert.True(agreed.Succeeded, agreed.Message);
@@ -41,23 +42,51 @@ public static class PaymentPlanFlow
     public static async Task<ContractInstallment> InstallmentAsync(InstallationWorkflowTestContext ctx, Guid contractId, int sequence)
         => await ctx.Db.ContractInstallments.AsNoTracking().SingleAsync(i => i.ContractId == contractId && i.Sequence == sequence);
 
-    /// <summary>The technician opens CASH for the installment; a Manager records the receipt (unique reference, verified evidence).</summary>
+    /// <summary>Business V4: the contract is finalized, signed by the customer and countersigned by the Manager (SIGNED; the deposit is payable).</summary>
+    public static Task<SigningPackageView> SignedAsync(InstallationWorkflowTestContext ctx, Agreed flow)
+        => ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+
+    /// <summary>
+    /// A deposit-first 30/70 contract created before the contract review lifecycle (no review status; legacy data still in flight): its deposit is payable
+    /// while DRAFT and the paper contract is signed on site afterwards.
+    /// </summary>
+    public static async Task LegacyDepositFirstAsync(InstallationWorkflowTestContext ctx, Agreed flow)
+    {
+        var contract = await ctx.Db.CustomerContracts.SingleAsync(c => c.Id == flow.ContractId);
+        contract.TechnicalReviewStatus = null;
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
+    }
+
+    /// <summary>
+    /// Business V4 precondition of the deposit: a contract under the review lifecycle that is still a draft is finalized and signed by both parties first
+    /// (deposit-first legacy contracts and already-signed contracts are left as they are).
+    /// </summary>
+    public static async Task EnsureSignedForDepositAsync(InstallationWorkflowTestContext ctx, Agreed flow, int sequence)
+    {
+        if (sequence != 1) return;
+        var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId);
+        if (contract.TechnicalReviewStatus is not null && contract.Status == ContractStatuses.Draft) await SignedAsync(ctx, flow);
+    }
+
+    /// <summary>The payer opens CASH for the installment; the assigned technician confirms the cash received (Business V4: no receipt, no staff review).</summary>
     public static async Task<PaymentAttemptView> PayCashAsync(InstallationWorkflowTestContext ctx, Agreed flow, int sequence, InstallmentPayer payer = InstallmentPayer.Technician)
     {
+        await EnsureSignedForDepositAsync(ctx, flow, sequence);
         var actor = payer == InstallmentPayer.Technician ? flow.TechnicianId : flow.CustomerId;
         var opened = await ctx.InstallmentPayments().StartAsync(payer, actor, flow.ContractId, sequence, "CASH", None);
-        Assert.True(opened.Succeeded, opened.Message);
-        var evidence = await ctx.VerifiedFileAsync(flow.Manager.Id, FilePurposes.PaymentEvidence);
-        var confirmed = await ctx.PaymentsWithCash().ConfirmCashAttemptAsync(flow.Manager.Id, opened.Value!.Current!.PaymentAttemptId,
-            new CashConfirmation(opened.Value.Amount, $"PT-{flow.ContractId:N}-{sequence}-{Guid.NewGuid():N}"[..40], evidence, null), None);
-        Assert.True(confirmed.Succeeded, confirmed.Message);
-        return confirmed.Value!;
+        Assert.True(opened.Succeeded, opened.ErrorCode + " " + opened.Message);
+        var confirmed = await ctx.InstallmentPayments().ConfirmCashAsync(flow.TechnicianId, flow.ContractId, sequence, opened.Value!.Current!.PaymentAttemptId,
+            new TechnicianCashConfirmation(opened.Value.Amount, $"PT-{flow.ContractId:N}-{sequence}-{Guid.NewGuid():N}"[..40], null), None);
+        Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
+        return confirmed.Value!.Current!;
     }
 
     /// <summary>The technician shows the QR; the verified PayOS webhook settles it.</summary>
     public static async Task<PaymentAttemptView> PayOnlineAsync(InstallationWorkflowTestContext ctx, Agreed flow, int sequence, InstallmentPayer payer = InstallmentPayer.Technician,
         string reference = "FT-3070")
     {
+        await EnsureSignedForDepositAsync(ctx, flow, sequence);
         var actor = payer == InstallmentPayer.Technician ? flow.TechnicianId : flow.CustomerId;
         var opened = await ctx.InstallmentPayments().StartAsync(payer, actor, flow.ContractId, sequence, "ONLINE", None);
         Assert.True(opened.Succeeded, opened.Message);
@@ -87,16 +116,19 @@ public static class PaymentPlanFlow
     }
 
     /// <summary>
-    /// Deposit paid, paper signed, the technician-agreed date confirmed (project + assignment), prerequisites satisfied, installation started,
-    /// evidence + equipment registered and completion reported: PENDING_CUSTOMER_ACCEPTANCE. Returns the project id.
+    /// Signed by both parties in the app, deposit paid, the technician-agreed date confirmed (project + assignment; the contract is ready, so the plan is
+    /// confirmed at once), prerequisites satisfied, installation started, evidence + equipment registered and completion reported:
+    /// PENDING_CUSTOMER_ACCEPTANCE. Returns the project id. <paramref name="legacyPaper"/>: a deposit-first contract signed on paper after its deposit.
     /// </summary>
-    public static async Task<Guid> CompletionReportedAsync(InstallationWorkflowTestContext ctx, Agreed flow, bool payOnline = false)
+    public static async Task<Guid> CompletionReportedAsync(InstallationWorkflowTestContext ctx, Agreed flow, bool payOnline = false, bool legacyPaper = false)
     {
+        if (legacyPaper) await LegacyDepositFirstAsync(ctx, flow);
+        else await SignedAsync(ctx, flow);
         if (payOnline) await PayOnlineAsync(ctx, flow, 1);
         else await PayCashAsync(ctx, flow, 1);
         var planned = await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None);
         Assert.True(planned.Succeeded, planned.Message);
-        await SignOnPaperAsync(ctx, flow);
+        if (legacyPaper) await SignOnPaperAsync(ctx, flow);
         var schedule = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First();
         Assert.Equal(InstallationScheduleStatuses.Confirmed, schedule.Status);
         var projectId = schedule.ProjectId!.Value;

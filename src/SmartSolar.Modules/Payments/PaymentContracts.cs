@@ -83,6 +83,8 @@ public interface IPaymentUnitOfWork : ITransactionalUnitOfWork
     /// confirmation) or the customer (verified online payment).</summary>
     Task<bool> TryMarkContractPaidAsync(Guid contractId, DateTimeOffset now, CancellationToken cancellationToken, Guid? actorUserId = null, string? detail = null);
     Task<bool> IsContractPaidAsync(Guid contractId, CancellationToken cancellationToken);
+    /// <summary>The contracts of these 30/70 installments (for the post-commit installation follow-up of a settled deposit / balance).</summary>
+    Task<IReadOnlyList<Guid>> GetInstallmentContractIdsAsync(IReadOnlyCollection<Guid> installmentIds, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PaymentAttemptItem>> GetItemsAsync(Guid attemptId, bool track, CancellationToken cancellationToken);
     void AddItem(PaymentAttemptItem item);

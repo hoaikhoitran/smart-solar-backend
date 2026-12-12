@@ -32,13 +32,13 @@ public sealed class AfterHoursVisitTests
         await using var ctx = Create();
         var (h, request) = await FaultAsync(ctx);
 
-        var refused = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(h, request, 6, authorized: false, reason: null), None);
+        var refused = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(h, request, 6, authorized: false, reason: null), None);
         Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, refused.ErrorCode);
         Assert.Contains(EligibilityReasons.OutsideWorkingHours, System.Text.Json.JsonSerializer.Serialize(refused.Details));
         Assert.Equal(AfterSalesErrorCodes.ReasonRequired,
-            (await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(h, request, 6, authorized: true, reason: " "), None)).ErrorCode);
+            (await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(h, request, 6, authorized: true, reason: " "), None)).ErrorCode);
 
-        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId, Night(h, request, 6, authorized: true), None);
+        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId, Night(h, request, 6, authorized: true), None);
 
         Assert.True(scheduled.Succeeded, scheduled.Message + " " + System.Text.Json.JsonSerializer.Serialize(scheduled.Details));
         var visit = scheduled.Value!.Visits.Single();
@@ -50,7 +50,7 @@ public sealed class AfterHoursVisitTests
         Assert.Equal(TimeSpan.Zero, stored.StartsAt.Offset);
         // The exception is an audit event of the request naming the visit (no column on service_visit).
         var authorization = await ctx.Db.AfterSalesEvents.AsNoTracking().SingleAsync(e => e.EventType == AfterHoursRules.EventType);
-        Assert.Equal(($"{stored.Id:D} Customer without power overnight", (Guid?)h.ManagerId), (authorization.Detail, authorization.ActorUserId));
+        Assert.Equal(($"{stored.Id:D} Customer without power overnight", (Guid?)h.AdminId), (authorization.Detail, authorization.ActorUserId));   // Business V3: the Admin schedules
         Assert.Equal(Later(6, 22).ToUniversalTime(), stored.StartsAt);
         // The technician interval uses the same exclusion-protected table as every commitment; the history names the exception.
         Assert.Single(await ctx.Db.InstallationAssignments.AsNoTracking().Where(a => a.ServiceVisitId == stored.Id).ToListAsync());
@@ -66,10 +66,10 @@ public sealed class AfterHoursVisitTests
         await using var ctx = Create();
         var (h, first) = await FaultAsync(ctx);
         var (_, second) = await FaultAsync(ctx, h);
-        Assert.True((await ctx.Manager().ScheduleVisitAsync(h.ManagerId, first.RequestId, Night(h, first, 6, authorized: true), None)).Succeeded);
+        Assert.True((await ctx.Manager().ScheduleVisitAsync(h.AdminId, first.RequestId, Night(h, first, 6, authorized: true), None)).Succeeded);
 
         // Overlapping the first night visit of the same technician (its buffer included).
-        var overlap = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, second.RequestId, Night(h, second, 6, authorized: true, startHour: 23, hours: 2), None);
+        var overlap = await ctx.Manager().ScheduleVisitAsync(h.AdminId, second.RequestId, Night(h, second, 6, authorized: true, startHour: 23, hours: 2), None);
         Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, overlap.ErrorCode);
         Assert.Contains(EligibilityReasons.ScheduleConflict, System.Text.Json.JsonSerializer.Serialize(overlap.Details));
 
@@ -78,18 +78,18 @@ public sealed class AfterHoursVisitTests
         var leave = await ctx.Installation.Scheduling.Admin().AddUnavailablePeriodAsync(
             new AddUnavailablePeriodCommand(admin.Id, h.TechnicianId, Later(8, 20), Later(9, 6), "Night off"), None);
         Assert.True(leave.Succeeded, leave.Message);
-        var onLeave = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, second.RequestId, Night(h, second, 8, authorized: true), None);
+        var onLeave = await ctx.Manager().ScheduleVisitAsync(h.AdminId, second.RequestId, Night(h, second, 8, authorized: true), None);
         Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, onLeave.ErrorCode);
         Assert.Contains(EligibilityReasons.OnLeave, System.Text.Json.JsonSerializer.Serialize(onLeave.Details));
 
         // The existing scheduling interval rule bounds it (installation.maxAssignmentDays = 14 local days by default): no separate night-time limit.
-        var tooLong = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, second.RequestId, Night(h, second, 10, authorized: true, hours: 24 * 15), None);
+        var tooLong = await ctx.Manager().ScheduleVisitAsync(h.AdminId, second.RequestId, Night(h, second, 10, authorized: true, hours: 24 * 15), None);
         Assert.Equal(AfterSalesErrorCodes.ValidationFailed, tooLong.ErrorCode);
         Assert.Contains("at most 14 local days", tooLong.Message);
 
         // An inactive technician account stays ineligible at night too.
         await ctx.Db.TechnicianProfiles.Where(p => p.UserId == h.TechnicianId).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsSchedulingActive, false));
-        var disabled = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, second.RequestId, Night(h, second, 12, authorized: true), None);
+        var disabled = await ctx.Manager().ScheduleVisitAsync(h.AdminId, second.RequestId, Night(h, second, 12, authorized: true), None);
         Assert.Equal(AfterSalesErrorCodes.TechnicianConflict, disabled.ErrorCode);
         Assert.Contains(EligibilityReasons.SchedulingDisabled, System.Text.Json.JsonSerializer.Serialize(disabled.Details));
         Assert.Single(await ctx.Db.ServiceVisits.AsNoTracking().ToListAsync());
@@ -101,7 +101,7 @@ public sealed class AfterHoursVisitTests
         await using var ctx = Create();
         var (h, request) = await FaultAsync(ctx);
 
-        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, request.RequestId,
+        var scheduled = await ctx.Manager().ScheduleVisitAsync(h.AdminId, request.RequestId,
             new ScheduleVisitInput(h.TechnicianId, Later(6, 9), Later(6, 11), "Preferred slot", request.Revision, AfterHoursAuthorized: true), None);
 
         Assert.True(scheduled.Succeeded, scheduled.Message);

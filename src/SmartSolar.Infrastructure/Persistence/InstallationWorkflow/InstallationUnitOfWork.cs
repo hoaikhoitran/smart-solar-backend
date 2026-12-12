@@ -15,11 +15,11 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
                 .Join(Db.PropertySites, x => x.PropertyId, p => p.Id, (x, p) => new
                 {
                     x.c.Id, x.c.ContractNumber, x.c.Status, x.c.SurveyRequestId, x.c.CustomerUserId, SiteId = p.Id, p.Latitude, p.Longitude, x.c.TotalAmount, x.c.PaidAt,
-                    x.c.PaymentPlan, x.c.TechnicalReviewStatus,
+                    x.c.PaymentPlan, x.c.TechnicalReviewStatus, x.c.DepositPaidAt,
                 })
                 .ToListAsync(cancellationToken))
             .Select(x => new PaidContractSource(x.Id, x.ContractNumber, x.Status, x.SurveyRequestId, x.CustomerUserId, x.SiteId, x.Latitude, x.Longitude, x.TotalAmount, x.PaidAt,
-                x.PaymentPlan, x.TechnicalReviewStatus))
+                x.PaymentPlan, x.TechnicalReviewStatus, x.DepositPaidAt))
             .ToList();
 
     public Task<SmartSolar.Modules.CustomerContracts.SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken)
@@ -46,7 +46,8 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
                     .OrderByDescending(r => r.CompletedAt).Select(r => (Guid?)r.TechnicianUserId).FirstOrDefault(),
                 p.Name,
                 Db.UserAccounts.Where(u => u.Id == x.c.CustomerUserId).Select(u => u.FullName).FirstOrDefault() ?? "",
-                Db.PaymentAttempts.Any(a => a.ContractId == x.c.Id && a.Status == SmartSolar.Modules.Payments.PaymentStatuses.Paid), x.c.PaymentPlan));
+                Db.PaymentAttempts.Any(a => a.ContractId == x.c.Id && a.Status == SmartSolar.Modules.Payments.PaymentStatuses.Paid), x.c.PaymentPlan,
+                x.c.TechnicalReviewStatus, x.c.DepositPaidAt));
 
     public Task<ScheduleContractInfo?> GetScheduleContractAsync(Guid contractId, CancellationToken cancellationToken)
         => ScheduleContracts(Db.CustomerContracts.AsNoTracking().Where(c => c.Id == contractId)).FirstOrDefaultAsync(cancellationToken);
@@ -129,7 +130,11 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
         => (await ContractsAsync(Db.CustomerContracts.Where(c => c.Id == contractId), cancellationToken)).FirstOrDefault();
 
     public async Task<IReadOnlyList<PaidContractSource>> ListPaidContractsWithoutProjectAsync(CancellationToken cancellationToken)
-        => (await ContractsAsync(Db.CustomerContracts.Where(c => ((c.PaymentPlan == null && c.Status == ContractStatuses.Paid) || (c.PaymentPlan != null && (c.Status == ContractStatuses.Signed || c.Status == ContractStatuses.Paid))) && !Db.InstallationProjects.Any(p => p.ContractId == c.Id)), cancellationToken))
+        => (await ContractsAsync(Db.CustomerContracts.Where(c => ((c.PaymentPlan == null && c.Status == ContractStatuses.Paid)
+                    || (c.PaymentPlan != null && (c.Status == ContractStatuses.Paid
+                        // Business V4: SIGNED by both parties is ready only with the deposit paid (contracts without the review lifecycle signed after it).
+                        || (c.Status == ContractStatuses.Signed && (c.DepositPaidAt != null || c.TechnicalReviewStatus == null)))))
+                && !Db.InstallationProjects.Any(p => p.ContractId == c.Id)), cancellationToken))
             .OrderBy(c => c.PaidAt).ToList();
 
     public Task<InstallationProject?> FindProjectAsync(Guid projectId, bool track, CancellationToken cancellationToken)

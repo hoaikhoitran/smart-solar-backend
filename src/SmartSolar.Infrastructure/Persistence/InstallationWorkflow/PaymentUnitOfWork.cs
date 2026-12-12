@@ -65,6 +65,10 @@ public sealed class PaymentUnitOfWork(AppDbContext db) : TransactionalUnitOfWork
     public Task<bool> IsContractPaidAsync(Guid contractId, CancellationToken cancellationToken)
         => Db.CustomerContracts.AsNoTracking().AnyAsync(c => c.Id == contractId && c.Status == ContractStatuses.Paid, cancellationToken);
 
+    public async Task<IReadOnlyList<Guid>> GetInstallmentContractIdsAsync(IReadOnlyCollection<Guid> installmentIds, CancellationToken cancellationToken)
+        => installmentIds.Count == 0 ? []
+            : await Db.ContractInstallments.AsNoTracking().Where(i => installmentIds.Contains(i.Id)).Select(i => i.ContractId).Distinct().ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<PaymentAttemptItem>> GetItemsAsync(Guid attemptId, bool track, CancellationToken cancellationToken)
         => await (track ? Db.PaymentAttemptItems : Db.PaymentAttemptItems.AsNoTracking()).Where(i => i.PaymentAttemptId == attemptId).ToListAsync(cancellationToken);
 

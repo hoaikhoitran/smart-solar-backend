@@ -84,7 +84,7 @@ public sealed class OnSiteServiceQuotationTests
     }
 
     [Fact]
-    public async Task AS_ONSITE_003_Cash_taken_on_site_waits_for_the_manager_and_paid_work_starts_only_afterwards()
+    public async Task AS_ONSITE_003_Cash_taken_on_site_waits_for_the_technicians_confirmation_and_paid_work_starts_only_afterwards()
     {
         await using var ctx = Create();
         var (h, requestId, items, q) = await IssuedOnSiteAsync(ctx);
@@ -97,10 +97,14 @@ public sealed class OnSiteServiceQuotationTests
         Assert.Equal((Guid?)h.TechnicianId, cashChoice.ActorUserId);
         // No repair visit before the money is confirmed.
         var revision = (await ctx.Manager().GetAsync(requestId, None)).Value!.Revision;
-        Assert.False((await ctx.Manager().ScheduleVisitAsync(h.ManagerId, requestId, new ScheduleVisitInput(h.TechnicianId, Later(5), null, null, revision), None)).Succeeded);
+        Assert.False((await ctx.Manager().ScheduleVisitAsync(h.AdminId, requestId, new ScheduleVisitInput(h.TechnicianId, Later(5), null, null, revision), None)).Succeeded);
 
+        // Business V4: the technician confirms the cash they received (no staff review); staff cannot confirm it.
         var evidence = await ctx.Installation.VerifiedFileAsync(h.ManagerId, FilePurposes.PaymentEvidence);
-        Assert.True((await ctx.Payments().ConfirmCashAttemptAsync(h.ManagerId, cash.Value.PaymentAttemptId, new(450_000m, "PT-AS-ONSITE", evidence, null), None)).Succeeded);
+        Assert.Equal(PaymentErrorCodes.CashConfirmedByTechnician,
+            (await ctx.Payments().ConfirmCashAttemptAsync(h.ManagerId, cash.Value.PaymentAttemptId, new(450_000m, "PT-AS-ONSITE", evidence, null), None)).ErrorCode);
+        Assert.True((await ctx.Quotations().ConfirmCashOnSiteAsync(h.TechnicianId, q.QuotationId, cash.Value.PaymentAttemptId,
+            new TechnicianCashConfirmation(450_000m, "PT-AS-ONSITE", null), None)).Succeeded);
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await ctx.Manager().GetAsync(requestId, None)).Value!.Status);
 
         // Switching method once paid is impossible; the repair and the on-site confirmation close the request without the customer's app.

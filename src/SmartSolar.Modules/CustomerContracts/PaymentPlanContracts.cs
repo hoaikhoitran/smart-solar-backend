@@ -45,6 +45,7 @@ public interface IPaymentPlanStore
     Task<ContractSignatory?> FindActiveSignatoryAsync(Guid userId, CancellationToken cancellationToken);
     Task<ContractSignatory?> FindSignatoryAsync(Guid signatoryId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ContractSignatory>> ListSignatoriesAsync(bool includeRevoked, CancellationToken cancellationToken);
+    /// <summary>Users who can countersign now: unrevoked authorization held by an active Manager (V3 Admin authorizations excluded).</summary>
     Task<IReadOnlyList<Guid>> ListActiveSignatoryUserIdsAsync(CancellationToken cancellationToken);
     void AddSignatory(ContractSignatory signatory);
     Task<ContractFinalDocument?> FindFinalDocumentAsync(Guid contractId, bool track, CancellationToken cancellationToken);
@@ -59,7 +60,9 @@ public interface IPaymentPlanStore
     Task<IReadOnlyDictionary<Guid, string>> GetUserNamesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken cancellationToken);
 
     /// <summary>Contracts in a technical review state (Manager queue), oldest submission first.</summary>
-    Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take, CancellationToken cancellationToken);
+    /// <param name="awaitingCountersignature">Business V4: only DRAFT contracts of the status with a VALID customer signature of the current session and no company one.</param>
+    Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take, CancellationToken cancellationToken,
+        bool awaitingCountersignature = false);
 
     Task<ContractCollectionCase?> FindCollectionCaseAsync(Guid caseId, bool track, CancellationToken cancellationToken);
     Task<ContractCollectionCase?> FindOpenCollectionCaseAsync(Guid installmentId, bool track, CancellationToken cancellationToken);

@@ -15,6 +15,9 @@ public sealed record SignContractRequest(string? DocumentHash, int? ApprovedRevi
 public sealed record SignatoryRequest(Guid UserId, string? Title, string? MandateReference);
 public sealed record SignatoryRevokeRequest(string? Reason);
 public sealed record SigningReasonRequest(string? Reason, int? SigningSession = null);
+
+/// <summary>Manager rejection of a finalized contract (Business V4): mandatory reason; optional contract revision you reviewed.</summary>
+public sealed record SigningRejectRequest(string? Reason, int? ExpectedRevision = null);
 /// <param name="SigningSession">The session shown with the reset request; <paramref name="ResetRequestId"/> its id (both from the signing package).</param>
 public sealed record SigningResetAnswerRequest(bool Confirm, int? SigningSession, Guid? ResetRequestId);
 
@@ -99,6 +102,18 @@ public sealed class StaffContractSigningController(ContractSigningHandlers signi
     public async Task<IActionResult> ResetRequest(Guid contractId, [FromBody] SigningReasonRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await signing.RequestResetAsync(user, contractId, body.Reason, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>
+    /// Business V4: the Manager rejects the finalized contract instead of countersigning (reason required, ≤ 1000; optional <c>expectedRevision</c>). The
+    /// contract returns to the technician (review RETURNED); the customer's signature is invalidated (kept as WITHDRAWN evidence); both parties sign the
+    /// corrected version again. 409 CONTRACT_INVALID_STATE once countersigned / not finalized.
+    /// </summary>
+    [HttpPost("reject")]
+    [Authorize(Roles = RoleCodes.Manager)]
+    [ProducesResponseType(typeof(ApiResponse<SigningPackageView>), StatusCodes.Status200OK)]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> Reject(Guid contractId, [FromBody] SigningRejectRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await signing.RejectAsync(user, contractId, body.Reason, body.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
+
     [HttpGet("final-document")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> FinalDocument(Guid contractId, CancellationToken cancellationToken) => Respond(await finals.StatusAsync(contractId, cancellationToken));
@@ -138,11 +153,13 @@ public sealed class StaffContractSigningController(ContractSigningHandlers signi
     }
 
     /// <summary>
-    /// Company counter-signature by an Admin-authorized signatory (Manager / Admin account with an active authorization; the Manager's technical approval is
-    /// not this signature). Completes the contract: AWAITING_SIGNATURE → SIGNED.
+    /// Business V4: the Manager's review and countersignature (Manager account with an active signatory authorization from an Admin), after the customer signed.
+    /// Every signing check is re-run (finalized content current, survey, warranty policies, company identity, integrity of the customer-signed snapshot). The
+    /// contract becomes SIGNED; the 30 % deposit becomes payable. 409 CONTRACT_SIGNING_NOT_READY (details.blockers), CONTRACT_CUSTOMER_SIGNATURE_REQUIRED,
+    /// CONTRACT_SIGNING_DOCUMENT_CHANGED; 403 CONTRACT_SIGNATORY_NOT_AUTHORIZED.
     /// </summary>
     [HttpPost("company-sign")]
-    [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
+    [Authorize(Roles = RoleCodes.Manager)]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> CompanySign(Guid contractId, [FromBody] SignContractRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await signing.SignAsCompanyAsync(user, contractId, SigningMapping.Input(body), cancellationToken)) : UnauthorizedFailure();

@@ -76,6 +76,7 @@ public sealed class PostgresPaymentPlanTests
         await using var _ = database;
         await using var __ = ctx;
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit)
         var id = flow.ContractId;
         const string check = "23514", unique = "23505";
 
@@ -140,6 +141,9 @@ public sealed class PostgresPaymentPlanTests
         }
         var contractId = agreed.First(r => r.Succeeded).Value!.ContractId!.Value;
         Assert.All(agreed.Where(r => r.Succeeded), r => Assert.Equal(contractId, r.Value!.ContractId));
+        // Business V4: the deposit opens once the customer signed and the Manager countersigned.
+        var manager = await ctx.Scheduling.SeedStaffAsync("Manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
+        await SignedAsync(ctx, new Agreed(cart, manager, contractId));
 
         var started = await RaceAsync(database, 6, (db, i) => ctx.InstallmentPayments(db).StartAsync(InstallmentPayer.Technician, cart.TechnicianId, contractId, 1,
             i % 2 == 0 ? "CASH" : "ONLINE", None));
@@ -167,7 +171,8 @@ public sealed class PostgresPaymentPlanTests
         await RaceAsync(database, 2, async (db, i) =>
         {
             if (i == 0) await ctx.PaymentsWithSchedule(db).ConfirmAsync(qr.PaymentAttemptId, (long)qr.Amount, "FT-RACE", DateTimeOffset.UtcNow, PaymentSources.Webhook, None);
-            else await ctx.PaymentsWithCash(db).ConfirmCashAttemptAsync(flow.Manager.Id, cash.PaymentAttemptId, new CashConfirmation(cash.Amount, "PT-RACE", evidence, null), None);
+            else await ctx.InstallmentPayments(db).ConfirmCashAsync(flow.TechnicianId, flow.ContractId, 2, cash.PaymentAttemptId,
+                new TechnicianCashConfirmation(cash.Amount, "PT-RACE", null), None);   // Business V4: the assigned technician confirms
             return true;
         });
 
@@ -190,6 +195,7 @@ public sealed class PostgresPaymentPlanTests
         await using var _ = database;
         await using var __ = ctx;
         var flow = await AgreedAsync(ctx);
+        await LegacyDepositFirstAsync(ctx, flow);   // deposit-first 30/70 contract still in flight (paper after the deposit)
         await PayCashAsync(ctx, flow, 1);
         var signatures = ctx.PaperSignatures();
         await signatures.StartAsync(SignatureActor.Technician, flow.TechnicianId, flow.ContractId, new StartSignatureSetInput(1, null, null), None);
@@ -219,11 +225,12 @@ public sealed class PostgresPaymentPlanTests
     [PostgresFact]
     public async Task MIGRATION_Down_refuses_while_30_70_data_exists_and_round_trips_without_it()
     {
-        var (database, ctx) = await WorldAsync(PostgresTestDatabase.LastReversibleMigration);
+        var (database, ctx) = await WorldAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using (database)
         await using (ctx)
         {
             await AgreedAsync(ctx);
+            await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
             await using var db = database.NewContext();
             var refused = await Record.ExceptionAsync(() => db.GetService<IMigrator>().MigrateAsync(Previous));
             Assert.Contains("30/70 payment-plan data exists", refused?.ToString());

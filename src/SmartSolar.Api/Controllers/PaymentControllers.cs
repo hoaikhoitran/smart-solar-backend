@@ -50,8 +50,8 @@ public sealed class CustomerPaymentsController(PaymentService payments) : Operat
 }
 
 /// <summary>
-/// Staff view of a contract's payment attempts and history (Sales / Manager / Admin), and the confirmation of a cash payment. Since 2026-11-29 the cash
-/// confirmation is a Sales duty (Admin fallback); a Manager keeps read-only access (403 on the write).
+/// Staff view of a contract's payment attempts and history (Sales / Manager / Admin), and the cash confirmation of a legacy full-payment contract (Admin only
+/// since Business V4; 30/70 installment cash is confirmed by the assigned technician).
 /// </summary>
 [ApiController]
 [Route("api/contracts/{contractId:guid}/payments")]
@@ -82,14 +82,14 @@ public sealed class StaffPaymentsController(PaymentService payments) : Operation
 }
 
 /// <summary>
-/// Payment desk authorization (2026-11-29, cash confirmation transferred from Manager to Sales). Applied as class-level <see cref="Read"/> plus a
-/// method-level <see cref="CashWrite"/> on every cash mutation; ASP.NET Core requires both, so a Manager-only token gets 403 on writes while keeping its
-/// reads. Admin keeps the fallback authority. A token holding several roles passes when any of them is allowed (existing multi-role behaviour).
+/// Payment desk authorization. Applied as class-level <see cref="Read"/> plus a method-level <see cref="CashWrite"/> on every cash mutation; ASP.NET Core
+/// requires both. Business V4 (2026-12-12): Sales no longer confirms cash (the assigned technician does, on the technician routes); the only remaining
+/// staff cash write is the legacy full-payment contract cash, kept for Admin (the existing fallback authority — no new permission). Sales and Manager read.
 /// </summary>
 public static class PaymentDeskRoles
 {
     public const string Read = $"{RoleCodes.Sales},{RoleCodes.Manager},{RoleCodes.Admin}";
-    public const string CashWrite = $"{RoleCodes.Sales},{RoleCodes.Admin}";
+    public const string CashWrite = RoleCodes.Admin;
 
     /// <summary>
     /// The role recorded in access audits for a payment desk action: the strongest desk authority the caller holds — ADMIN, then SALES (operator), then
@@ -107,8 +107,8 @@ public sealed record CashReceiptReviewRequest(int? Revision, string? Reason, str
 
 /// <summary>
 /// Payment desk (2026-11-18; route kept for compatibility — the path name is not the authorization): every payment attempt (contract, combined
-/// checkout, package, after-sales quotation), paged, technician cash receipts, and the cash confirmation of one CASH attempt by its id. Reads: Sales /
-/// Manager / Admin. Cash confirmation and receipt accept / reject: Sales (operator) and Admin (fallback) only since 2026-11-29.
+/// checkout, package, after-sales quotation), paged, and the read-only history of technician cash receipts sent before Business V4. Reads: Sales /
+/// Manager / Admin. Business V4: receipt accept / reject answer 410; cash is confirmed by the assigned technician.
 /// </summary>
 [ApiController]
 [Route("api/manager/payments")]
@@ -161,31 +161,21 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
     }
 
     /// <summary>
-    /// Accepts the receipt at the revision you reviewed: the payment becomes PAID with its number, photo and collection time and the installment is settled
-    /// (30 % deposit or 70 % balance). 409 PAYMENT_CASH_RECEIPT_NOT_REVIEWABLE / _STALE, PAYMENT_ALREADY_PAID, PAYMENT_CASH_RECEIPT_DUPLICATE.
+    /// Retired (Business V4, 2026-12-12): no staff review of cash receipts. A receipt still SUBMITTED from before V4 is never accepted: the assigned technician
+    /// confirms the cash directly, which withdraws that receipt in the same transaction (or the customer / technician cancels the cash choice).
     /// </summary>
     [HttpPost("cash-receipts/{receiptId:guid}/accept")]
-    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
-    [ProducesResponseType(typeof(ApiResponse<PaymentAttemptView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> AcceptCashReceipt(Guid receiptId, [FromBody] CashReceiptReviewRequest request, CancellationToken cancellationToken)
-    {
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (request.Revision is not { } revision) return Invalid("revision", "'revision' is required.");
-        return Respond(await payments.AcceptCashReceiptAsync(user, receiptId, revision, request.Note, cancellationToken));
-    }
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult AcceptCashReceipt(Guid receiptId)
+        => RetiredCashReceipt("Assigned technician: POST …/cash/confirm of the installment, quotation or package payment");
 
-    /// <summary>Asks the technician for a new receipt (<c>reason</c> required, shown to the technician). The payment keeps waiting for cash confirmation.</summary>
+    /// <summary>Retired (Business V4, 2026-12-12): see <c>accept</c>.</summary>
     [HttpPost("cash-receipts/{receiptId:guid}/reject")]
-    [Authorize(Roles = PaymentDeskRoles.CashWrite)]
-    [ProducesResponseType(typeof(ApiResponse<CashReceiptView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> RejectCashReceipt(Guid receiptId, [FromBody] CashReceiptReviewRequest request, CancellationToken cancellationToken)
-    {
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (request.Revision is not { } revision) return Invalid("revision", "'revision' is required.");
-        return Respond(await payments.RejectCashReceiptAsync(user, receiptId, revision, request.Reason, cancellationToken));
-    }
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult RejectCashReceipt(Guid receiptId)
+        => RetiredCashReceipt("Assigned technician: POST …/cash/confirm of the installment, quotation or package payment");
 
     /// <summary>GET ?method=CASH|ONLINE&amp;status=PENDING&amp;from=&amp;to=&amp;page=1&amp;pageSize=20 — newest first; `from`/`to` are ISO instants on the creation time.</summary>
     [HttpGet]
@@ -205,7 +195,10 @@ public sealed class StaffPaymentDeskController(PaymentService payments, SmartSol
             HttpContext.GetTraceId()));
     }
 
-    /// <summary>Records the cash received for one CASH attempt: exact amount due, unique receipt, VERIFIED PAYMENT_EVIDENCE of the caller.</summary>
+    /// <summary>
+    /// Admin only (Business V4): records the cash of a legacy 100 % attempt — a full-payment contract or a prepaid installation quotation (exact amount, unique
+    /// receipt, VERIFIED PAYMENT_EVIDENCE of the caller). Installments, after-sales quotations and packages answer 409 PAYMENT_CASH_CONFIRMED_BY_TECHNICIAN.
+    /// </summary>
     [HttpPost("{attemptId:guid}/cash/confirm")]
     [Authorize(Roles = PaymentDeskRoles.CashWrite)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]

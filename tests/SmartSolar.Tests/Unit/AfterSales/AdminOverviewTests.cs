@@ -40,7 +40,9 @@ public sealed class AdminOverviewTests
         async Task<CashConfirmation> Receipt(decimal amount, string reference)
             => new(amount, reference, await installation.VerifiedFileAsync(manager.Id, FilePurposes.PaymentEvidence), null);
 
-        var bundle = (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId, new PurchaseInput(a.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).Value!.Checkout;
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch,   // an installation-wide disaster package is not sold since 2026-12-10
+            (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId, new PurchaseInput(a.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);
+        var bundle = (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId, new PurchaseInput(a.Contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None)).Value!.Checkout;
         Assert.True((await payments.ConfirmCashAttemptAsync(manager.Id, bundle.PaymentAttemptId, await Receipt(bundle.Amount, "PT-A"), None)).Succeeded);
         var online = (await payments.CreateOrGetAttemptAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Value!;
         Assert.True((await payments.CancelCurrentAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Succeeded);
@@ -62,10 +64,10 @@ public sealed class AdminOverviewTests
         Assert.Null(Bucket(view.CollectedByMethod, PaymentMethods.Online));
         Assert.Equal((1, c.Contract.TotalAmount), (view.PendingCashChoices.Count, view.PendingCashChoices.Amount));
         Assert.Equal((1, bundle.Amount), (view.CombinedCheckoutsPaid.Count, view.CombinedCheckoutsPaid.Amount));
-        Assert.Equal((2, 3_500_000m), (Bucket(view.PackageRevenueBySaleChannel, "WITH_INSTALLATION")!.Count, Bucket(view.PackageRevenueBySaleChannel, "WITH_INSTALLATION")!.Amount));
+        Assert.Equal((1, 2_000_000m), (Bucket(view.PackageRevenueBySaleChannel, "WITH_INSTALLATION")!.Count, Bucket(view.PackageRevenueBySaleChannel, "WITH_INSTALLATION")!.Amount));
         Assert.Null(Bucket(view.PackageRevenueBySaleChannel, "SEPARATE"));
-        Assert.Equal((2, 0), (Bucket(view.SubscriptionsByKindAndStatus, $"{ServicePackageKinds.Maintenance}:{SubscriptionStatuses.Paid}")!.Count
-                              + Bucket(view.SubscriptionsByKindAndStatus, $"{ServicePackageKinds.DisasterProtection}:{SubscriptionStatuses.Paid}")!.Count, view.OpenInstallationSlotOffers));
+        Assert.Equal((1, 0), (Bucket(view.SubscriptionsByKindAndStatus, $"{ServicePackageKinds.Maintenance}:{SubscriptionStatuses.Paid}")!.Count, view.OpenInstallationSlotOffers));
+        Assert.Null(Bucket(view.SubscriptionsByKindAndStatus, $"{ServicePackageKinds.DisasterProtection}:{SubscriptionStatuses.Paid}"));
         // Offers are offers: three issued installation quotations, whatever was paid.
         var offered = await ctx.Db.Quotations.AsNoTracking().Select(q => q.TotalAmount).ToListAsync();
         Assert.Equal((3, offered.Sum()), (view.InstallationQuotationValueIssued.Count, view.InstallationQuotationValueIssued.Amount));

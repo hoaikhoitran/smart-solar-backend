@@ -94,7 +94,7 @@ public sealed class DispatchEndpointsTests
         var dispatchId = (await DataOf(await customer.Client.PostAsJsonAsync(basePath, new { note = "Gate code 42" }), HttpStatusCode.Created))
             .GetProperty("dispatchRequestId").GetGuid();
         var revision = (await DataOf(await world.Manager.GetAsync($"/api/admin/dispatch-requests/{dispatchId}"))).GetProperty("request").GetProperty("revision").GetInt32();
-        await DataOf(await world.Manager.PostAsJsonAsync($"/api/admin/dispatch-requests/{dispatchId}/assign", new
+        await DataOf(await world.Admin.PostAsJsonAsync($"/api/admin/dispatch-requests/{dispatchId}/assign", new
         {
             technicianUserId = world.TechnicianId, startsAt = Start(), crossZoneAuthorized = true, reason = "No zone serves Sài Gòn yet", expectedRevision = revision,
         }));
@@ -172,14 +172,14 @@ public sealed class DispatchEndpointsTests
         Assert.True(candidate.GetProperty("isEligible").GetBoolean());
 
         var path = $"/api/admin/dispatch-requests/{dispatchId}/proposals";
-        await FailureOf(await world.Manager.PostAsJsonAsync(path, new { technicianUserId = world.TechnicianId, startsAt = Start(), expectedRevision = revision }),
+        await FailureOf(await world.Admin.PostAsJsonAsync(path, new { technicianUserId = world.TechnicianId, startsAt = Start(), expectedRevision = revision }),
             HttpStatusCode.Conflict, DispatchErrorCodes.CrossZoneAuthorizationRequired);
-        var proposed = await DataOf(await world.Manager.PostAsJsonAsync(path, new
+        var proposed = await DataOf(await world.Admin.PostAsJsonAsync(path, new
         {
             technicianUserId = world.TechnicianId, startsAt = Start(), crossZoneAuthorized = true, reason = "No zone serves Sài Gòn yet", expectedRevision = revision,
         }), HttpStatusCode.Created);
         Assert.Equal(DispatchStatuses.ProposalPending, proposed.GetProperty("request").GetProperty("status").GetString());
-        await FailureOf(await world.Manager.PostAsJsonAsync(path, new
+        await FailureOf(await world.Admin.PostAsJsonAsync(path, new
         {
             technicianUserId = world.TechnicianId, startsAt = Start(13), crossZoneAuthorized = true, reason = "Second", expectedRevision = revision + 1,
         }), HttpStatusCode.Conflict, DispatchErrorCodes.ProposalAlreadyPending);
@@ -250,7 +250,9 @@ public sealed class DispatchEndpointsTests
             technicianUserId = world.TechnicianId, startsAt = Start(), crossZoneAuthorized = true, reason = "Covering Sài Gòn", expectedRevision = 0,
         }));
         Assert.Equal(DispatchStatuses.Assigned, assigned.GetProperty("request").GetProperty("status").GetString());
-        await FailureOf(await world.Manager.PostAsJsonAsync($"{admin}/close", new { reason = "Done" }), HttpStatusCode.Conflict, DispatchErrorCodes.InvalidState);
+        // Business V3: dispatch decisions are the Admin's (a Manager reads the queue only).
+        Assert.Equal(HttpStatusCode.Forbidden, (await world.Manager.PostAsJsonAsync($"{admin}/close", new { reason = "Done" })).StatusCode);
+        await FailureOf(await world.Admin.PostAsJsonAsync($"{admin}/close", new { reason = "Done" }), HttpStatusCode.Conflict, DispatchErrorCodes.InvalidState);
         await FailureOf(await customer.Client.PostAsJsonAsync($"{basePath}/cancel", new { }), HttpStatusCode.Conflict, DispatchErrorCodes.InvalidState);
     }
 }

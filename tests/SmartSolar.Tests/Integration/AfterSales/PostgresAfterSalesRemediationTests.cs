@@ -69,13 +69,12 @@ public sealed class PostgresAfterSalesRemediationTests
         await using var __ = ctx;
         var (h, requestId, q) = await AcceptedAsync(ctx);
         var attempt = (await ctx.Quotations().SelectCashAsync(h.CustomerId, q.QuotationId, None)).Value!.PaymentAttemptId;
-        var receipts = new List<CashConfirmation>();
-        for (var i = 0; i < 6; i++)
-            receipts.Add(new(300_000m, $"PT-RACE-{i}", await ctx.Installation.VerifiedFileAsync(h.ManagerId, FilePurposes.PaymentEvidence), null));
+        // Business V4: the visiting technician confirms; six concurrent confirmations (e.g. retries) record the money once (a retry after the winner commits
+        // returns the same paid payment).
+        var results = await RaceAsync(database, 6, (db, i) => AfterSalesTestContext.CreateOn(db).Quotations(db).ConfirmCashOnSiteAsync(h.TechnicianId, q.QuotationId, attempt,
+            new TechnicianCashConfirmation(300_000m, "PT-RACE", null), None));
 
-        var results = await RaceAsync(database, receipts.Count, (db, i) => AfterSalesTestContext.CreateOn(db).Payments(db).ConfirmCashAttemptAsync(h.ManagerId, attempt, receipts[i], None));
-
-        Assert.Single(results, r => r.Succeeded);
+        Assert.Contains(results, r => r.Succeeded);
         Assert.All(results.Where(r => !r.Succeeded), r => Assert.Contains(r.ErrorCode, new[] { PaymentErrorCodes.AlreadyPaid, PaymentErrorCodes.CashNotSelected }));
         await using var check = database.NewContext();
         Assert.Equal(1, await check.PaymentAttempts.CountAsync(a => a.ContractId == null && a.Status == PaymentStatuses.Paid));
@@ -154,8 +153,7 @@ public sealed class PostgresAfterSalesRemediationTests
         await using var __ = ctx;
         var (h, _, q) = await AcceptedAsync(ctx);
         var attempt = (await ctx.Quotations().SelectCashAsync(h.CustomerId, q.QuotationId, None)).Value!.PaymentAttemptId;
-        var evidence = await ctx.Installation.VerifiedFileAsync(h.ManagerId, FilePurposes.PaymentEvidence);
-        Assert.True((await ctx.Payments().ConfirmCashAttemptAsync(h.ManagerId, attempt, new(300_000m, "PT-PG", evidence, null), None)).Succeeded);
+        Assert.True((await ctx.Quotations().ConfirmCashOnSiteAsync(h.TechnicianId, q.QuotationId, attempt, new TechnicianCashConfirmation(300_000m, "PT-PG", null), None)).Succeeded);
 
         var overview = new AdminOverview(new SmartSolar.Infrastructure.Persistence.AfterSales.AdminOverviewQueries(database.NewContext()),
             ctx.Installation.Scheduling.Calendar, ctx.Clock);

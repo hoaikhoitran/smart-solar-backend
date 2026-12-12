@@ -172,9 +172,11 @@ public sealed class PaymentPlanCollectionTests
         var signed = await AgreedAsync(ctx, "Deposit customer");
         await PayOnlineAsync(ctx, signed, 1);
         var pending = await AgreedAsync(ctx, "Pending customer");
+        await SignedAsync(ctx, pending);   // Business V4: the deposit opens after both signatures
         // A pending cash choice (not confirmed) and a wrong-amount online payment.
         Assert.True((await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, pending.TechnicianId, pending.ContractId, 1, "CASH", None)).Succeeded);
         var other = await AgreedAsync(ctx, "Wrong amount customer");
+        await SignedAsync(ctx, other);
         var qr = (await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Technician, other.TechnicianId, other.ContractId, 1, "ONLINE", None)).Value!.Current!;
         await ctx.PaymentsWithSchedule().HandleWebhookAsync(ctx.PayOs.Webhook(qr.OrderCode, (long)qr.Amount + 5, "FT-OVER"), None);
         ctx.Clock.Now = due.AddHours(1);

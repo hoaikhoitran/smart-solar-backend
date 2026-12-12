@@ -115,7 +115,7 @@ public sealed partial class InstallationHandlers(
         if (!contract.ReadyForInstallation)
             return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.ContractNotPaid, contract.PaymentPlan is null
                 ? "Installation starts only after the full payment is verified."
-                : "Installation starts once the deposit (30%) is verified and the paper contract is signed and finalized.");
+                : "Installation starts once the contract is signed by both parties and the deposit (30%) is verified.");
 
         var coverage = await scheduling.GetSiteCoverageAsync(contract.PropertySiteId, cancellationToken);
         var projectId = Guid.NewGuid();
@@ -525,7 +525,7 @@ public sealed partial class InstallationHandlers(
                 if (contract is null || !contract.ReadyForInstallation)
                     return Fail(InstallationErrorCodes.ContractNotPaid, "The contract is not approved, deposit-verified and signed yet.");
                 if (contract.IsV3 && contract.TechnicalReviewStatus != CustomerContracts.ContractTechnicalReviewStatuses.Approved)
-                    return Fail(InstallationErrorCodes.ContractNotPaid, "The contract has no current technical approval of a Manager.");
+                    return Fail(InstallationErrorCodes.ContractNotPaid, "The contract is not countersigned by the Manager.");
                 var survey = await unitOfWork.GetSurveyConclusionAsync(project.SurveyRequestId, token);
                 if (survey is null || survey.MissingAssessment() is { Count: > 0 } || survey.Blocks)
                     return OperationResult<bool>.Fail(InstallationErrorCodes.ReadinessNotApproved,
@@ -1179,6 +1179,8 @@ public sealed partial class InstallationHandlers(
         // Same rules, same order as StartProjectAsync (the scheduled dates do not block a start).
         else if (p.Status != InstallationStatuses.Scheduled) blocked = InstallationErrorCodes.InvalidState;
         else if (BlockingChecklist(await unitOfWork.GetChecklistAsync(projectId, false, cancellationToken)).Count > 0) blocked = InstallationErrorCodes.ChecklistIncomplete;
+        // Business V3 readiness gate (the start refuses without the Manager's approval): the view tells the technician the same reason.
+        else if (await ReadinessGateAsync(p, cancellationToken) is { } notReady) blocked = notReady.ErrorCode;
         var zone = p.OperationalZoneId is { } zoneId ? await unitOfWork.GetZoneSummaryAsync(zoneId, cancellationToken) : null;
         return new InstallationTechnicianView(p.Id, p.Status, assignment.Status, assignment.Id, Local(assignment.StartsAt)!.Value, Local(assignment.EndsAt)!.Value,
             zone?.Name, involved ? await unitOfWork.GetSiteAsync(p.PropertySiteId, p.CustomerUserId, cancellationToken) : null,

@@ -626,9 +626,9 @@ public sealed class InstallationAssetCorrectionTests
         var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync();
         await using var _ = w.After;
         var ctx = w.Ctx;
+        await PaymentPlanFlow.SignedAsync(ctx, flow);   // Business V4: both signatures before the deposit
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
-        await PaymentPlanFlow.SignOnPaperAsync(ctx, flow);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
         Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);

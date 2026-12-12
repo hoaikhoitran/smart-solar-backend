@@ -3,15 +3,15 @@ using SmartSolar.Modules.Common.Persistence;
 
 namespace SmartSolar.Modules.Installations;
 
-/// <param name="PaymentPlan">Non-null for a 30/70 contract (ready for installation once SIGNED after its deposit; 100% is not required).</param>
+/// <param name="PaymentPlan">Non-null for a 30/70 contract (ready for installation once SIGNED by both parties with its deposit paid; 100% is not required).</param>
 public sealed record PaidContractSource(Guid ContractId, string ContractNumber, string Status, Guid SurveyRequestId, Guid CustomerUserId,
     Guid PropertySiteId, decimal? Latitude, decimal? Longitude, decimal TotalAmount, DateTimeOffset? PaidAt, string? PaymentPlan = null,
-    string? TechnicalReviewStatus = null)
+    string? TechnicalReviewStatus = null, DateTimeOffset? DepositPaidAt = null)
 {
     /// <summary>A Business V3 contract (it went through the Manager's technical review): its project is always readiness-gated.</summary>
     public bool IsV3 => TechnicalReviewStatus is not null;
 
-    public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan);
+    public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan, TechnicalReviewStatus, DepositPaidAt);
 }
 
 /// <summary>Where the work happens and whom to contact (shown to the responsible technician and staff only).</summary>
@@ -42,12 +42,18 @@ public sealed record ContractedEquipmentSource(Guid ContractId, string ContractN
 /// </summary>
 /// <param name="Prepaid">The contract was created from an installation quotation whose payment was verified (technician-led flow): paid before it was
 /// signed. Such a contract can be scheduled at once; its schedule is confirmed when the signed contract becomes PAID.</param>
-/// <param name="PaymentPlan">Non-null for a 30/70 contract: schedulable once its deposit is verified, confirmed when the paper contract is signed.</param>
+/// <param name="PaymentPlan">Non-null for a 30/70 contract: schedulable once its deposit is verified, confirmed when it is signed by both parties.</param>
+/// <param name="DepositPaidAt">Business V4: when the deposit was settled (both parties sign before the deposit, so SIGNED alone does not mean the deposit is in).</param>
 public sealed record ScheduleContractInfo(Guid ContractId, string ContractNumber, string Status, Guid SurveyRequestId, Guid CustomerUserId, Guid PropertySiteId,
-    Guid? SurveyTechnicianUserId, string PropertyName, string CustomerName, bool Prepaid = false, string? PaymentPlan = null)
+    Guid? SurveyTechnicianUserId, string PropertyName, string CustomerName, bool Prepaid = false, string? PaymentPlan = null, string? TechnicalReviewStatus = null,
+    DateTimeOffset? DepositPaidAt = null)
 {
-    /// <summary>Explicit readiness (never "status == PAID"): legacy PAID, or a 30/70 contract SIGNED / PAID.</summary>
-    public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan);
+    /// <summary>Explicit readiness (never "status == PAID"): legacy PAID, or a 30/70 contract SIGNED with its deposit paid, or PAID.</summary>
+    public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan, TechnicalReviewStatus, DepositPaidAt);
+
+    /// <summary>A 30/70 contract whose deposit is paid (deposit-first contracts: AWAITING_SIGNATURE onwards; Business V4: the recorded deposit time).</summary>
+    public bool DepositPaid => PaymentPlan is not null && (Status is CustomerContracts.ContractStatuses.AwaitingSignature or CustomerContracts.ContractStatuses.Paid
+        || DepositPaidAt is not null || (Status == CustomerContracts.ContractStatuses.Signed && TechnicalReviewStatus is null));
 }
 
 /// <summary>Catalog facts of a product, deleted ones included (<paramref name="InCatalog"/> false), for material records and their views.</summary>

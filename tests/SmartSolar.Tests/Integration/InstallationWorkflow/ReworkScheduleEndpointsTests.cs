@@ -77,9 +77,12 @@ public sealed class ReworkScheduleEndpointsTests
         var assignmentRoute = $"/api/installation-projects/{projectId}/assignment";
         Assert.Equal(HttpStatusCode.Forbidden, (await technician.PutAsJsonAsync(assignmentRoute, Body(revision, "Rework"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await customer.PutAsJsonAsync(assignmentRoute, Body(revision, "Rework"))).StatusCode);
-        await AssertFailureAsync(await manager.PutAsJsonAsync(assignmentRoute, Body(revision - 1, "Rework")), HttpStatusCode.Conflict, InstallationErrorCodes.StaleRevision);
-        await AssertFailureAsync(await manager.PutAsJsonAsync(assignmentRoute, Body(revision, null)), HttpStatusCode.Conflict, InstallationErrorCodes.ReasonRequired);
-        var assigned = await DataOf(await manager.PutAsJsonAsync(assignmentRoute, Body(revision, "Rework: replace the cracked panel")));
+        // Business V3: the (re)assignment is Admin dispatch; a Manager gets 403.
+        Assert.Equal(HttpStatusCode.Forbidden, (await manager.PutAsJsonAsync(assignmentRoute, Body(revision, "Rework"))).StatusCode);
+        var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin);
+        await AssertFailureAsync(await admin.PutAsJsonAsync(assignmentRoute, Body(revision - 1, "Rework")), HttpStatusCode.Conflict, InstallationErrorCodes.StaleRevision);
+        await AssertFailureAsync(await admin.PutAsJsonAsync(assignmentRoute, Body(revision, null)), HttpStatusCode.Conflict, InstallationErrorCodes.ReasonRequired);
+        var assigned = await DataOf(await admin.PutAsJsonAsync(assignmentRoute, Body(revision, "Rework: replace the cracked panel")));
         Assert.Equal(InstallationStatuses.ReworkRequired, assigned.GetProperty("status").GetString());
 
         // 7. Before accepting, still refused (not accepted); the technician accepts.

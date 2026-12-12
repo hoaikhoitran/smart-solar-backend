@@ -105,34 +105,22 @@ public sealed partial class ServiceQuotationHandlers
     }
 
     /// <summary>
-    /// The assigned technician sends the photographed physical receipt of the cash they took for the quotation's open CASH payment (2026-11-27,
-    /// unified with the installment receipts). Nothing is paid: the quotation stays ACCEPTED and the payment PENDING until a Manager/Admin accepts
-    /// the receipt in the shared queue (the existing after-sales settlement then marks the quotation PAID and authorizes the work). Nothing due
-    /// (fully covered) → no payment and no receipt. Anyone without a live visit on the request gets 404.
+    /// Business V4: the technician with a live visit on the request confirms the cash received for the quotation's open CASH payment. The existing
+    /// after-sales settlement marks the quotation PAID and authorizes the work in the same transaction (no receipt, no staff review). Nothing due (fully
+    /// covered) → no payment to confirm. Anyone without a live visit on the request gets 404.
     /// </summary>
-    public async Task<OperationResult<ServiceQuotationPaymentView>> SubmitCashReceiptOnSiteAsync(Guid technicianUserId, Guid quotationId, CashReceiptInput input,
-        CancellationToken cancellationToken)
+    public async Task<OperationResult<ServiceQuotationPaymentView>> ConfirmCashOnSiteAsync(Guid technicianUserId, Guid quotationId, Guid paymentAttemptId,
+        TechnicianCashConfirmation input, CancellationToken cancellationToken)
     {
         var (quotation, request) = await OwnedForTechnicianAsync(technicianUserId, quotationId, cancellationToken);
         if (quotation is null || request is null)
             return OperationResult<ServiceQuotationPaymentView>.Fail(AfterSalesErrorCodes.QuotationNotFound, "Quotation was not found.");
-        if (quotation.Status == QuotationStatuses.Paid)
-            return OperationResult<ServiceQuotationPaymentView>.Fail(PaymentErrorCodes.AlreadyPaid, "This quotation is already paid.");
         if (quotation.CustomerAmount == 0)
-            return OperationResult<ServiceQuotationPaymentView>.Fail(AfterSalesErrorCodes.InvalidState, "Nothing is due for this quotation: no payment and no receipt.");
-        var live = quotation.CurrentPaymentAttemptId is { } attemptId
-            ? await payments.GetAttemptForCustomerAsync(request.CustomerUserId, attemptId, reconcile: false, cancellationToken)
-            : null;
-        if (live is null || live.Method != PaymentMethods.Cash || !PaymentStatuses.Payable.Contains(live.Status))
-            return OperationResult<ServiceQuotationPaymentView>.Fail(PaymentErrorCodes.CashNotSelected,
-                "Cash was not chosen for this quotation: choose CASH before sending the receipt.");
-        var sent = await payments.SubmitCashReceiptAsync(technicianUserId, CashReceiptContext.ForServiceQuotation(quotation.Id, request.Id), live.PaymentAttemptId,
+            return OperationResult<ServiceQuotationPaymentView>.Fail(AfterSalesErrorCodes.InvalidState, "Nothing is due for this quotation: there is no payment to confirm.");
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForServiceQuotation(quotation.Id, request.Id), paymentAttemptId,
             input, cancellationToken);
-        if (!sent.Succeeded) return sent.As<ServiceQuotationPaymentView>();
-        AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "CASH_RECEIPT_SUBMITTED", technicianUserId,
-            $"v{quotation.Version}: receipt {sent.Value!.ReceiptNumber}, {sent.Value.Amount:0} VND (waiting for a Manager)", time.GetUtcNow());
-        await data.SaveChangesAsync(cancellationToken);
-        var current = await payments.GetAttemptForCustomerAsync(request.CustomerUserId, live.PaymentAttemptId, reconcile: false, cancellationToken);
+        if (!confirmed.Succeeded) return confirmed.As<ServiceQuotationPaymentView>();
+        var current = await payments.GetAttemptForCustomerAsync(request.CustomerUserId, paymentAttemptId, reconcile: false, cancellationToken);
         return OperationResult<ServiceQuotationPaymentView>.Ok(await PaymentViewAsync(quotationId, current, cancellationToken));
     }
 
@@ -167,7 +155,7 @@ public sealed partial class ServiceQuotationHandlers
 
     /// <summary>A technician cash receipt waits for review: cancelling, switching method, declining or replacing would lose track of collected cash.</summary>
     private static OperationResult<T> UnderReview<T>() => OperationResult<T>.Fail(CashReceiptErrorCodes.UnderReview,
-        "The technician sent the cash receipt of this payment; a Manager/Admin must review it first (accept or reject).");
+        "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
 
     private async Task<bool> AssignedAsync(Guid technicianUserId, Guid requestId, CancellationToken cancellationToken)
         => (await data.ListVisitsAsync(requestId, false, cancellationToken))

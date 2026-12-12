@@ -84,7 +84,7 @@ public sealed class PostgresExtendedForeignKeyNormalizationTests
         await MigrateAsync(database, CustomerDomain);
         await using (var db = database.NewContext())
         {
-            Assert.Equal(["20261208152909_AssetSerialAndOffSiteRepair"], await db.Database.GetPendingMigrationsAsync());   // later migrations are not this test's subject
+            Assert.Equal(["20261208152909_AssetSerialAndOffSiteRepair", .. PostgresTestDatabase.MigrationsAfterAssetSerial], await db.Database.GetPendingMigrationsAsync());   // later migrations are not this test's subject
             Assert.Equal(CustomerDomain, (await db.Database.GetAppliedMigrationsAsync()).Last());
         }
         // 16 constraints moved off user_account (9 to technician_profile, 7 to customer); the total, validation and every index are unchanged.

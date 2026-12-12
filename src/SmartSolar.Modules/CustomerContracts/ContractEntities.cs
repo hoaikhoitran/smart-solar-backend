@@ -74,8 +74,9 @@ public sealed class CustomerContract
     /// <summary>Version label of the generated payment / ownership clauses (null for legacy contracts).</summary>
     public string? TermsVersion { get; set; }
 
-    // ---- Manager technical approval (Business V3, 2026-12-11). Null = contract created before the approval lifecycle (never forced through it).
-    /// <summary><see cref="ContractTechnicalReviewStatuses"/>; the deposit and the paper signature require APPROVED when set.</summary>
+    // ---- Contract preparation / review lifecycle (Business V3, simplified by V4 on 2026-12-12: finalize → customer signature → Manager countersignature).
+    // Null = contract created before this lifecycle (never forced through it).
+    /// <summary><see cref="ContractTechnicalReviewStatuses"/>; when set, the deposit requires APPROVED (= countersigned by the Manager).</summary>
     public string? TechnicalReviewStatus { get; set; }
     /// <summary>Submission round (1 for the first submission, +1 per resubmission after a return).</summary>
     public int TechnicalReviewRound { get; set; }
@@ -91,6 +92,11 @@ public sealed class CustomerContract
     public string? SupplementJson { get; set; }
     /// <summary>The contract revision the Manager approved (signatures bind to it together with the signing-document hash).</summary>
     public int? TechnicalApprovedRevision { get; set; }
+    /// <summary>
+    /// Business V4: when the 30 % deposit was settled (null = not paid). A payment-plan contract is ready for installation once SIGNED by both parties and
+    /// its deposit paid; signing no longer follows the deposit, so the SIGNED status alone does not say the deposit is in.
+    /// </summary>
+    public DateTimeOffset? DepositPaidAt { get; set; }
 
     // ---- in-app signing session (Business V3). A withdrawal / confirmed reset starts a new session: the document hash changes, old signatures are history.
     public int SigningSession { get; set; } = 1;
@@ -220,21 +226,42 @@ public static class ContractStatuses
         => c.PaymentPlan is null ? CustomerVisible.Contains(c.Status) : c.Status != Discarded;
 
     /// <summary>
-    /// Ready for installation: a legacy contract when fully PAID; a payment-plan contract when SIGNED on paper after its verified deposit (SIGNED) or
-    /// fully paid (PAID). 100% payment is not required for payment-plan contracts.
+    /// Ready for installation: a legacy contract when fully PAID; a payment-plan contract when fully PAID, or SIGNED with its deposit paid. Business V4: both
+    /// parties sign before the deposit, so a SIGNED contract waits for the deposit (<paramref name="depositPaidAt"/>); a contract without the review lifecycle
+    /// (<paramref name="technicalReviewStatus"/> null) was always signed after its deposit. 100% payment is not required for payment-plan contracts.
     /// </summary>
-    public static bool IsReadyForInstallation(string status, string? paymentPlan)
-        => paymentPlan is null ? status == Paid : status is Signed or Paid;
+    public static bool IsReadyForInstallation(string status, string? paymentPlan, string? technicalReviewStatus, DateTimeOffset? depositPaidAt)
+        => paymentPlan is null ? status == Paid
+            : status == Paid || (status == Signed && (depositPaidAt is not null || technicalReviewStatus is null));
+
+    public static bool IsReadyForInstallation(CustomerContract c) => IsReadyForInstallation(c.Status, c.PaymentPlan, c.TechnicalReviewStatus, c.DepositPaidAt);
+
+    /// <summary>
+    /// Rolling-deploy safety (Business V4): a deposit settled by an older API instance has no <see cref="CustomerContract.DepositPaidAt"/>; it is taken from the
+    /// PAID deposit installment when the contract becomes SIGNED.
+    /// </summary>
+    public static void RecordDepositPaid(CustomerContract c, IEnumerable<ContractInstallment> installments)
+    {
+        if (c.DepositPaidAt is null && installments.FirstOrDefault(i => i.Kind == InstallmentKinds.Deposit && i.Status == InstallmentStatuses.Paid) is { } deposit)
+            c.DepositPaidAt = deposit.PaidAt ?? deposit.UpdatedAt;
+    }
 }
 
-/// <summary>Manager technical approval of a contract draft (Business V3).</summary>
+/// <summary>
+/// Contract preparation and review lifecycle (Business V3; reinterpreted by Business V4, 2026-12-12 — same stored values, no separate Manager approval):
+/// DRAFT = the technician prepares it; PENDING_REVIEW = finalized by the technician, open for the customer's signature and then the Manager's review and
+/// countersignature; APPROVED = countersigned by the Manager (both signatures; for contracts approved under V3 before the deposit, the V3 approval);
+/// RETURNED = rejected by the Manager with a reason (signatures invalidated), back to the technician.
+/// </summary>
 public static class ContractTechnicalReviewStatuses
 {
-    /// <summary>Prepared from the agreed quotation; the technician reviews, supplements and submits it.</summary>
+    /// <summary>Prepared from the agreed quotation; the technician reviews, supplements and finalizes it.</summary>
     public const string Draft = "DRAFT";
+    /// <summary>Finalized: waiting for the customer's signature, then the Manager's countersignature.</summary>
     public const string PendingReview = "PENDING_REVIEW";
+    /// <summary>Countersigned by the Manager (Business V4) — the contract is SIGNED by both parties.</summary>
     public const string Approved = "APPROVED";
-    /// <summary>Returned by the Manager with a reason; the technician corrects and resubmits.</summary>
+    /// <summary>Rejected by the Manager with a reason; the technician corrects and finalizes again; both parties sign again.</summary>
     public const string Returned = "RETURNED";
     public static readonly IReadOnlyList<string> All = [Draft, PendingReview, Approved, Returned];
 
@@ -276,7 +303,9 @@ public static class ContractErrorCodes
     public const string ReasonRequired = "CONTRACT_REJECTION_REASON_REQUIRED";
     public const string InvalidWarranty = "CONTRACT_WARRANTY_VALIDATION_FAILED";
     public const string WarrantyRequired = "CONTRACT_WARRANTY_REQUIRED";
-    /// <summary>The deposit / signature needs the Manager's technical approval of the contract first (409).</summary>
+    /// <summary>
+    /// Paper pages of a deposit-first contract still in flight whose review is not APPROVED (409). Business V4: such contracts are signed in the app instead.
+    /// </summary>
     public const string TechnicalApprovalRequired = "CONTRACT_TECHNICAL_APPROVAL_REQUIRED";
     /// <summary>The contract's warranty schedule has lines without a policy: an Admin must configure and a Manager activate them first (409).</summary>
     public const string WarrantyPolicyMissing = "CONTRACT_WARRANTY_POLICY_MISSING";
@@ -395,8 +424,8 @@ public static class SigningMethods
 }
 
 /// <summary>
-/// An explicit authorization (granted by an Admin) for a Manager / Admin account to sign contracts on behalf of SmartSolar. The Manager's technical approval
-/// is never a contractual signature; only an active authorization lets an account counter-sign.
+/// An explicit authorization (granted by an Admin) for a Manager account to countersign contracts on behalf of SmartSolar (Business V4: Managers only;
+/// authorizations held by Admin accounts no longer allow signing). The countersignature is the Manager's review of the contract.
 /// </summary>
 public sealed class ContractSignatory
 {

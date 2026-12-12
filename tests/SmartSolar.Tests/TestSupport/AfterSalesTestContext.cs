@@ -125,7 +125,7 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
     /// </summary>
     public async Task<HandedOver> HandedOverAsync()
     {
-        var admin = await Installation.Scheduling.Inner.SeedUserAsync("Admin");
+        var admin = await Installation.Scheduling.SeedStaffAsync("Admin", SmartSolar.Modules.Identity.Constants.RoleCodes.Admin);
         Assert.True((await Packages().SaveWarrantyOptionAsync(admin.Id, WarrantyOptionKinds.Installation, InstallationWarrantyMonths, true, true, None)).Succeeded);
         Assert.True((await Packages().SaveWarrantyOptionAsync(admin.Id, WarrantyOptionKinds.Repair, RepairWarrantyMonths, true, true, None)).Succeeded);
         var paid = await InstallationTests.PaidContractAsync(Installation);
@@ -167,11 +167,11 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
         return created.Value!;
     }
 
-    /// <summary>Manager schedules the visit the request needs now (default length unless <paramref name="endsAt"/>), the technician accepts and starts it on site and adds a photo.</summary>
+    /// <summary>The Admin (dispatch, Business V3) schedules the visit the request needs now (default length unless <paramref name="endsAt"/>), the technician accepts and starts it on site and adds a photo.</summary>
     public async Task<Guid> VisitStartedAsync(HandedOver h, Guid requestId, DateTimeOffset startsAt, DateTimeOffset? endsAt = null)
     {
         var request = (await Manager().GetAsync(requestId, None)).Value!;
-        var scheduled = await Manager().ScheduleVisitAsync(h.ManagerId, requestId, new ScheduleVisitInput(h.TechnicianId, startsAt, endsAt, null, request.Revision), None);
+        var scheduled = await Manager().ScheduleVisitAsync(h.AdminId, requestId, new ScheduleVisitInput(h.TechnicianId, startsAt, endsAt, null, request.Revision), None);
         Assert.True(scheduled.Succeeded, scheduled.Message + " " + System.Text.Json.JsonSerializer.Serialize(scheduled.Details));
         var visitId = scheduled.Value!.Visits.Single(v => VisitStatuses.IsOpen(v.Status)).VisitId;
         if (scheduled.Value.Visits.Single(v => v.VisitId == visitId).CustomerConfirmationRequired)
@@ -234,9 +234,15 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
         return (await Db.ServicePackages.AsNoTracking().SingleAsync(p => p.Id == created.Value!.PackageId));
     }
 
-    /// <summary>Buys one package for a PAID, handed-over contract and pays it now: the term starts at once.</summary>
+    /// <summary>
+    /// Buys one package for a PAID, handed-over contract and pays it now: the term starts at once. An installation-wide (flat-price) disaster package is no
+    /// longer sold (2026-12-10: disaster protection is sold per panel for the whole contract) but terms bought before keep their coverage and claims: such
+    /// a term is seeded as that historical data — the subscription row the purchase built, PAID, its term started by the production term rules.
+    /// </summary>
     public async Task<ServiceSubscription> ActiveTermAsync(HandedOver h, ServicePackage package)
     {
+        if (package.Kind == ServicePackageKinds.DisasterProtection && package.PricingUnit != PackagePricingUnits.PerPanel)
+            return await LegacyInstallationTermAsync(h, package);
         var input = package.Kind == ServicePackageKinds.Maintenance
             ? new PurchaseInput(h.ContractId, package.Id, null, false)
             : new PurchaseInput(h.ContractId, null, package.Id, false);
@@ -244,6 +250,30 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
         Assert.True(bought.Succeeded, bought.Message);
         await PayAsync(bought.Value!.Checkout);
         return await Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == bought.Value.SubscriptionIds[0]);
+    }
+
+    /// <summary>A PAID installation-wide term bought before 2026-12-10 (historical data), started now by <see cref="SubscriptionTerms"/>.</summary>
+    public async Task<ServiceSubscription> LegacyInstallationTermAsync(HandedOver h, ServicePackage package)
+    {
+        var now = Clock.GetUtcNow();
+        var data = Data();
+        var terms = new SubscriptionTerms(data, Installation.Scheduling.Policies, Installation.Scheduling.Calendar);
+        var subscription = new ServiceSubscription
+        {
+            Id = Guid.NewGuid(), CustomerUserId = h.CustomerId, ContractId = h.ContractId, ProjectId = h.ProjectId, PackageId = package.Id, Kind = package.Kind,
+            Status = SubscriptionStatuses.Paid, PackageName = package.Name, Price = package.Price, DurationMonths = package.DurationMonths, VisitMonths = package.VisitMonths,
+            CoveredDisasterTypes = package.CoveredDisasterTypes, CoveragePercent = package.CoveragePercent, PerIncidentLimit = package.PerIncidentLimit,
+            TermLimit = package.TermLimit, CoverageScope = CoverageScopes.Installation, PaidAt = now, CreatedAt = now, UpdatedAt = now,
+        };
+        await data.ExecuteInTransactionAsync<bool>(async token =>
+        {
+            data.Add(subscription);
+            await terms.StartTermIfPossibleAsync(subscription, now, token);
+            await data.SaveChangesAsync(token);
+            return (true, true);
+        }, None);
+        Db.ChangeTracker.Clear();
+        return await Db.ServiceSubscriptions.AsNoTracking().SingleAsync(x => x.Id == subscription.Id);
     }
 
     public ValueTask DisposeAsync() => Installation.DisposeAsync();

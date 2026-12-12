@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SmartSolar.Modules.CustomerContracts;
+using SmartSolar.Modules.Identity.Enums;
 using SmartSolar.Modules.Payments;
 
 namespace SmartSolar.Infrastructure.Persistence.InstallationWorkflow;
@@ -71,8 +72,15 @@ public sealed partial class ContractUnitOfWork
     public async Task<IReadOnlyList<ContractSignatory>> ListSignatoriesAsync(bool includeRevoked, CancellationToken cancellationToken)
         => await Db.ContractSignatories.AsNoTracking().Where(s => includeRevoked || s.RevokedAt == null).OrderByDescending(s => s.AuthorizedAt).ToListAsync(cancellationToken);
 
+    /// <summary>
+    /// The signatories who can countersign today: an unrevoked authorization held by an ACTIVE Manager account (Business V4). An authorization granted to
+    /// an Admin under Business V3, or held by a deactivated / demoted account, stays on record but is neither notified nor counted as ready.
+    /// </summary>
     public async Task<IReadOnlyList<Guid>> ListActiveSignatoryUserIdsAsync(CancellationToken cancellationToken)
-        => await Db.ContractSignatories.AsNoTracking().Where(s => s.RevokedAt == null).Select(s => s.UserId).Distinct().ToListAsync(cancellationToken);
+        => await Db.ContractSignatories.AsNoTracking()
+            .Where(s => s.RevokedAt == null && Db.UserAccounts.Any(u => u.Id == s.UserId && u.DeletedAt == null && u.Status == UserStatus.Active
+                && u.UserRoles.Any(r => r.Role.Code == SmartSolar.Modules.Identity.Constants.RoleCodes.Manager)))
+            .Select(s => s.UserId).Distinct().ToListAsync(cancellationToken);
 
     public void AddSignatory(ContractSignatory signatory) => Db.ContractSignatories.Add(signatory);
 
@@ -107,9 +115,14 @@ public sealed partial class ContractUnitOfWork
     }
 
     public async Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool awaitingCountersignature = false)
     {
         var query = Db.CustomerContracts.AsNoTracking().Where(c => c.TechnicalReviewStatus == status);
+        if (awaitingCountersignature)
+            query = query.Where(c => (c.Status == ContractStatuses.Draft || c.Status == ContractStatuses.AwaitingSignature)
+                && Db.ContractInAppSignatures.Any(s => s.ContractId == c.Id && s.SigningSession == c.SigningSession && s.Status == InAppSignatureStatuses.Valid
+                    && s.Party == SigningParties.Customer)
+                && !Db.ContractInAppSignatures.Any(s => s.ContractId == c.Id && s.Status == InAppSignatureStatuses.Valid && s.Party == SigningParties.Company));
         var total = await query.CountAsync(cancellationToken);
         var rows = await query.OrderBy(c => c.TechnicalSubmittedAt ?? c.CreatedAt).ThenBy(c => c.Id).Skip(skip).Take(take).ToListAsync(cancellationToken);
         return (rows, total);

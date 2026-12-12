@@ -158,7 +158,7 @@ public sealed class ZoneGovernanceAndDispatchReleaseTests
         Assert.Equal((DispatchEventTypes.AssignmentReleased, r.FirstTech), (reopenedEvent.EventType, reopenedEvent.ActorUserId!.Value));
         Assert.Contains("Vehicle broke down", reopenedEvent.Detail);
         var notified = await ctx.Db.Set<DispatchNotification>().AsNoTracking().Where(n => n.EventId == reopenedEvent.Id).Select(n => n.RecipientUserId).ToListAsync();
-        Assert.Contains(r.Manager, notified);
+        Assert.Contains(r.Admin, notified);   // Business V3: the Admin dispatches (an uncovered request has no responsible zone Manager)
         Assert.Contains(r.Request.Customer.Id, notified);
         // Nothing holds capacity; the customer sees the work back with staff, not a confirmed appointment.
         Assert.Null(await ctx.Db.TechnicianAppointments.AsNoTracking().FirstOrDefaultAsync(a => a.Status != AppointmentStatuses.Cancelled));

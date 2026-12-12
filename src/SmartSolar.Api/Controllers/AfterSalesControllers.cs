@@ -312,18 +312,26 @@ public sealed class TechnicianAfterSalesQuotationsController(ServiceQuotationHan
 public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandlers quotations, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
 {
     /// <summary>
-    /// Sends the photo of the physical receipt for the quotation's open CASH payment (2026-11-27, same rules as the installment receipts). The quotation
-    /// stays ACCEPTED and the payment PENDING (<c>currentCashReceipt.status</c> = SUBMITTED) until a Manager/Admin accepts it in
-    /// <c>/api/manager/payments/cash-receipts</c>; after a rejection send a corrected one (same payment, the customer never pays again).
+    /// Business V4: confirms the cash you received for the quotation's open CASH payment (you must have a live visit on the request). The quotation becomes
+    /// PAID and the work is authorized at once (same settlement as a verified PayOS payment). Same errors as the installment confirmation.
     /// </summary>
-    [HttpPost("{quotationId:guid}/payment/cash-receipt")]
+    [HttpPost("{quotationId:guid}/payment/cash/confirm")]
     [ProducesResponseType(typeof(Contracts.ApiResponse<ServiceQuotationPaymentView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
-    public async Task<IActionResult> SubmitCashReceipt(Guid quotationId, [FromBody] Contracts.InstallationWorkflow.CashReceiptRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await quotations.SubmitCashReceiptOnSiteAsync(user, quotationId, new CashReceiptInput(request.PaymentAttemptId ?? Guid.Empty, request.ReceiptNumber,
-                request.EvidenceFileId ?? Guid.Empty, request.CollectedAt, request.Note), cancellationToken))
-            : UnauthorizedFailure();
+    public async Task<IActionResult> ConfirmCash(Guid quotationId, [FromBody] Contracts.InstallationWorkflow.TechnicianCashConfirmRequest request, CancellationToken cancellationToken)
+    {
+        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
+        if (request.PaymentAttemptId is not { } attemptId) return Invalid("paymentAttemptId", "'paymentAttemptId' is required.");
+        if (request.Amount is null) return Invalid("amount", "'amount' is required.");
+        return Respond(await quotations.ConfirmCashOnSiteAsync(user, quotationId, attemptId, request.ToInput(), cancellationToken));
+    }
+
+    /// <summary>Retired (Business V4): use <c>…/payment/cash/confirm</c>.</summary>
+    [HttpPost("{quotationId:guid}/payment/cash-receipt")]
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult SubmitCashReceipt(Guid quotationId)
+        => RetiredCashReceipt("Technician: POST /api/technicians/me/after-sales/quotations/{quotationId}/payment/cash/confirm");
 
     /// <summary>Short-lived URL of the photo of one of this quotation's receipts (<c>disposition</c> inline | attachment); <c>Cache-Control: no-store</c>.</summary>
     [HttpGet("{quotationId:guid}/payment/cash-receipts/{receiptId:guid}/evidence/url")]
@@ -397,15 +405,27 @@ public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers p
         return Respond(await evidenceUrls.CashReceiptAsync(receipt.Value!, parsed, cancellationToken));
     }
 
-    /// <summary>Sends (or, after a rejection, re-sends) the photographed receipt. The payment stays PENDING until Sales/Admin accepts it.</summary>
-    [HttpPost("{attemptId:guid}/cash-receipt")]
+    /// <summary>
+    /// Business V4: confirms the cash you received for this package-only CASH order (you must be the installation's technician). The subscriptions are paid and
+    /// activated at once; a retry returns the same paid order. <c>paymentAttemptId</c> in the body is optional and, when sent, must equal the route id.
+    /// </summary>
+    [HttpPost("{attemptId:guid}/cash/confirm")]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
-    public async Task<IActionResult> SubmitCashReceipt(Guid projectId, Guid attemptId, [FromBody] Contracts.InstallationWorkflow.CashReceiptRequest request,
+    public async Task<IActionResult> ConfirmCash(Guid projectId, Guid attemptId, [FromBody] Contracts.InstallationWorkflow.TechnicianCashConfirmRequest request,
         CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await packages.SubmitPackageCashReceiptAsync(user, projectId, attemptId, new CashReceiptInput(request.PaymentAttemptId ?? attemptId,
-                request.ReceiptNumber, request.EvidenceFileId ?? Guid.Empty, request.CollectedAt, request.Note), cancellationToken))
-            : UnauthorizedFailure();
+    {
+        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
+        if (request.PaymentAttemptId is { } bodyId && bodyId != attemptId) return Invalid("paymentAttemptId", "'paymentAttemptId' must match the payment in the route.");
+        if (request.Amount is null) return Invalid("amount", "'amount' is required.");
+        return Respond(await packages.ConfirmPackageCashAsync(user, projectId, attemptId, request.ToInput(), cancellationToken));
+    }
+
+    /// <summary>Retired (Business V4): use <c>…/{attemptId}/cash/confirm</c>.</summary>
+    [HttpPost("{attemptId:guid}/cash-receipt")]
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
+    public IActionResult SubmitCashReceipt(Guid projectId, Guid attemptId)
+        => RetiredCashReceipt("Technician: POST /api/technicians/me/after-sales/projects/{projectId}/package-payments/{attemptId}/cash/confirm");
 }
 
 [ApiController]

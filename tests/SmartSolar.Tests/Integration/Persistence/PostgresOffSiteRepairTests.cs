@@ -168,7 +168,7 @@ public sealed class PostgresOffSiteRepairTests
         await using var _ = database;
         await using var db = database.NewContext();
         var migrator = db.GetService<IMigrator>();
-        Assert.Equal(Migration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Equal(PostgresTestDatabase.LatestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
 
         await migrator.MigrateAsync(Previous);
         Assert.False(await db.Database.SqlQueryRaw<bool>("SELECT to_regclass('public.equipment_pickup_item') IS NOT NULL AS \"Value\"").SingleAsync());
@@ -176,6 +176,8 @@ public sealed class PostgresOffSiteRepairTests
 
         await migrator.MigrateAsync(Migration);
         Assert.True(await db.Database.SqlQueryRaw<bool>("SELECT to_regclass('public.equipment_pickup_receipt') IS NOT NULL AS \"Value\"").SingleAsync());
+        Assert.Equal(PostgresTestDatabase.MigrationsAfterAssetSerial, await db.Database.GetPendingMigrationsAsync());   // later migrations are not this test's subject
+        await migrator.MigrateAsync();
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
     }
 
@@ -269,7 +271,7 @@ public sealed class PostgresOffSiteRepairTests
                     ctx.Installation.Scheduling.Calendar, ctx.Installation.Scheduling.Options, ctx.Clock);
                 return (await admin.SetWorkingScheduleAsync(narrow, None)).Succeeded;
             }
-            return (await ctx.Manager(db).ScheduleVisitAsync(h.ManagerId, fault.RequestId,
+            return (await ctx.Manager(db).ScheduleVisitAsync(h.AdminId, fault.RequestId,
                 new ScheduleVisitInput(h.TechnicianId, startsAt, startsAt.AddHours(2), null, fault.Revision), None)).Succeeded;
         });
 

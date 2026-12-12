@@ -787,7 +787,7 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             "Devices of this request are off site (or their pickup is waiting for the customer's acknowledgment): return and reinstall them first.");
 
     private static OperationResult<bool> CashUnderReview() => OperationResult<bool>.Fail(Payments.CashReceiptErrorCodes.UnderReview,
-        "A technician cash receipt of this request waits for review: accept or reject it in the cash receipt queue first.");
+        "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
     private static OperationResult<T> Stale<T>(int revision)
         => OperationResult<T>.Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.", new { currentRevision = revision });
     private static OperationResult<ServiceRequestView> Fail(string code, string message, object? details = null) => OperationResult<ServiceRequestView>.Fail(code, message, details);

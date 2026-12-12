@@ -160,6 +160,7 @@ public sealed class PaperSignatureHandlers(IContractUnitOfWork contracts, FileSe
             set.Revision++;
             c.SignedAt = now;
             c.SignedSubmittedAt = now;
+            ContractStatuses.RecordDepositPaid(c, await contracts.GetInstallmentsAsync(contractId, false, token));
             Event(contractId, "SIGNED_PAGES_FINALIZED", actorUserId,
                 $"paper contract signed on site; set v{set.Version}: {pages.Count} page(s) locked" + (set.SignedOn is { } d ? $"; signed on {d:yyyy-MM-dd}" : ""), now);
             contracts.AddEvent(new ContractEvent { Id = Guid.NewGuid(), ContractId = contractId, EventType = "STATUS_CHANGED", FromStatus = c.Status,
@@ -215,8 +216,12 @@ public sealed class PaperSignatureHandlers(IContractUnitOfWork contracts, FileSe
     private static OperationResult<bool>? StateProblem(CustomerContract c) => c.Status switch
     {
         ContractStatuses.AwaitingSignature when !ContractTechnicalReviewStatuses.AllowsProgress(c.TechnicalReviewStatus)
-            => Fail<bool>(ContractErrorCodes.TechnicalApprovalRequired, "The contract must be technically approved by a Manager before it is signed."),
+            => Fail<bool>(ContractErrorCodes.TechnicalApprovalRequired, "This contract is signed in the app (customer, then the Manager's countersignature); paper pages do not apply."),
         ContractStatuses.AwaitingSignature => null,
+        // Business V4: contracts with the review lifecycle are signed in the app (customer, then Manager countersignature) before the deposit; paper pages
+        // remain only for deposit-first contracts.
+        ContractStatuses.Draft when c.TechnicalReviewStatus is not null
+            => Fail<bool>(ContractErrorCodes.InvalidState, "This contract is signed in the app by the customer and countersigned by the Manager before the deposit; paper pages do not apply."),
         ContractStatuses.Draft => Fail<bool>(PaymentPlanErrorCodes.DepositRequired, "The paper contract is signed after the deposit (30%) is verified."),
         ContractStatuses.Signed or ContractStatuses.Paid => Fail<bool>(PaymentPlanErrorCodes.SignatureFinalized, "The paper contract was already signed and finalized."),
         _ => Fail<bool>(ContractErrorCodes.InvalidState, $"The contract is {c.Status}; it cannot be signed."),

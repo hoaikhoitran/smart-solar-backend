@@ -77,7 +77,10 @@ public static class CashReceiptErrorCodes
     public const string AlreadySubmitted = "PAYMENT_CASH_RECEIPT_ALREADY_SUBMITTED";
     /// <summary>The paymentAttemptId sent is not the open CASH payment of this installment (409).</summary>
     public const string AttemptMismatch = "PAYMENT_CASH_RECEIPT_ATTEMPT_MISMATCH";
-    /// <summary>A technician receipt is waiting for review: review it (accept / reject) instead of cancelling or confirming directly (409).</summary>
+    /// <summary>
+    /// A receipt sent before Business V4 is still SUBMITTED for this payment (409). Receipts are no longer reviewed: the assigned technician's direct confirmation
+    /// closes it (WITHDRAWN); the V4 migration closes every such receipt.
+    /// </summary>
     public const string UnderReview = "PAYMENT_CASH_RECEIPT_UNDER_REVIEW";
     /// <summary>The receipt was already accepted / rejected / withdrawn (409).</summary>
     public const string NotReviewable = "PAYMENT_CASH_RECEIPT_NOT_REVIEWABLE";

@@ -336,10 +336,10 @@ public sealed class OffSiteRepairTests
         var correction = await ctx.Manager().CorrectAssetAsync(o.H.ManagerId, o.Devices[0].Id, new AssetCorrection(null, null, "OTHER-SERIAL", null, null, "typo"), None);
         Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, correction.ErrorCode);
         // Tracking adds facts; the pickup facts stay.
-        var tracked = await ctx.Pickups().UpdateTrackingAsync(o.H.ManagerId, receipt.ReceiptId, new OffSiteTrackingInput("RMA-2026-0042", Later(30), receipt.Revision), None);
+        var tracked = await ctx.Pickups().UpdateTrackingAsync(o.H.AdminId, receipt.ReceiptId, new OffSiteTrackingInput("RMA-2026-0042", Later(30), receipt.Revision), None);
         Assert.True(tracked.Succeeded, tracked.Message);
         Assert.Equal(AfterSalesErrorCodes.StaleRevision,
-            (await ctx.Pickups().UpdateTrackingAsync(o.H.ManagerId, receipt.ReceiptId, new OffSiteTrackingInput("RMA-X", null, receipt.Revision), None)).ErrorCode);
+            (await ctx.Pickups().UpdateTrackingAsync(o.H.AdminId, receipt.ReceiptId, new OffSiteTrackingInput("RMA-X", null, receipt.Revision), None)).ErrorCode);
         var after = await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync();
         Assert.Equal((before.OriginalSerialNumber, before.OriginalManufacturer, before.PhysicalCondition, before.EquipmentPhotoEvidenceId),
             (after.OriginalSerialNumber, after.OriginalManufacturer, after.PhysicalCondition, after.EquipmentPhotoEvidenceId));
@@ -415,7 +415,10 @@ public sealed class OffSiteRepairTests
         Assert.Equal(AfterSalesErrorCodes.EvidenceRequired, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { EvidenceFileId = null }, None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.ReasonRequired, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { Reason = null }, None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.ValidationFailed, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { SerialNumber = "" }, None)).ErrorCode);
-        Assert.Equal(FileErrorCodes.NotOwned, (await ctx.Pickups().ApproveReplacementAsync(o.H.TechnicianId, item.PickupItemId, approval, None)).ErrorCode);
+        // Business V3: only a Manager approves; another Manager cannot use evidence they did not upload.
+        Assert.Equal(AfterSalesErrorCodes.RoleNotAuthorized, (await ctx.Pickups().ApproveReplacementAsync(o.H.TechnicianId, item.PickupItemId, approval, None)).ErrorCode);
+        var otherManager = await ctx.Installation.Scheduling.SeedStaffAsync("Other manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
+        Assert.Equal(FileErrorCodes.NotOwned, (await ctx.Pickups().ApproveReplacementAsync(otherManager.Id, item.PickupItemId, approval, None)).ErrorCode);
         // A serial already registered (another device of this roof) or the original itself is refused.
         Assert.Equal(AfterSalesErrorCodes.DuplicateSerial, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId,
             approval with { Manufacturer = neighbour.Manufacturer, SerialNumber = neighbour.SerialNumber }, None)).ErrorCode);

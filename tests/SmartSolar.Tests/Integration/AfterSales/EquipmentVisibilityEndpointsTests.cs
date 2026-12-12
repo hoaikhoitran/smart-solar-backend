@@ -135,17 +135,18 @@ public sealed class EquipmentVisibilityEndpointsTests
         var night = await ctx.FaultAsync(h, "Night outage");
         var day = await ctx.FaultAsync(h, "Daytime check");
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, h.ManagerId);
+        var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin, h.AdminId);   // Business V3: visits are scheduled by the Admin (dispatch)
         // A Monday at least ten days from now on the wall clock (the API runs in real time), local Asia/Ho_Chi_Minh.
         var date = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).Date.AddDays(10);
         while (date.DayOfWeek != DayOfWeek.Monday) date = date.AddDays(1);
         DateTimeOffset Local(DateTime d, int hour) => new(d.Year, d.Month, d.Day, hour, 0, 0, TimeSpan.FromHours(7));
-        var nightVisit = await DataOf(await manager.PostAsJsonAsync($"/api/manager/after-sales/requests/{night.RequestId}/visits", new
+        var nightVisit = await DataOf(await admin.PostAsJsonAsync($"/api/manager/after-sales/requests/{night.RequestId}/visits", new
         {
             technicianUserId = h.TechnicianId, startsAt = Local(date, 22), endsAt = Local(date, 22).AddHours(3), reason = "Clinic without power",
             expectedRevision = night.Revision, afterHoursAuthorized = true,
         }));
         Assert.Equal("Clinic without power", nightVisit.GetProperty("visits")[0].GetProperty("afterHoursReason").GetString());
-        Assert.Equal(HttpStatusCode.OK, (await manager.PostAsJsonAsync($"/api/manager/after-sales/requests/{day.RequestId}/visits", new
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync($"/api/manager/after-sales/requests/{day.RequestId}/visits", new
         {
             technicianUserId = h.TechnicianId, startsAt = Local(date.AddDays(1), 9), endsAt = Local(date.AddDays(1), 11), expectedRevision = day.Revision,
         })).StatusCode);

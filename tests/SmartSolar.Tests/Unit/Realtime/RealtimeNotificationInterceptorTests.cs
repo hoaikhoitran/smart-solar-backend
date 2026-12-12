@@ -89,6 +89,7 @@ public sealed class RealtimeNotificationInterceptorTests
         var recorder = new RecordingRealtimePublisher();
         await using var ctx = InstallationWorkflowTestContext.CreateOn(RealtimeTestSupport.Sqlite(recorder));
         var cashFlow = await PaymentPlanFlow.AgreedAsync(ctx, "Cash customer");
+        await PaymentPlanFlow.SignedAsync(ctx, cashFlow);   // Business V4: both signatures before the deposit
         recorder.Clear();
         await PaymentPlanFlow.PayCashAsync(ctx, cashFlow, 1);
         var deposit = Assert.Single(recorder.Snapshot(), e => e.NotificationType == CustomerNotificationTypes.ContractDepositReceived);
@@ -96,6 +97,7 @@ public sealed class RealtimeNotificationInterceptorTests
         Assert.All(recorder.Snapshot(), e => Assert.Equal(cashFlow.CustomerId, e.RecipientUserId));
 
         var online = await PaymentPlanFlow.AgreedAsync(ctx, "Online customer");
+        await PaymentPlanFlow.SignedAsync(ctx, online);
         var opened = await ctx.InstallmentPayments().StartAsync(Modules.CustomerContracts.InstallmentPayer.Technician, online.TechnicianId, online.ContractId, 1, "ONLINE", None);
         var qr = opened.Value!.Current!;
         recorder.Clear();
@@ -113,8 +115,8 @@ public sealed class RealtimeNotificationInterceptorTests
     {
         var recorder = new RecordingRealtimePublisher();
         await using var ctx = AfterSalesTestContext.CreateOn(RealtimeTestSupport.Sqlite(recorder));
-        var t = await UnifiedCashReceiptTests.TechnicianQuotedAsync(ctx);
-        await UnifiedCashReceiptTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
+        var t = await AfterSalesTechnicianCashTests.TechnicianQuotedAsync(ctx);
+        await AfterSalesTechnicianCashTests.CashOpenedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId);
         ctx.Clock.Now = t.Quotation.ExpiresAt.AddMinutes(1).ToUniversalTime();
         recorder.Clear();
         Assert.Equal(1, (await ctx.Sweep().RunOnceAsync(None)).ExpiredQuotations);
@@ -152,7 +154,7 @@ public sealed class RealtimeNotificationInterceptorTests
     {
         var recorder = new RecordingRealtimePublisher();
         await using var ctx = AfterSalesTestContext.CreateOn(RealtimeTestSupport.Sqlite(recorder));
-        var t = await UnifiedCashReceiptTests.TechnicianQuotedAsync(ctx);
+        var t = await AfterSalesTechnicianCashTests.TechnicianQuotedAsync(ctx);
         var stranger = await ctx.Installation.Scheduling.SeedTechnicianAsync("Stranger", SchedulingTestContext.BinhTan);
         recorder.Clear();
         var callsBefore = recorder.Calls;

@@ -76,14 +76,14 @@ public sealed class SameVisitRepairTests
         Assert.Equal(AfterSalesErrorCodes.PartsUnavailable, (await tech.ContinueWithRepairAsync(h.TechnicianId, visitId, 60, partsAvailable: false, None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.RepairTimeInsufficient, (await tech.ContinueWithRepairAsync(h.TechnicianId, visitId, 240, partsAvailable: true, None)).ErrorCode);
         var waiting = (await ctx.Manager().GetAsync(requestId, None)).Value!;
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().ScheduleVisitAsync(h.ManagerId, requestId,
+        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, requestId,
             new ScheduleVisitInput(h.TechnicianId, Later(6), null, null, waiting.Revision), None)).ErrorCode);
 
         Assert.True((await tech.FinishOnSiteWaitAsync(h.TechnicianId, visitId, "breaker not in the van", None)).Succeeded);
         var ready = (await ctx.Manager().GetAsync(requestId, None)).Value!;
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, ready.Status);
         Assert.Equal(VisitStatuses.Reported, Assert.Single(ready.Visits).Status);
-        var repair = await ctx.Manager().ScheduleVisitAsync(h.ManagerId, requestId, new ScheduleVisitInput(h.TechnicianId, Later(6), null, null, ready.Revision), None);
+        var repair = await ctx.Manager().ScheduleVisitAsync(h.AdminId, requestId, new ScheduleVisitInput(h.TechnicianId, Later(6), null, null, ready.Revision), None);
         Assert.True(repair.Succeeded, repair.Message);
         Assert.Equal(VisitPurposes.Repair, repair.Value!.Visits.Single(v => VisitStatuses.IsOpen(v.Status)).Purpose);
     }

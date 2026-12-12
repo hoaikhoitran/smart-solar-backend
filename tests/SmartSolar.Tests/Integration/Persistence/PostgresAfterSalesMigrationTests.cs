@@ -60,10 +60,12 @@ public sealed class PostgresAfterSalesMigrationTests
     public async Task Down_refuses_while_service_only_payments_exist_and_changes_nothing()
     {
         // Arrange: a package paid in a service-only checkout (payment_attempt.contract_id is NULL).
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        // Seeded at the latest schema with today's code, then rewound to the last reversible schema (see RewindToSchemaAsync).
+        await using var database = await PostgresTestDatabase.CreateAsync();
         await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var h = await ctx.HandedOverAsync();
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         // Later migrations (commune reference points, quotation automation, M-1..M-4) are rolled back first, each in its own transaction;
         // they are not what this guard protects. Stand on AfterSalesServices itself, then try to go below it.

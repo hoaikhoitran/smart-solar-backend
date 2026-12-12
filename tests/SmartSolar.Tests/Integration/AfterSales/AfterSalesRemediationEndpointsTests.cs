@@ -40,9 +40,9 @@ public sealed class AfterSalesRemediationEndpointsTests
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/technicians/me/after-sales/requests/{id}/quotations", quote, RoleCodes.Technician);
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/customers/me/after-sales/quotations/{id}/cash", null, RoleCodes.Customer);
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/customers/me/after-sales/quotations/{id}/cash/cancel", null, RoleCodes.Customer);
-        // Payment desk (2026-11-29): reads Sales / Manager / Admin; cash confirmation Sales (operator) / Admin (fallback) — a Manager is read-only.
+        // Payment desk: reads Sales / Manager / Admin. Business V4 (2026-12-12): staff cash confirmation is Admin only and limited to the legacy 100 % flows; installment / after-sales / package cash is confirmed by the assigned technician.
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/payments", null, RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin);
-        await AssertRolesAsync(factory, HttpMethod.Post, $"/api/manager/payments/{id}/cash/confirm", cash, RoleCodes.Sales, RoleCodes.Admin);
+        await AssertRolesAsync(factory, HttpMethod.Post, $"/api/manager/payments/{id}/cash/confirm", cash, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/admin/after-sales/dashboard/overview", null, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/after-sales/unapplied-money", null, RoleCodes.Manager, RoleCodes.Admin);
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager).GetAsync("/api/manager/after-sales/unapplied-money?status=MAYBE"),
@@ -77,8 +77,9 @@ public sealed class AfterSalesRemediationEndpointsTests
         await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/after-sales/quotations/{id}/cash", null), HttpStatusCode.NotFound, AfterSalesErrorCodes.QuotationNotFound);
         await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/after-sales/quotations/{id}/cash/cancel", null), HttpStatusCode.NotFound, AfterSalesErrorCodes.QuotationNotFound);
 
-        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { receiptReference = "R" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
+        var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin);
+        await AssertFailureAsync(await admin.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { receiptReference = "R" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
+        await AssertFailureAsync(await admin.PostAsJsonAsync($"/api/manager/payments/{id}/cash/confirm", new { amount = 1m, receiptReference = "R", evidenceFileId = id }),
             HttpStatusCode.NotFound, PaymentErrorCodes.AttemptNotFound);
         await AssertFailureAsync(await manager.GetAsync("/api/manager/payments?method=CHEQUE"), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         await AssertFailureAsync(await manager.GetAsync("/api/manager/payments?status=MAYBE"), HttpStatusCode.BadRequest, "VALIDATION_FAILED");

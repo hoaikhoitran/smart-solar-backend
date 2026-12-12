@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using SmartSolar.Modules.Identity.Constants;
 using SmartSolar.Tests.Integration.Catalog;
 using SmartSolar.Tests.TestSupport;
@@ -115,21 +116,22 @@ public sealed class FeFeedbackFixesEndpointsTests
     }
 
     [Fact]
-    public async Task ISSUE03_removing_a_cash_choice_reopens_the_deposit_unpaid_and_the_paper_signature_waits_for_the_verified_deposit()
+    public async Task ISSUE03_removing_a_cash_choice_reopens_the_deposit_unpaid_and_paper_pages_do_not_apply_after_signing_in_the_app()
     {
         using var factory = Enabled(new FakeStorageObjectVerifier(), new FakeRagServiceClient(), Limits);
         _ = factory.Services;
         await using var ctx = InstallationWorkflowTestContext.CreateOn(factory.CreateDbContext());
         var flow = await PaymentPlanFlow.AgreedAsync(ctx, "Cash customer");
+        await PaymentPlanFlow.SignedAsync(ctx, flow);   // Business V4: the deposit opens after both signatures
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician, flow.TechnicianId);
         var route = $"/api/technician/contracts/{flow.ContractId}";
 
-        // Cash chosen: not paid, waiting for a Manager/Admin receipt.
+        // Cash chosen: not paid, waiting for the assigned technician's confirmation.
         var cash = await DataOf(await technician.PostAsJsonAsync($"{route}/installments/1/payment", new { method = "CASH" }));
         Assert.Equal("AWAITING_CASH_CONFIRMATION", cash.GetProperty("paymentState").GetString());
         Assert.Equal("DUE", cash.GetProperty("installmentStatus").GetString());
-        // The paper signature cannot start yet.
-        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/signature-set", new { expectedPageCount = 2 }), HttpStatusCode.Conflict, "CONTRACT_DEPOSIT_REQUIRED");
+        // Paper pages do not apply to a contract signed in the app.
+        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/signature-set", new { expectedPageCount = 2 }), HttpStatusCode.Conflict, "CONTRACT_SIGNING_METHOD_CONFLICT");
 
         // Removing the cash choice: the deposit is payable again (cash or PayOS), still unpaid; nothing was recorded as received.
         var removed = await DataOf(await technician.PostAsync($"{route}/installments/1/payment/cancel", null));
@@ -140,7 +142,7 @@ public sealed class FeFeedbackFixesEndpointsTests
         Assert.Equal("CANCELLED", Assert.Single(removed.GetProperty("attempts").EnumerateArray()).GetProperty("status").GetString());
         await AssertFailureAsync(await technician.PostAsync($"{route}/installments/1/payment/cancel", null), HttpStatusCode.NotFound, "PAYMENT_ATTEMPT_NOT_FOUND");
 
-        // Cash again, confirmed by a Manager with a receipt: PAID with the receipt reference / time / amount for the FE receipt; no longer cancellable.
+        // Cash again, confirmed by the assigned technician: PAID with the receipt reference / time / amount for the FE receipt; no longer cancellable.
         await PaymentPlanFlow.PayCashAsync(ctx, flow, 1);
         var paid = await DataOf(await technician.GetAsync($"{route}/installments/1/payment"));
         Assert.Equal("PAID", paid.GetProperty("paymentState").GetString());
@@ -153,7 +155,8 @@ public sealed class FeFeedbackFixesEndpointsTests
         Assert.Equal("PAID", (await DataOf(await technician.GetAsync($"{route}/installments/1/payment"))).GetProperty("paymentState").GetString());
         // The balance stays closed until the customer accepts the installation.
         Assert.Equal("NOT_PAYABLE", (await DataOf(await technician.GetAsync($"{route}/installments/2/payment"))).GetProperty("paymentState").GetString());
-        // Now the paper signature can start.
-        await DataOf(await technician.PostAsJsonAsync($"{route}/signature-set", new { expectedPageCount = 2 }));
+        // Signed in the app, deposit paid: installable; paper pages still never apply to this contract.
+        await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/signature-set", new { expectedPageCount = 2 }), HttpStatusCode.Conflict, "CONTRACT_SIGNING_METHOD_CONFLICT");
+        Assert.True(SmartSolar.Modules.CustomerContracts.ContractStatuses.IsReadyForInstallation(await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)));
     }
 }

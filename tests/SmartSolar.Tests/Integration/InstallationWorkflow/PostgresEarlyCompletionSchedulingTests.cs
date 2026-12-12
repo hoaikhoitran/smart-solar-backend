@@ -50,7 +50,7 @@ public sealed class PostgresEarlyCompletionSchedulingTests
     {
         await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: Previous);
         await using (var before = database.NewContext())
-            Assert.Equal([Migration, "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening", "20261203185505_LegacySchemaCleanup", "20261204032225_RedundantForeignKeyReduction", "20261204035417_TechnicianDomainForeignKeyNormalization", "20261204044736_TechnicianActorForeignKeyNormalization", "20261204044819_CustomerDomainForeignKeyNormalization", "20261208152909_AssetSerialAndOffSiteRepair"], await before.Database.GetPendingMigrationsAsync());
+            Assert.Equal([Migration, "20261125104043_SchedulingOvertimeConflicts", "20261127021802_TechnicianCashReceipts", "20261127124918_UnifiedCashReceipts", "20261130175622_InstallationMaterialUsageAndRequestKeys", "20261203164330_DatabaseIntegrityHardening", "20261203185505_LegacySchemaCleanup", "20261204032225_RedundantForeignKeyReduction", "20261204035417_TechnicianDomainForeignKeyNormalization", "20261204044736_TechnicianActorForeignKeyNormalization", "20261204044819_CustomerDomainForeignKeyNormalization", "20261208152909_AssetSerialAndOffSiteRepair", .. PostgresTestDatabase.MigrationsAfterAssetSerial], await before.Database.GetPendingMigrationsAsync());
         Assert.DoesNotContain("completed_at", await ConstraintAsync(database, "ex_technician_appointment_no_overlap"));
 
         await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(PostgresTestDatabase.LastReversibleMigration);   // not to head: the Down below must not cross LegacySchemaCleanup
@@ -74,13 +74,14 @@ public sealed class PostgresEarlyCompletionSchedulingTests
     [PostgresFact]
     public async Task TC01_TC05_on_postgres_the_released_time_is_bookable_the_exclusion_still_guards_real_overlaps_and_down_is_refused()
     {
-        await using var database = await PostgresTestDatabase.CreateAsync(upToMigration: PostgresTestDatabase.LastReversibleMigration);
+        await using var database = await PostgresTestDatabase.CreateAsync();   // seeded at the latest schema, then rewound (see RewindToSchemaAsync)
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var (_, a) = await EarlyCompletionSchedulingTests.SurveyAsync(ctx);
         await EarlyCompletionSchedulingTests.CompleteAsync(ctx, a, At(8), At(9));
         var booked = await EarlyCompletionSchedulingTests.BookAsync(ctx, "Customer B", At(10));
         Assert.True(booked.Succeeded, $"{booked.ErrorCode} {booked.Message}");
         var b = booked.Value!.AppointmentId;
+        await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
 
         // Reverting A to a non-completed state would make two live reservations overlap: the database refuses it (backstop for every write path).
         Assert.Equal(PostgresErrorCodes.ExclusionViolation, await SqlStateAsync(database,
