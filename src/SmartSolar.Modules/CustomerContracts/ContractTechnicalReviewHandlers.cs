@@ -11,15 +11,23 @@ namespace SmartSolar.Modules.CustomerContracts;
 public sealed record ContractWarrantyItemView(Guid WarrantyItemId, string LineKey, int? LineNumber, Guid? ProductId, string? Sku, string Name, string? Manufacturer,
     string? Model, string? ProductType, decimal Quantity, string Category, string Status, Guid? PolicyId, string? PolicyKey, int? PolicyVersion, string? Provider,
     string? ProviderName, int? DurationMonths, string? StartRule, string? Conditions, string? Exclusions, string? RequiredEvidence, IReadOnlyList<string> RemedyScope,
-    string? SourceReference, IReadOnlyList<SnapshotFault> CoveredFaults, IReadOnlyList<SnapshotFault> ExcludedFaults)
+    string? SourceReference, IReadOnlyList<SnapshotFault> CoveredFaults, IReadOnlyList<SnapshotFault> ExcludedFaults, int? ReplacementDurationMonths = null,
+    string? ReplacementConditions = null, string? ReplacementExclusions = null, IReadOnlyList<SnapshotFault>? ReplacementEligibleFaults = null,
+    string? ReplacementTermsModel = null)
 {
+    /// <summary>
+    /// The snapshot as agreed. <see cref="ReplacementTermsModel"/> LEGACY_REMEDY_SCOPE: the previous rule (free replacement when the remedy scope lists
+    /// REPLACEMENT); INDEPENDENT with <see cref="ReplacementDurationMonths"/> null: intentionally no free replacement for this line.
+    /// </summary>
     public static ContractWarrantyItemView From(ContractWarrantyItem i)
     {
         var faults = WarrantyEligibilityEngine.Faults(i);
         return new(i.Id, i.LineKey, i.LineNumber, i.ProductId, i.Sku, i.Name, i.Manufacturer, i.Model, i.ProductType, i.Quantity, i.Category, i.Status, i.PolicyId,
             i.PolicyKey, i.PolicyVersion, i.Provider, i.ProviderName, i.DurationMonths, i.StartRule, i.Conditions, i.Exclusions, i.RequiredEvidence,
             FaultScopes.Parse(i.RemedyScope), i.SourceReference, faults.Where(f => f.Treatment == FaultTreatments.Covered).ToList(),
-            faults.Where(f => f.Treatment == FaultTreatments.Excluded).ToList());
+            faults.Where(f => f.Treatment == FaultTreatments.Excluded).ToList(), i.ReplacementDurationMonths, i.ReplacementConditions, i.ReplacementExclusions,
+            i.ReplacementDurationMonths is null ? [] : faults.Where(f => f.Treatment == FaultTreatments.Covered && f.ReplacementEligible).ToList(),
+            i.ReplacementTermsModel);
     }
 }
 

@@ -10,21 +10,24 @@ namespace SmartSolar.Modules.Warranty;
 public sealed record FaultInput(string? Code, string? Name, string? Description, IReadOnlyList<string>? AppliesTo, string? DiagnosticConditions, bool? IsActive,
     int? ExpectedRevision);
 
-public sealed record PolicyFaultInput(string? FaultCode, string? Treatment);
+/// <param name="ReplacementEligible">COVERED faults only: the manufacturer replaces the device for this fault within the policy's replacement period.</param>
+public sealed record PolicyFaultInput(string? FaultCode, string? Treatment, bool? ReplacementEligible = null);
 
 public sealed record PolicyInput(string? Category, Guid? ProductId, string? Provider, string? ProviderName, int? DurationMonths, string? StartRule,
     string? Conditions, string? Exclusions, string? RequiredEvidence, IReadOnlyList<string>? RemedyScope, string? SourceReference,
-    IReadOnlyList<PolicyFaultInput>? Faults, int? ExpectedRevision);
+    IReadOnlyList<PolicyFaultInput>? Faults, int? ExpectedRevision, int? ReplacementDurationMonths = null, string? ReplacementConditions = null,
+    string? ReplacementExclusions = null);
 
 public sealed record FaultView(Guid FaultId, string Code, string Name, string? Description, IReadOnlyList<string> AppliesTo, string? DiagnosticConditions,
     bool IsActive, int Revision, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
-public sealed record PolicyFaultView(Guid FaultId, string Code, string Name, string? Description, string Treatment, bool FaultIsActive);
+public sealed record PolicyFaultView(Guid FaultId, string Code, string Name, string? Description, string Treatment, bool FaultIsActive, bool ReplacementEligible = false);
 
 public sealed record PolicyView(Guid PolicyId, string PolicyKey, int Version, string Category, Guid? ProductId, string Provider, string? ProviderName,
     int DurationMonths, string StartRule, string? Conditions, string? Exclusions, string? RequiredEvidence, IReadOnlyList<string> RemedyScope,
     string? SourceReference, string Status, IReadOnlyList<PolicyFaultView> Faults, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    DateTimeOffset? ActivatedAt, DateTimeOffset? RetiredAt, int Revision);
+    DateTimeOffset? ActivatedAt, DateTimeOffset? RetiredAt, int Revision, int? ReplacementDurationMonths = null, string? ReplacementConditions = null,
+    string? ReplacementExclusions = null, string ReplacementTermsModel = ReplacementTermsModels.Independent);
 
 /// <summary>
 /// Admin: the diagnostic fault catalog and warranty policy drafts (entered from the product documentation or company policy, never invented).
@@ -157,8 +160,8 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
             policy.Version = await data.MaxPolicyVersionAsync(policy.PolicyKey, token) + 1;
             policy.CreatedAt = now;
             data.AddPolicy(policy);
-            foreach (var (fault, treatment) in valid!.Faults)
-                data.AddPolicyFault(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = fault.Id, Treatment = treatment });
+            foreach (var (fault, treatment, replaceable) in valid!.Faults)
+                data.AddPolicyFault(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = fault.Id, Treatment = treatment, ReplacementEligible = replaceable });
             foreach (var manager in await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token))
                 data.AddNotification(manager, "WARRANTY_POLICY_PENDING_VALIDATION",
                     $"Warranty policy {policy.PolicyKey} v{policy.Version} ({policy.Category}) is waiting for technical validation.", now);
@@ -188,8 +191,8 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
                 return OperationResult<bool>.Fail(WarrantyErrorCodes.StaleRevision, "The policy was changed meanwhile. Reload and try again.", new { currentRevision = policy.Revision });
             Apply(policy, valid!, time.GetUtcNow());
             data.RemovePolicyFaults(await data.ListPolicyFaultsAsync([policy.Id], true, token));
-            foreach (var (fault, treatment) in valid!.Faults)
-                data.AddPolicyFault(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = fault.Id, Treatment = treatment });
+            foreach (var (fault, treatment, replaceable) in valid!.Faults)
+                data.AddPolicyFault(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = fault.Id, Treatment = treatment, ReplacementEligible = replaceable });
             policy.Revision++;
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
@@ -267,7 +270,9 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
         => CatchAll.Contains(code, StringComparer.Ordinal) || code.Split('_').Any(part => part is "OTHER" or "OTHERS" or "UNKNOWN" or "MISC" or "UNSPECIFIED");
 
     private sealed record ValidPolicy(string Category, Guid? ProductId, string Provider, string? ProviderName, int DurationMonths, string StartRule, string? Conditions,
-        string? Exclusions, string? RequiredEvidence, string RemedyScope, string? SourceReference, IReadOnlyList<(DiagnosticFault Fault, string Treatment)> Faults);
+        string? Exclusions, string? RequiredEvidence, string RemedyScope, string? SourceReference,
+        IReadOnlyList<(DiagnosticFault Fault, string Treatment, bool ReplacementEligible)> Faults, int? ReplacementDurationMonths, string? ReplacementConditions,
+        string? ReplacementExclusions);
 
     private async Task<(ValidPolicy? Valid, OperationResult<PolicyView>? Error)> ValidateAsync(PolicyInput input, WarrantyPolicy? existing, CancellationToken cancellationToken)
     {
@@ -302,7 +307,17 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
         var source = Optional(errors, "sourceReference", input.SourceReference, 500);
         if (source is null && !errors.ContainsKey("sourceReference")) errors["sourceReference"] = ["Name the document or company policy these terms come from (at most 500 characters)."];
 
-        var faults = new List<(DiagnosticFault, string)>();
+        // Free replacement terms (2026-12-12): manufacturer policies only, independent of the warranty duration, never implied by REPLACEMENT in the remedy scope.
+        var replacementConditions = Optional(errors, "replacementConditions", input.ReplacementConditions, 2000);
+        var replacementExclusions = Optional(errors, "replacementExclusions", input.ReplacementExclusions, 2000);
+        if (input.ReplacementDurationMonths is { } replacementMonths)
+        {
+            if (category != WarrantyCategories.Manufacturer) errors["replacementDurationMonths"] = ["Only a manufacturer policy grants a free replacement."];
+            else if (replacementMonths is < 1 or > 600) errors["replacementDurationMonths"] = ["Between 1 and 600."];
+        }
+        else if (replacementConditions is not null || replacementExclusions is not null)
+            errors["replacementDurationMonths"] = ["Replacement conditions or exclusions need a replacement duration."];
+        var faults = new List<(DiagnosticFault, string, bool)>();
         var rawFaults = input.Faults ?? [];
         if (rawFaults.Count is 0 or > 300) errors["faults"] = ["List 1 to 300 fault codes (at least one COVERED)."];
         var productScope = category == WarrantyCategories.Manufacturer && input.ProductId is { } pid ? await ProductScopeAsync(pid, cancellationToken) : null;
@@ -322,15 +337,30 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
             };
             if (!applies) { errors[$"faults[{index}].faultCode"] = [$"{fault.Code} does not apply to this policy's equipment or workmanship scope."]; continue; }
             if (faults.Any(f => f.Item1.Id == fault.Id)) { errors[$"faults[{index}].faultCode"] = ["Listed twice."]; continue; }
-            faults.Add((fault, treatment));
+            var replaceable = raw.ReplacementEligible == true;
+            if (replaceable && treatment != FaultTreatments.Covered) { errors[$"faults[{index}].replacementEligible"] = ["Only a COVERED fault can be replacement-eligible."]; continue; }
+            if (replaceable && input.ReplacementDurationMonths is null)
+            { errors[$"faults[{index}].replacementEligible"] = ["Set replacementDurationMonths: a replacement-eligible fault needs a replacement period."]; continue; }
+            faults.Add((fault, treatment, replaceable));
         }
         if (category == WarrantyCategories.Manufacturer && input.ProductId is not null && productScope is null && !errors.ContainsKey("productId"))
             errors["productId"] = ["Manufacturer policies apply to tracked equipment products (SOLAR_PANEL, INVERTER, BATTERY, METER)."];
         if (rawFaults.Count > 0 && faults.Count == rawFaults.Count && faults.All(f => f.Item2 != FaultTreatments.Covered))
             errors["faults"] = ["At least one fault must be COVERED."];
+        if (input.ReplacementDurationMonths is not null && !errors.ContainsKey("replacementDurationMonths") && rawFaults.Count > 0 && faults.Count == rawFaults.Count
+            && !faults.Any(f => f.Item3))
+            errors["faults"] = ["A replacement period needs at least one replacement-eligible COVERED fault (replacementEligible = true)."];
+        // INDEPENDENT model (every version created or edited since 2026-12-12): REPLACEMENT in a manufacturer remedy scope and a replacement period go together,
+        // so "no free replacement" is explicit (neither) and never inferred from the remedy scope alone.
+        if (category == WarrantyCategories.Manufacturer && !errors.ContainsKey("remedyScope") && !errors.ContainsKey("replacementDurationMonths")
+            && remedies.Contains(RemedyScopes.Replacement) != (input.ReplacementDurationMonths is not null))
+            errors["remedyScope"] = [input.ReplacementDurationMonths is null
+                ? "REPLACEMENT needs replacementDurationMonths and replacement-eligible faults; omit REPLACEMENT to grant no free replacement."
+                : "A replacement period needs REPLACEMENT in the remedy scope."];
         if (errors.Count > 0) return (null, OperationResult<PolicyView>.Fail(WarrantyErrorCodes.ValidationFailed, "One or more fields are invalid.", errors));
         return (new ValidPolicy(category!, input.ProductId, provider!, providerName, input.DurationMonths!.Value, startRule!, conditions, exclusions, evidence,
-            string.Join(",", remedies), source, faults), null);
+            string.Join(",", remedies), source, faults, input.ReplacementDurationMonths, input.ReplacementDurationMonths is null ? null : replacementConditions,
+            input.ReplacementDurationMonths is null ? null : replacementExclusions), null);
     }
 
     /// <summary>The installed-asset type of a tracked equipment product (SOLAR_PANEL → PANEL), null for anything else.</summary>
@@ -360,6 +390,11 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
         policy.RequiredEvidence = valid.RequiredEvidence;
         policy.RemedyScope = valid.RemedyScope;
         policy.SourceReference = valid.SourceReference;
+        // Created or edited now: the independent replacement model (legacy versions stay as they are; active versions are immutable).
+        policy.ReplacementTermsModel = ReplacementTermsModels.Independent;
+        policy.ReplacementDurationMonths = valid.ReplacementDurationMonths;
+        policy.ReplacementConditions = valid.ReplacementConditions;
+        policy.ReplacementExclusions = valid.ReplacementExclusions;
         policy.UpdatedAt = now;
     }
 
@@ -389,9 +424,11 @@ public sealed partial class WarrantyCatalogHandlers(IWarrantyUnitOfWork data, Wo
         return policies.Select(p => new PolicyView(p.Id, p.PolicyKey, p.Version, p.Category, p.ProductId, p.Provider, p.ProviderName, p.DurationMonths, p.StartRule,
             p.Conditions, p.Exclusions, p.RequiredEvidence, FaultScopes.Parse(p.RemedyScope), p.SourceReference, p.Status,
             links.Where(l => l.PolicyId == p.Id && faults.ContainsKey(l.FaultId)).Select(l => faults[l.FaultId])
-                .Select(f => new PolicyFaultView(f.Id, f.Code, f.Name, f.Description, links.First(l => l.PolicyId == p.Id && l.FaultId == f.Id).Treatment, f.IsActive))
+                .Select(f => links.First(l => l.PolicyId == p.Id && l.FaultId == f.Id) is var link
+                    ? new PolicyFaultView(f.Id, f.Code, f.Name, f.Description, link.Treatment, f.IsActive, link.ReplacementEligible) : null!)
                 .OrderBy(f => f.Code, StringComparer.Ordinal).ToList(),
-            Local(p.CreatedAt), Local(p.UpdatedAt), LocalOrNull(p.ActivatedAt), LocalOrNull(p.RetiredAt), p.Revision)).ToList();
+            Local(p.CreatedAt), Local(p.UpdatedAt), LocalOrNull(p.ActivatedAt), LocalOrNull(p.RetiredAt), p.Revision, p.ReplacementDurationMonths,
+            p.ReplacementConditions, p.ReplacementExclusions, p.ReplacementTermsModel)).ToList();
     }
 
     private FaultView View(DiagnosticFault f) => new(f.Id, f.Code, f.Name, f.Description, f.Scopes, f.DiagnosticConditions, f.IsActive, f.Revision,

@@ -256,6 +256,8 @@ public sealed class InstalledAssetConfiguration : IEntityTypeConfiguration<Insta
         builder.Property(x => x.WarrantyEndsAt).HasColumnName("warranty_ends_at");
         builder.Property(x => x.ContractWarrantyItemId).HasColumnName("contract_warranty_item_id");
         builder.Property(x => x.ReplacementFunding).HasColumnName("replacement_funding").HasMaxLength(20);
+        builder.Property(x => x.NonOperationalSince).HasColumnName("non_operational_since");
+        builder.Property(x => x.NonOperationalReason).HasColumnName("non_operational_reason").HasMaxLength(1000);
         builder.HasOne<SmartSolar.Modules.Warranty.ContractWarrantyItem>().WithMany().HasForeignKey(x => x.ContractWarrantyItemId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_installed_asset_contract_warranty_item");
         builder.HasIndex(x => x.ContractWarrantyItemId).HasDatabaseName("ix_installed_asset_contract_warranty_item");

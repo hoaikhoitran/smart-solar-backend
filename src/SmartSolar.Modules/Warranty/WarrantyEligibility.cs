@@ -42,7 +42,15 @@ public static class PolicyFacts
     public const string Conditions = "CONDITIONS";
     public const string Exclusions = "EXCLUSIONS";
     public const string Evidence = "EVIDENCE";
-    public static readonly IReadOnlyList<string> All = [Conditions, Exclusions, Evidence];
+    /// <summary>Free replacement (2026-12-12): the confirmed cause — a product / manufacturer defect or not (never read from free text).</summary>
+    public const string DefectCause = "DEFECT_CAUSE";
+    /// <summary>Free replacement: the snapshot's replacement conditions (SATISFIED / NOT_SATISFIED).</summary>
+    public const string ReplacementConditions = "REPLACE_CONDITIONS";
+    /// <summary>Free replacement: the snapshot's replacement exclusions (NOT_APPLICABLE / APPLIES).</summary>
+    public const string ReplacementExclusions = "REPLACE_EXCLUSIONS";
+    public static readonly IReadOnlyList<string> All = [Conditions, Exclusions, Evidence, DefectCause, ReplacementConditions, ReplacementExclusions];
+    /// <summary>Facts that only decide a free replacement (MANUFACTURER snapshot); they may be confirmed after the coverage decision, while the device is off site.</summary>
+    public static readonly IReadOnlyList<string> Replacement = [DefectCause, ReplacementConditions, ReplacementExclusions];
 
     public const string Satisfied = "SATISFIED";
     public const string NotSatisfied = "NOT_SATISFIED";
@@ -50,6 +58,8 @@ public static class PolicyFacts
     public const string Applies = "APPLIES";
     public const string Sufficient = "SUFFICIENT";
     public const string Insufficient = "INSUFFICIENT";
+    public const string ProductDefect = "PRODUCT_DEFECT";
+    public const string NotProductDefect = "NOT_PRODUCT_DEFECT";
 
     /// <summary>The outcomes a fact accepts.</summary>
     public static IReadOnlyList<string> OutcomesOf(string fact) => fact switch
@@ -57,6 +67,9 @@ public static class PolicyFacts
         Conditions => [Satisfied, NotSatisfied],
         Exclusions => [NotApplicable, Applies],
         Evidence => [Sufficient, Insufficient],
+        DefectCause => [ProductDefect, NotProductDefect],
+        ReplacementConditions => [Satisfied, NotSatisfied],
+        ReplacementExclusions => [NotApplicable, Applies],
         _ => [],
     };
 }
@@ -326,4 +339,224 @@ public static class WarrantyEligibilityEngine
         bool? covered, bool? excluded, bool? conditions, IReadOnlyList<string> reasons, string explanation, IReadOnlyList<string> remedy, IReadOnlyList<string> missing)
         => new(type, result, snapshot?.Id, snapshot?.PolicyKey, snapshot?.PolicyVersion, startsAt, endsAt, within, covered, excluded, conditions, reasons, explanation,
             remedy, missing, snapshot?.Conditions, snapshot?.Exclusions);
+}
+
+/// <summary>What a free manufacturer replacement is decided from (loaded by the caller; the engine stays pure).</summary>
+/// <param name="DiagnosisClassified">A registered fault code was diagnosed (an unresolved diagnosis never authorizes a free replacement).</param>
+/// <param name="ReplacementEndsAt">Computed from the asset's original warranty start and the snapshot's replacement months (<see cref="ContractWarrantySchedule.ReplacementEndsAt"/>).</param>
+/// <param name="HasEvidence">The request holds verified visit evidence of the fault.</param>
+public sealed record ReplacementEvaluationInput(DiagnosticFault? Fault, bool DiagnosisClassified, Guid? InstallationContractId, EligibilityAsset? Asset,
+    ContractWarrantyItem? Snapshot, DateTimeOffset? ReplacementEndsAt, DateTimeOffset IncidentAt, bool HasEvidence, IReadOnlyList<PolicyFactConfirmation> Confirmations);
+
+/// <summary>
+/// The backend's free-replacement decision support for one diagnosed device (2026-12-12). ELIGIBLE only when every contractual condition holds; the Manager's
+/// approval is still required (and re-evaluated at that moment). Dates are computed from the original warranty start, never stored.
+/// </summary>
+/// <param name="Basis"><see cref="ReplacementBases"/>: which contractual rule decided it (INDEPENDENT_REPLACEMENT_POLICY or LEGACY_REMEDY_SCOPE).</param>
+public sealed record ReplacementEligibility(string Result, IReadOnlyList<string> ReasonCodes, string Explanation, Guid? PolicySnapshotId, int? ReplacementDurationMonths,
+    DateTimeOffset? ReplacementStartsAt, DateTimeOffset? ReplacementEndsAt, bool? WithinReplacementPeriod, bool? FaultReplacementEligible, string? ReplacementConditions,
+    string? ReplacementExclusions, IReadOnlyList<string> MissingConditions, DateTimeOffset IncidentAt, DateTimeOffset EvaluatedAt,
+    string Basis = ReplacementBases.Independent);
+
+/// <summary>The contractual rule a free-replacement evaluation applied.</summary>
+public static class ReplacementBases
+{
+    /// <summary>Snapshot of the INDEPENDENT model: replacement period + replacement-eligible faults + confirmed facts.</summary>
+    public const string Independent = "INDEPENDENT_REPLACEMENT_POLICY";
+    /// <summary>
+    /// Contract signed under the previous rule (legacy snapshot, or a device without snapshot): free replacement when the item is covered by a warranty whose
+    /// remedy scope lists REPLACEMENT (unchanged legacy right; the final decision follows the item's coverage).
+    /// </summary>
+    public const string LegacyRemedyScope = "LEGACY_REMEDY_SCOPE";
+}
+
+public static class ReplacementReasons
+{
+    public const string NotContractDevice = "DEVICE_NOT_IN_CONTRACT_SCHEDULE";
+    public const string NotEntitled = "NO_REPLACEMENT_ENTITLEMENT";
+    public const string WithinPeriod = "WITHIN_REPLACEMENT_PERIOD";
+    public const string Expired = "REPLACEMENT_PERIOD_EXPIRED";
+    public const string NotStarted = "REPLACEMENT_PERIOD_NOT_STARTED";
+    public const string StartNotDetermined = "WARRANTY_START_NOT_DETERMINED";
+    public const string DiagnosisUnresolved = "DIAGNOSIS_UNRESOLVED";
+    public const string FaultEligible = "FAULT_REPLACEMENT_ELIGIBLE";
+    public const string FaultNotEligible = "FAULT_NOT_REPLACEMENT_ELIGIBLE";
+    public const string DefectUnconfirmed = "DEFECT_CAUSE_UNCONFIRMED";
+    public const string NotProductDefect = "NOT_PRODUCT_DEFECT";
+    public const string ConditionsUnconfirmed = "REPLACEMENT_CONDITIONS_UNCONFIRMED";
+    public const string ConditionsNotMet = "REPLACEMENT_CONDITIONS_NOT_MET";
+    public const string ExclusionsUnconfirmed = "REPLACEMENT_EXCLUSIONS_UNCONFIRMED";
+    public const string ExclusionEstablished = "REPLACEMENT_EXCLUSION_ESTABLISHED";
+    public const string EvidenceMissing = "REQUIRED_EVIDENCE_MISSING";
+    public const string EvidenceUnconfirmed = "EVIDENCE_UNCONFIRMED";
+    public const string EvidenceInsufficient = "EVIDENCE_INSUFFICIENT";
+    /// <summary>Legacy contract: the covering warranty's remedy scope lists REPLACEMENT (previous rule).</summary>
+    public const string LegacyRemedyIncludesReplacement = "LEGACY_REMEDY_INCLUDES_REPLACEMENT";
+    /// <summary>Legacy contract: the remedy scope does not list REPLACEMENT.</summary>
+    public const string LegacyRemedyExcludesReplacement = "LEGACY_REMEDY_EXCLUDES_REPLACEMENT";
+    /// <summary>Legacy device without contractual snapshot: decided under the previous rule from the item's warranty coverage.</summary>
+    public const string LegacyNoSnapshot = "LEGACY_DEVICE_WITHOUT_SNAPSHOT";
+    /// <summary>Legacy rule: the warranty coverage decision is still pending.</summary>
+    public const string CoverageUndecided = "WARRANTY_COVERAGE_NOT_DECIDED";
+}
+
+/// <summary>
+/// Free manufacturer replacement eligibility (pure). All of: the device is a contract device with a manufacturer snapshot of this installation's contract;
+/// the snapshot grants a replacement period; the incident (report) time is inside [original warranty start, start + replacement months); the diagnosis is
+/// classified with a registered fault the snapshot lists as COVERED and replacement-eligible; a Manager confirmed a product / manufacturer defect; the
+/// replacement conditions are satisfied and no replacement exclusion applies (when the snapshot states them); evidence is present (and confirmed sufficient
+/// when the snapshot requires specific evidence). The warranty period alone, REPLACEMENT in the remedy scope, a failed repair or free text never decide it.
+/// </summary>
+public static class ReplacementEligibilityEngine
+{
+    public static ReplacementEligibility Evaluate(ReplacementEvaluationInput input, DateTimeOffset now)
+    {
+        var snapshot = input.Snapshot;
+        var reasons = new List<string>();
+        ReplacementEligibility Result(string result, string explanation, bool? within = null, bool? faultEligible = null, IReadOnlyList<string>? missing = null)
+            => new(result, reasons, explanation, snapshot?.Id, snapshot?.ReplacementDurationMonths, input.Asset?.WarrantyStartsAt, input.ReplacementEndsAt, within,
+                faultEligible, snapshot?.ReplacementConditions, snapshot?.ReplacementExclusions, missing ?? [], input.IncidentAt, now);
+
+        // A device without a contractual snapshot (contract before structured warranty) keeps the previous rule: decided from the item's warranty coverage.
+        if (input.Asset is not null && snapshot is null && input.Asset.ContractWarrantyItemId is null)
+        {
+            reasons.Add(ReplacementReasons.LegacyNoSnapshot);
+            return Result(EligibilityResults.RequiresReview,
+                "Legacy device without a contractual warranty snapshot: the previous rule applies (a warranty coverage whose remedy includes replacement).")
+                with { Basis = ReplacementBases.LegacyRemedyScope };
+        }
+        if (input.Asset is null || snapshot is null || snapshot.Category != WarrantyCategories.Manufacturer
+            || snapshot.Status != ContractWarrantyItemStatuses.Snapshotted || input.InstallationContractId is null || snapshot.ContractId != input.InstallationContractId
+            || input.Asset.ContractWarrantyItemId != snapshot.Id)
+        {
+            reasons.Add(ReplacementReasons.NotContractDevice);
+            return Result(EligibilityResults.NotEligible,
+                "The device has no manufacturer warranty snapshot of this installation contract: a free replacement is never assumed from the catalog.");
+        }
+        if (snapshot.ReplacementTermsModel != ReplacementTermsModels.Independent) return Legacy(input, snapshot, now);
+        if (snapshot.ReplacementDurationMonths is null)
+        {
+            reasons.Add(ReplacementReasons.NotEntitled);
+            return Result(EligibilityResults.NotEligible, "The contractual manufacturer policy grants no free replacement (no replacement period was agreed).");
+        }
+        if (!input.DiagnosisClassified || input.Fault is null)
+        {
+            reasons.Add(ReplacementReasons.DiagnosisUnresolved);
+            return Result(EligibilityResults.NotEligible, "The diagnosis is unresolved: a free replacement needs a registered fault code.");
+        }
+        var listed = WarrantyEligibilityEngine.Faults(snapshot).FirstOrDefault(f => f.FaultId == input.Fault.Id);
+        var faultEligible = listed is { Treatment: FaultTreatments.Covered, ReplacementEligible: true };
+        bool? within = input.Asset.WarrantyStartsAt is { } start && input.ReplacementEndsAt is { } end ? input.IncidentAt >= start && input.IncidentAt < end : null;
+        reasons.Add(within switch
+        {
+            true => ReplacementReasons.WithinPeriod,
+            false => input.Asset.WarrantyStartsAt > input.IncidentAt ? ReplacementReasons.NotStarted : ReplacementReasons.Expired,
+            null => ReplacementReasons.StartNotDetermined,
+        });
+        reasons.Add(faultEligible ? ReplacementReasons.FaultEligible : ReplacementReasons.FaultNotEligible);
+        if (!faultEligible)
+            return Result(EligibilityResults.NotEligible, $"{input.Fault.Code} is not a replacement-eligible covered fault of the contractual policy.", within, false);
+        if (within is false)
+            return Result(EligibilityResults.NotEligible,
+                $"The incident ({input.IncidentAt:yyyy-MM-dd} UTC) is outside the {snapshot.ReplacementDurationMonths}-month replacement period "
+                + $"({input.Asset.WarrantyStartsAt:yyyy-MM-dd} → {input.ReplacementEndsAt:yyyy-MM-dd} UTC), whatever the warranty period.", within, true);
+
+        string? Fact(string fact) => input.Confirmations
+            .LastOrDefault(f => f.WarrantyType == EvaluatedWarrantyTypes.Manufacturer && f.PolicySnapshotId == snapshot.Id && f.Fact == fact)?.Outcome;
+        var missing = new List<string>();
+        if (within is null) missing.Add("the original warranty start is not recorded yet (installation acceptance or manufacturer activation)");
+        var defect = Fact(PolicyFacts.DefectCause);
+        if (defect == PolicyFacts.NotProductDefect)
+        {
+            reasons.Add(ReplacementReasons.NotProductDefect);
+            return Result(EligibilityResults.NotEligible, "A Manager established that the cause is not a product / manufacturer defect.", within, true);
+        }
+        if (defect != PolicyFacts.ProductDefect)
+        {
+            reasons.Add(ReplacementReasons.DefectUnconfirmed);
+            missing.Add($"{PolicyFacts.DefectCause}: a Manager confirms, with evidence, that the cause is a product / manufacturer defect");
+        }
+        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementExclusions))
+        {
+            var exclusion = Fact(PolicyFacts.ReplacementExclusions);
+            if (exclusion == PolicyFacts.Applies)
+            {
+                reasons.Add(ReplacementReasons.ExclusionEstablished);
+                return Result(EligibilityResults.NotEligible, $"A replacement exclusion applies ({snapshot.ReplacementExclusions}).", within, true);
+            }
+            if (exclusion != PolicyFacts.NotApplicable)
+            {
+                reasons.Add(ReplacementReasons.ExclusionsUnconfirmed);
+                missing.Add($"{PolicyFacts.ReplacementExclusions}: {snapshot.ReplacementExclusions}");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementConditions))
+        {
+            var conditions = Fact(PolicyFacts.ReplacementConditions);
+            if (conditions == PolicyFacts.NotSatisfied)
+            {
+                reasons.Add(ReplacementReasons.ConditionsNotMet);
+                return Result(EligibilityResults.NotEligible, $"The replacement conditions are not met ({snapshot.ReplacementConditions}).", within, true);
+            }
+            if (conditions != PolicyFacts.Satisfied)
+            {
+                reasons.Add(ReplacementReasons.ConditionsUnconfirmed);
+                missing.Add($"{PolicyFacts.ReplacementConditions}: {snapshot.ReplacementConditions}");
+            }
+        }
+        if (!input.HasEvidence)
+        {
+            reasons.Add(ReplacementReasons.EvidenceMissing);
+            missing.Add("visit evidence (photos) of the fault");
+        }
+        if (!string.IsNullOrWhiteSpace(snapshot.RequiredEvidence))
+        {
+            var evidence = Fact(PolicyFacts.Evidence);
+            if (evidence == PolicyFacts.Insufficient)
+            {
+                reasons.Add(ReplacementReasons.EvidenceInsufficient);
+                return Result(EligibilityResults.NotEligible, $"A Manager found the evidence insufficient ({snapshot.RequiredEvidence}).", within, true);
+            }
+            if (evidence != PolicyFacts.Sufficient)
+            {
+                reasons.Add(ReplacementReasons.EvidenceUnconfirmed);
+                missing.Add($"{PolicyFacts.Evidence}: {snapshot.RequiredEvidence}");
+            }
+        }
+        if (missing.Count > 0)
+            return Result(EligibilityResults.RequiresReview, "The replacement facts must be confirmed by a Manager with evidence before a free replacement.", within, true, missing);
+        return Result(EligibilityResults.Eligible,
+            $"{input.Fault.Code} is replacement-eligible, the incident is inside the replacement period and every replacement fact is confirmed; a Manager approves the device.",
+            within, true);
+    }
+
+    /// <summary>
+    /// Contract signed under the previous rule (LEGACY_REMEDY_SCOPE snapshot): nothing is invented (no replacement period, no eligible-fault list). The right
+    /// is the previous one — the manufacturer warranty covers the fault at the incident and its remedy scope lists REPLACEMENT. This evaluation informs the
+    /// Manager; the authoritative legacy decision follows the item's warranty coverage, exactly as before.
+    /// </summary>
+    private static ReplacementEligibility Legacy(ReplacementEvaluationInput input, ContractWarrantyItem snapshot, DateTimeOffset now)
+    {
+        var reasons = new List<string>();
+        var listed = input.Fault is null ? null : WarrantyEligibilityEngine.Faults(snapshot).FirstOrDefault(f => f.FaultId == input.Fault.Id);
+        var covered = listed?.Treatment == FaultTreatments.Covered;
+        var remedy = FaultScopes.Parse(snapshot.RemedyScope).Contains(RemedyScopes.Replacement);
+        bool? within = input.Asset!.WarrantyStartsAt is { } s && input.Asset.WarrantyEndsAt is { } e ? input.IncidentAt >= s && input.IncidentAt < e : null;
+        reasons.Add(remedy ? ReplacementReasons.LegacyRemedyIncludesReplacement : ReplacementReasons.LegacyRemedyExcludesReplacement);
+        if (!input.DiagnosisClassified || input.Fault is null) reasons.Add(ReplacementReasons.DiagnosisUnresolved);
+        else reasons.Add(covered ? ReplacementReasons.FaultEligible : ReplacementReasons.FaultNotEligible);
+        reasons.Add(within switch { true => ReplacementReasons.WithinPeriod, false => ReplacementReasons.Expired, null => ReplacementReasons.StartNotDetermined });
+        var result = !remedy || input.Fault is null || !input.DiagnosisClassified || !covered || within is false ? EligibilityResults.NotEligible
+            : within is null ? EligibilityResults.RequiresReview
+            : EligibilityResults.Eligible;
+        var explanation = result switch
+        {
+            EligibilityResults.Eligible => "Contract under the previous rule: the manufacturer warranty covers the fault and its remedy includes replacement (final once the item is covered by that warranty).",
+            EligibilityResults.RequiresReview => "Contract under the previous rule: the warranty start is not recorded yet.",
+            _ => remedy ? "Contract under the previous rule: the fault is not covered within the manufacturer warranty period."
+                        : "Contract under the previous rule: the manufacturer remedy scope does not include replacement.",
+        };
+        return new ReplacementEligibility(result, reasons, explanation, snapshot.Id, null, input.Asset.WarrantyStartsAt, input.Asset.WarrantyEndsAt, within,
+            covered && remedy, null, null, [], input.IncidentAt, now, ReplacementBases.LegacyRemedyScope);
+    }
 }

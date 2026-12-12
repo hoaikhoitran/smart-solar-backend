@@ -210,6 +210,13 @@ public sealed class InstalledAsset
 
     /// <summary>A replacement's funding (Business V3): WARRANTY (keeps the original's remaining warranty and extension) or PURCHASED; null for originals / legacy.</summary>
     public string? ReplacementFunding { get; set; }
+
+    /// <summary>
+    /// Confirmed non-operational (2026-12-12): set when the device came back from an off-site repair unrepaired. The row stays ACTIVE (it is still the
+    /// customer's installed device, never shown as repaired) but it is excluded from per-panel package eligibility. Cleared only by its replacement.
+    /// </summary>
+    public DateTimeOffset? NonOperationalSince { get; set; }
+    public string? NonOperationalReason { get; set; }
 }
 
 /// <summary>

@@ -52,6 +52,12 @@ public sealed class WarrantyPolicyConfiguration : IEntityTypeConfiguration<Warra
             t.HasCheckConstraint("ck_warranty_policy_duration", "duration_months BETWEEN 1 AND 600 AND version >= 1");
             t.HasCheckConstraint("ck_warranty_policy_product",
                 $"(category = '{WarrantyCategories.Manufacturer}') = (product_id IS NOT NULL)");
+            // Free replacement: manufacturer policies only; conditions / exclusions only with a replacement period.
+            t.HasCheckConstraint("ck_warranty_policy_replacement_model", $"replacement_terms_model IN ({WarrantySql.In(ReplacementTermsModels.All)})");
+            t.HasCheckConstraint("ck_warranty_policy_replacement",
+                $"(replacement_duration_months IS NULL AND replacement_conditions IS NULL AND replacement_exclusions IS NULL) "
+                + $"OR (category = '{WarrantyCategories.Manufacturer}' AND replacement_terms_model = '{ReplacementTermsModels.Independent}' "
+                + "AND replacement_duration_months BETWEEN 1 AND 600)");
         });
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id");
@@ -68,6 +74,12 @@ public sealed class WarrantyPolicyConfiguration : IEntityTypeConfiguration<Warra
         builder.Property(x => x.RequiredEvidence).HasColumnName("required_evidence").HasMaxLength(1000);
         builder.Property(x => x.RemedyScope).HasColumnName("remedy_scope").HasMaxLength(100).IsRequired();
         builder.Property(x => x.SourceReference).HasColumnName("source_reference").HasMaxLength(500);
+        // Rows that existed before 2026-12-12 (and rows written by an older API during a rolling deploy) get the legacy model from the column default.
+        builder.Property(x => x.ReplacementTermsModel).HasColumnName("replacement_terms_model").HasMaxLength(30).IsRequired()
+            .HasDefaultValue(ReplacementTermsModels.LegacyRemedyScope);
+        builder.Property(x => x.ReplacementDurationMonths).HasColumnName("replacement_duration_months");
+        builder.Property(x => x.ReplacementConditions).HasColumnName("replacement_conditions").HasMaxLength(2000);
+        builder.Property(x => x.ReplacementExclusions).HasColumnName("replacement_exclusions").HasMaxLength(2000);
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
         builder.Property(x => x.CreatedByUserId).HasColumnName("created_by_user_id").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -88,12 +100,16 @@ public sealed class WarrantyPolicyFaultConfiguration : IEntityTypeConfiguration<
     public void Configure(EntityTypeBuilder<WarrantyPolicyFault> builder)
     {
         builder.ToTable("warranty_policy_fault", t =>
-            t.HasCheckConstraint("ck_warranty_policy_fault_treatment", $"treatment IN ({WarrantySql.In(FaultTreatments.All)})"));
+        {
+            t.HasCheckConstraint("ck_warranty_policy_fault_treatment", $"treatment IN ({WarrantySql.In(FaultTreatments.All)})");
+            t.HasCheckConstraint("ck_warranty_policy_fault_replacement", $"NOT replacement_eligible OR treatment = '{FaultTreatments.Covered}'");
+        });
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id");
         builder.Property(x => x.PolicyId).HasColumnName("policy_id").IsRequired();
         builder.Property(x => x.FaultId).HasColumnName("fault_id").IsRequired();
         builder.Property(x => x.Treatment).HasColumnName("treatment").HasMaxLength(20).IsRequired();
+        builder.Property(x => x.ReplacementEligible).HasColumnName("replacement_eligible").HasDefaultValue(false).IsRequired();
         builder.HasIndex(x => new { x.PolicyId, x.FaultId }).IsUnique().HasDatabaseName("ux_warranty_policy_fault");
         builder.HasIndex(x => x.FaultId).HasDatabaseName("ix_warranty_policy_fault_fault");
         builder.HasOne<WarrantyPolicy>().WithMany().HasForeignKey(x => x.PolicyId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_warranty_policy_fault_policy");
@@ -112,6 +128,11 @@ public sealed class ContractWarrantyItemConfiguration : IEntityTypeConfiguration
             // A snapshotted line carries its whole policy commitment; a missing one carries none (nothing is guessed).
             t.HasCheckConstraint("ck_contract_warranty_item_policy",
                 $"(status = '{ContractWarrantyItemStatuses.Snapshotted}') = (policy_id IS NOT NULL AND duration_months IS NOT NULL AND start_rule IS NOT NULL AND remedy_scope IS NOT NULL)");
+            t.HasCheckConstraint("ck_contract_warranty_item_replacement_model", $"replacement_terms_model IN ({WarrantySql.In(ReplacementTermsModels.All)})");
+            t.HasCheckConstraint("ck_contract_warranty_item_replacement",
+                $"(replacement_duration_months IS NULL AND replacement_conditions IS NULL AND replacement_exclusions IS NULL) "
+                + $"OR (status = '{ContractWarrantyItemStatuses.Snapshotted}' AND category = '{WarrantyCategories.Manufacturer}' "
+                + $"AND replacement_terms_model = '{ReplacementTermsModels.Independent}' AND replacement_duration_months BETWEEN 1 AND 600)");
         });
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id");
@@ -139,6 +160,11 @@ public sealed class ContractWarrantyItemConfiguration : IEntityTypeConfiguration
         builder.Property(x => x.RequiredEvidence).HasColumnName("required_evidence").HasMaxLength(1000);
         builder.Property(x => x.RemedyScope).HasColumnName("remedy_scope").HasMaxLength(100);
         builder.Property(x => x.SourceReference).HasColumnName("source_reference").HasMaxLength(500);
+        builder.Property(x => x.ReplacementTermsModel).HasColumnName("replacement_terms_model").HasMaxLength(30).IsRequired()
+            .HasDefaultValue(ReplacementTermsModels.LegacyRemedyScope);
+        builder.Property(x => x.ReplacementDurationMonths).HasColumnName("replacement_duration_months");
+        builder.Property(x => x.ReplacementConditions).HasColumnName("replacement_conditions").HasMaxLength(2000);
+        builder.Property(x => x.ReplacementExclusions).HasColumnName("replacement_exclusions").HasMaxLength(2000);
         builder.Property(x => x.FaultsJson).HasColumnName("faults_json").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.HasIndex(x => new { x.ContractId, x.LineKey }).IsUnique().HasDatabaseName("ux_contract_warranty_item_line");
@@ -296,7 +322,10 @@ public sealed class ServiceItemFactConfirmationConfiguration : IEntityTypeConfig
             t.HasCheckConstraint("ck_service_item_fact_confirmation_outcome",
                 $"(fact = '{PolicyFacts.Conditions}' AND outcome IN ('{PolicyFacts.Satisfied}', '{PolicyFacts.NotSatisfied}')) "
                 + $"OR (fact = '{PolicyFacts.Exclusions}' AND outcome IN ('{PolicyFacts.NotApplicable}', '{PolicyFacts.Applies}')) "
-                + $"OR (fact = '{PolicyFacts.Evidence}' AND outcome IN ('{PolicyFacts.Sufficient}', '{PolicyFacts.Insufficient}'))");
+                + $"OR (fact = '{PolicyFacts.Evidence}' AND outcome IN ('{PolicyFacts.Sufficient}', '{PolicyFacts.Insufficient}')) "
+                + $"OR (fact = '{PolicyFacts.DefectCause}' AND outcome IN ('{PolicyFacts.ProductDefect}', '{PolicyFacts.NotProductDefect}')) "
+                + $"OR (fact = '{PolicyFacts.ReplacementConditions}' AND outcome IN ('{PolicyFacts.Satisfied}', '{PolicyFacts.NotSatisfied}')) "
+                + $"OR (fact = '{PolicyFacts.ReplacementExclusions}' AND outcome IN ('{PolicyFacts.NotApplicable}', '{PolicyFacts.Applies}'))");
             t.HasCheckConstraint("ck_service_item_fact_confirmation_status",
                 $"status IN ({WarrantySql.In(SmartSolar.Modules.AfterSales.FactConfirmationStatuses.All)})");
         });

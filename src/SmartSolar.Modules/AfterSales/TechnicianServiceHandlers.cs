@@ -95,7 +95,8 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             if (assignment?.Status != AssignmentStatuses.Accepted || visit.Status != VisitStatuses.Scheduled) return Bad("Accept the visit first.");
             if (visit.CustomerConfirmationRequired && visit.CustomerConfirmedAt is null) return Bad("The customer has not confirmed this appointment yet.");
             if (now < visit.StartsAt - EarlyStart) return Bad("The visit cannot start this early.");
-            if (visit.Purpose == VisitPurposes.Repair && !(await data.ListItemsAsync(request.Id, false, token)).Any(i => i.Status == ItemStatuses.Authorized))
+            if (visit.Purpose == VisitPurposes.Repair && !(await data.ListItemsAsync(request.Id, false, token)).Any(i => i.Status == ItemStatuses.Authorized)
+                && !await HasBookedReturnAsync(request.Id, token))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaymentRequired, "No authorized work: chargeable items must be accepted and paid first.");
             visit.Status = VisitStatuses.InProgress;
             visit.StartedAt = now;
@@ -259,6 +260,14 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
         }, cancellationToken);
     }
 
+    /// <summary>A device of the request is ready to return and booked by the customer (a return visit has work even without an authorized item).</summary>
+    private async Task<bool> HasBookedReturnAsync(Guid requestId, CancellationToken token)
+    {
+        var receipts = await data.ListPickupReceiptsAsync(requestId, false, token);
+        return (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token))
+            .Any(i => i.Status == PickupItemStatuses.UnderRepair && i.ReturnReadyAt is not null && i.ReturnBookedAt is not null);
+    }
+
     /// <summary>
     /// Reports finished repair, rework or maintenance work (server time = completion time). Authorized items reported here become DONE;
     /// replacements are stored as PENDING_ACCEPTANCE assets (serial numbers must not clash). For paid repair work the repair warranty starts
@@ -338,10 +347,26 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                     await diagnosis.StartRepairWarrantiesAsync(items.Where(i => results.Any(r => r.ItemId == i.Id)), now, token);
                 var next = AfterSalesWorkflow.NextStatus(items);
                 if (next == ServiceRequestStatuses.PendingCustomerAcceptance) request.Outcome = ServiceOutcomes.Repaired;
+                // Every item declined because its device came back unrepaired (2026-12-12): not cancelled and never "repaired" — the customer confirms the
+                // receipt of the returned device(s), which closes the request as NOT_COMPLETED / RETURNED_UNREPAIRED.
+                var unrepaired = next == ServiceRequestStatuses.Cancelled
+                    ? (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token))
+                        .Where(i => i.Status == PickupItemStatuses.Returned && i.UnrepairedReturnAuthorizedAt is not null).ToList()
+                    : [];
+                if (unrepaired.Count > 0)
+                {
+                    request.Outcome = ServiceOutcomes.ReturnedUnrepaired;
+                    // Receipt already confirmed by the customer (before this report): closed at once.
+                    next = unrepaired.All(i => i.ReturnAcknowledgedAt is not null) ? ServiceRequestStatuses.NotCompleted : ServiceRequestStatuses.PendingCustomerAcceptance;
+                    if (next == ServiceRequestStatuses.NotCompleted) request.CompletedAt = now;
+                }
                 AfterSalesWorkflow.Move(data, request, next, technicianUserId, "work reported", now);
             }
             if (request.Status == ServiceRequestStatuses.PendingCustomerAcceptance)
-                AfterSalesHistory.Notify(data, request.CustomerUserId, "ACCEPTANCE_REQUESTED", $"{request.RequestNumber} is done. Please accept or reject the result.", now, request.Id);
+                AfterSalesHistory.Notify(data, request.CustomerUserId, "ACCEPTANCE_REQUESTED",
+                    request.Outcome == ServiceOutcomes.ReturnedUnrepaired
+                        ? $"{request.RequestNumber}: please confirm that you received the device(s) returned unrepaired."
+                        : $"{request.RequestNumber} is done. Please accept or reject the result.", now, request.Id);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
     }

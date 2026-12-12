@@ -16,7 +16,8 @@ public sealed record DiagnosisCorrectionInput(string? FaultCode, bool Unresolved
 public sealed record AssetWarrantyContextView(Guid AssetId, string AssetType, string Manufacturer, string Model, string? SerialNumber, int Quantity, string Status,
     string? PositionCode, Guid? ReplacesAssetId, Guid? ReplacedByAssetId, int? WarrantyMonths, DateTimeOffset? WarrantyStartsAt, DateTimeOffset? WarrantyEndsAt,
     string ContractWarrantyState, CustomerContracts.ContractWarrantyItemView? ContractWarranty, IReadOnlyList<ExtensionFact> WarrantyExtensions,
-    IReadOnlyList<PriorRepair> RepairWarranties, string? OffSiteStatus);
+    IReadOnlyList<PriorRepair> RepairWarranties, string? OffSiteStatus, int? ReplacementDurationMonths = null, DateTimeOffset? ReplacementEndsAt = null,
+    DateTimeOffset? NonOperationalSince = null);
 
 /// <summary>An item-level repair warranty: the repaired asset (or workmanship), fault, completed scope, dates and the policy snapshot it was committed under.</summary>
 public sealed record RepairWarrantyView(Guid ItemId, Guid? AssetId, string? FaultCode, string Description, string? CompletedScope, int? Months, DateTimeOffset? StartsAt,
@@ -25,7 +26,8 @@ public sealed record RepairWarrantyView(Guid ItemId, Guid? AssetId, string? Faul
 public sealed record ServiceItemDiagnosisView(Guid ItemId, Guid? AssetId, string Description, string? FaultCode, string? DiagnosisState, string? DiagnosisReviewNote,
     string? ObservedCondition, string? DiagnosedCause, string Coverage, string Status, string? RepairMethod, bool RepairMethodApproved, string? EligibilityResult,
     string? EligibilityWarrantyType, WarrantyEvaluation? Evaluation, int? RepairWarrantyMonths, DateTimeOffset? RepairWarrantyStartsAt, DateTimeOffset? RepairWarrantyEndsAt,
-    IReadOnlyList<string>? RequiredRemedies = null, IReadOnlyList<string>? PayableRemedies = null);
+    IReadOnlyList<string>? RequiredRemedies = null, IReadOnlyList<string>? PayableRemedies = null, string? ReplacementEligibilityResult = null,
+    ReplacementEligibility? ReplacementEvaluation = null);
 
 /// <summary>
 /// Everything a technician needs on an assigned visit to diagnose against the contract: installed equipment with the contractual warranty of each device,
@@ -42,6 +44,9 @@ public sealed record VisitWarrantyContextView(Guid VisitId, Guid RequestId, stri
 /// active, applicable fault code; the backend evaluates it against the contractual snapshots (never the mutable catalog) at the request's report time.
 /// A preview persists nothing; the evaluation is recomputed and stored at submission, at a correction and at the Manager's decision.
 /// </summary>
+/// <summary>Whether a device item is replaced free of charge now, under which contractual rule, with the stored evaluation.</summary>
+public sealed record FreeReplacementDecision(bool Entitled, string Basis, ReplacementEligibility? Evaluation);
+
 public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarrantyUnitOfWork warranty, WorkingCalendar calendar, TimeProvider time)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -77,6 +82,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             item.EligibilityPolicySnapshotId = null;
             item.EligibilityJson = null;
             item.EligibilityEvaluatedAt = null;
+            StoreReplacement(item, null);
         }
         else
         {
@@ -87,6 +93,8 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             item.FaultCode = fault.Code;
             item.DiagnosisState = DiagnosisStates.Classified;
             Store(item, await EvaluateAsync(request, asset, fault, token, item));
+            // Free replacement is evaluated on its own terms at diagnosis (and again at the Manager's approval of the replacement device).
+            StoreReplacement(item, asset is null ? null : await EvaluateReplacementAsync(request, item, asset, fault, token));
         }
         item.ObservedCondition = observed;
         item.DiagnosedCause = Text.Trim(cause, 1000);
@@ -141,6 +149,88 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             claim is null ? null : new DisasterFact(claim.Id, claim.Status, claim.DisasterType), confirmations);
         return WarrantyEligibilityEngine.Evaluate(input, time.GetUtcNow());
     }
+
+    /// <summary>
+    /// Free manufacturer replacement evaluation of a diagnosed device item (<see cref="ReplacementEligibilityEngine"/>): the device's own contractual
+    /// manufacturer snapshot, the replacement period computed from the ORIGINAL warranty start, the incident (report) time, the item's current replacement-fact
+    /// confirmations and the request's visit evidence. Null for an item without a device.
+    /// </summary>
+    public async Task<ReplacementEligibility?> EvaluateReplacementAsync(ServiceRequest request, ServiceItem item, InstalledAsset? asset, DiagnosticFault? fault,
+        CancellationToken token)
+    {
+        if (asset is null) return null;
+        var installation = await data.GetInstallationAsync(request.ProjectId, token);
+        var snapshot = asset.ContractWarrantyItemId is { } lineId ? (await warranty.ListContractItemsByIdsAsync([lineId], token)).FirstOrDefault() : null;
+        var confirmations = fault is null ? [] : (await data.ListFactConfirmationsAsync(item.Id, false, token))
+            .Where(f => f.Status == FactConfirmationStatuses.Current && f.FaultId == fault.Id)
+            .Select(f => new PolicyFactConfirmation(f.WarrantyType, f.PolicySnapshotId, f.Fact, f.Outcome)).ToList();
+        var hasEvidence = (await data.ListEvidenceAsync(request.Id, token)).Any(e => e.VisitId is not null);
+        var input = new ReplacementEvaluationInput(fault, item.DiagnosisState == DiagnosisStates.Classified && fault is not null, installation?.ContractId,
+            new EligibilityAsset(asset.Id, asset.AssetType, asset.Status, asset.SerialNumber, asset.WarrantyStartsAt, asset.WarrantyEndsAt, asset.ContractWarrantyItemId),
+            snapshot, ContractWarrantySchedule.ReplacementEndsAt(snapshot, asset.WarrantyStartsAt, calendar.TimeZone), request.CreatedAt, hasEvidence, confirmations);
+        return ReplacementEligibilityEngine.Evaluate(input, time.GetUtcNow());
+    }
+
+    /// <summary>
+    /// The authoritative free-replacement decision of a device item, re-evaluated now and stored (used at NOT_REPAIRED, the chargeable-replacement proposal
+    /// and the Manager's approval of the device):
+    /// <list type="bullet">
+    /// <item>MANUFACTURER coverage (or undecided) of a device whose contractual snapshot uses the INDEPENDENT model: ELIGIBLE under
+    /// <see cref="ReplacementEligibilityEngine"/> (replacement period from the original start, eligible fault, confirmed facts, evidence).</item>
+    /// <item>Everything signed under the previous rule (LEGACY_REMEDY_SCOPE snapshot or no snapshot) and the other warranty types (installation / repair
+    /// workmanship, warranty extension): the previous contractual rule, unchanged — the item is covered by a warranty and that warranty's remedy scope lists
+    /// REPLACEMENT (an unstructured legacy item covered by a warranty keeps its right).</item>
+    /// </list>
+    /// </summary>
+    public async Task<FreeReplacementDecision> FreeReplacementAsync(ServiceRequest request, ServiceItem item, CancellationToken token)
+    {
+        var asset = item.AssetId is { } assetId ? await data.FindAssetAsync(assetId, false, token) : null;
+        var fault = item.FaultId is { } faultId ? await warranty.FindFaultAsync(faultId, false, token) : null;
+        var evaluation = await EvaluateReplacementAsync(request, item, asset, fault, token);
+        var type = WarrantyTypeOf(item.Coverage);
+        if (evaluation?.Basis == ReplacementBases.Independent && (type == EvaluatedWarrantyTypes.Manufacturer || item.Coverage == ItemCoverages.Pending))
+        {
+            StoreReplacement(item, evaluation);
+            return new FreeReplacementDecision(evaluation.Result == EligibilityResults.Eligible, ReplacementBases.Independent, evaluation);
+        }
+        // Previous contractual rule (kept for contracts signed under it and for the non-manufacturer warranties).
+        var decided = item.Coverage != ItemCoverages.Pending;
+        var entitled = decided && OffSiteLabels.IsWarranty(item.Coverage) && LegacyRemedyCoversReplacement(item);
+        if (evaluation is not null)
+        {
+            var reasons = evaluation.ReasonCodes.ToList();
+            if (!decided) reasons.Add(ReplacementReasons.CoverageUndecided);
+            evaluation = evaluation with
+            {
+                Basis = ReplacementBases.LegacyRemedyScope, ReasonCodes = reasons,
+                Result = !decided ? evaluation.Result : entitled ? EligibilityResults.Eligible : EligibilityResults.NotEligible,
+                Explanation = !decided ? evaluation.Explanation
+                    : entitled ? $"Previous contractual rule: the item is covered by {item.Coverage} and its remedy includes replacement."
+                    : $"Previous contractual rule: the item's coverage ({item.Coverage}) does not include a free replacement.",
+            };
+        }
+        StoreReplacement(item, evaluation);
+        return new FreeReplacementDecision(entitled, ReplacementBases.LegacyRemedyScope, evaluation);
+    }
+
+    /// <summary>The previous rule (before 2026-12-12), unchanged: an unstructured legacy item, or the covering warranty's remedy scope lists REPLACEMENT.</summary>
+    public static bool LegacyRemedyCoversReplacement(ServiceItem item)
+    {
+        if (item.DiagnosisState is null || item.EligibilityJson is null) return true;
+        var evaluation = JsonSerializer.Deserialize<WarrantyEvaluation>(item.EligibilityJson, Json);
+        var type = WarrantyTypeOf(item.Coverage);
+        return evaluation?.Candidates.FirstOrDefault(c => c.WarrantyType == type)?.RemedyScope.Contains(RemedyScopes.Replacement) == true;
+    }
+
+    public static void StoreReplacement(ServiceItem item, ReplacementEligibility? evaluation)
+    {
+        item.ReplacementEligibilityResult = evaluation?.Result;
+        item.ReplacementEligibilityJson = evaluation is null ? null : JsonSerializer.Serialize(evaluation, Json);
+        item.ReplacementEligibilityEvaluatedAt = evaluation?.EvaluatedAt;
+    }
+
+    public static ReplacementEligibility? StoredReplacement(ServiceItem item)
+        => item.ReplacementEligibilityJson is { } json ? JsonSerializer.Deserialize<ReplacementEligibility>(json, Json) : null;
 
     public static void Store(ServiceItem item, WarrantyEvaluation evaluation)
     {
@@ -223,6 +313,18 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             var candidate = evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == type);
             if (candidate is null || candidate.Result == EligibilityResults.NotEligible)
                 return Refuse(AfterSalesErrorCodes.CoverageNotSupported, $"{coverage} is not supported by the contractual evaluation ({candidate?.Explanation ?? "no such warranty applies"}).");
+            // A free manufacturer REPLACEMENT under an INDEPENDENT snapshot needs its own eligibility (2026-12-12): never the coverage or REPLACEMENT in the
+            // remedy scope alone. A legacy snapshot keeps the previous rule.
+            if (type == EvaluatedWarrantyTypes.Manufacturer && method == RepairMethods.Replacement)
+            {
+                var replacement = await EvaluateReplacementAsync(request, item, asset, fault, token);
+                StoreReplacement(item, replacement);
+                // Contracts signed under the previous rule keep it (the remedy-scope logic below decides, as before).
+                if (replacement is { Basis: ReplacementBases.Independent } && replacement.Result != EligibilityResults.Eligible)
+                    return OperationResult<bool>.Fail(WarrantyErrorCodes.ReplacementNotEligible,
+                        $"Item {item.Id}: the device is not eligible for a free manufacturer replacement ({replacement?.Explanation ?? "no device"}): decide a repair method, "
+                        + "or confirm the missing replacement facts, or decide the replacement as CHARGEABLE.", new { replacement });
+            }
             if (candidate.Result == EligibilityResults.Eligible && Uncovered(candidate) is { Count: > 0 } notCovered)
             {
                 // Partial warranty: the uncovered remedies become the item's only payable part (REPAIR / LABOR quoted as labor, PARTS / an uncovered REPLACEMENT
@@ -394,7 +496,8 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
                 replacedBy.TryGetValue(a.Id, out var by) ? by : null, a.WarrantyMonths, Local(a.WarrantyStartsAt), Local(a.WarrantyEndsAt), state,
                 line is null ? null : CustomerContracts.ContractWarrantyItemView.From(line),
                 a.AssetType == AssetTypes.Panel ? await ExtensionsAsync(request, a, token) : [], repairs.Where(r => r.AssetId == a.Id).ToList(),
-                offSite.TryGetValue(a.Id, out var status) ? status : null));
+                offSite.TryGetValue(a.Id, out var status) ? status : null, line?.ReplacementDurationMonths,
+                Local(ContractWarrantySchedule.ReplacementEndsAt(line, a.WarrantyStartsAt, calendar.TimeZone)), Local(a.NonOperationalSince)));
         }
         var workmanship = schedule.FirstOrDefault(i => i.Category == WarrantyCategories.InstallationWorkmanship);
         return new VisitWarrantyContextView(visitId, request.Id, request.RequestNumber, request.Kind, request.Status, Local(request.CreatedAt)!.Value, request.ProjectId,
@@ -408,7 +511,11 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
         i.ObservedCondition, i.DiagnosedCause, i.Coverage, i.Status, i.RepairMethod, i.RepairMethodApprovedAt is not null, i.EligibilityResult, i.EligibilityWarrantyType,
         i.EligibilityJson is null ? null : JsonSerializer.Deserialize<WarrantyEvaluation>(i.EligibilityJson, Json), i.RepairWarrantyMonths, Local(i.RepairWarrantyStartsAt),
         Local(i.RepairWarrantyEndsAt),
-        i.DiagnosisState is null ? null : RequiredRemedies(i.RepairMethod, i), string.IsNullOrEmpty(i.ChargeableRemedies) ? null : ItemCoverages.ChargeableOf(i));
+        i.DiagnosisState is null ? null : RequiredRemedies(i.RepairMethod, i), string.IsNullOrEmpty(i.ChargeableRemedies) ? null : ItemCoverages.ChargeableOf(i),
+        i.ReplacementEligibilityResult, StoredReplacement(i) is { } r
+            ? r with { ReplacementStartsAt = Local(r.ReplacementStartsAt), ReplacementEndsAt = Local(r.ReplacementEndsAt), IncidentAt = Local(r.IncidentAt)!.Value,
+                EvaluatedAt = Local(r.EvaluatedAt)!.Value }
+            : null);
 
     /// <summary>Item-level repair warranties of earlier requests of the installation (the request itself excluded).</summary>
     private async Task<IReadOnlyList<PriorRepair>> PriorRepairsAsync(ServiceRequest request, CancellationToken token)
@@ -490,20 +597,57 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is closed.");
             var item = (await data.ListItemsAsync(requestId, true, token)).FirstOrDefault(i => i.Id == itemId);
             if (item is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.ItemNotFound, "Item was not found.");
-            if (item.Status != ItemStatuses.Open || item.Coverage != ItemCoverages.Pending || item.DiagnosisState != DiagnosisStates.Classified || item.FaultId is not { } faultId)
+            // Free-replacement facts (and the manufacturer evidence they rely on) may be confirmed after the coverage decision, e.g. while the device is off site:
+            // they decide only the replacement, never the item's coverage.
+            var replacementFact = PolicyFacts.Replacement.Contains(fact)
+                                  || fact == PolicyFacts.Evidence && type == EvaluatedWarrantyTypes.Manufacturer && item.Coverage != ItemCoverages.Pending;
+            if (replacementFact)
+            {
+                if (type != EvaluatedWarrantyTypes.Manufacturer) return Invalid("Replacement facts belong to the MANUFACTURER warranty.");
+                if (item.Status is ItemStatuses.Done or ItemStatuses.Declined || item.DiagnosisState != DiagnosisStates.Classified || item.FaultId is null
+                    || item.AssetId is null || item.Coverage is not (ItemCoverages.Pending or ItemCoverages.ManufacturerWarranty))
+                    return Bad("Replacement facts are confirmed on an open device item with a classified diagnosis, undecided or covered by the manufacturer warranty.");
+            }
+            else if (item.Status != ItemStatuses.Open || item.Coverage != ItemCoverages.Pending || item.DiagnosisState != DiagnosisStates.Classified || item.FaultId is null)
                 return Bad("Policy facts are confirmed on an open, undecided item with a classified diagnosis.");
+            var faultId = item.FaultId!.Value;
             var evidence = (await data.ListEvidenceAsync(requestId, token)).Select(e => e.Id).ToHashSet();
             if (evidenceIds.Any(id => !evidence.Contains(id))) return Invalid("Every evidence id must be an evidence row of this request.");
             if (fact == PolicyFacts.Evidence && outcome == PolicyFacts.Sufficient && evidenceIds.Count == 0)
                 return Invalid("Name the evidence rows that satisfy the policy's evidence requirement.");
             var fault = (await warranty.FindFaultAsync(faultId, false, token))!;
             var asset = item.AssetId is { } assetId ? await data.FindAssetAsync(assetId, false, token) : null;
-            var candidate = (await EvaluateAsync(request, asset, fault, token, item)).Candidates.FirstOrDefault(c => c.WarrantyType == type);
-            if (candidate?.PolicySnapshotId is not { } snapshotId)
-                return Bad($"No contractual {type} policy snapshot applies to this item: there is no policy fact to confirm.");
+            Guid snapshotId;
+            if (replacementFact)
+            {
+                // The device's own manufacturer snapshot (the one the replacement is decided on).
+                if (asset?.ContractWarrantyItemId is not { } lineId) return Bad("The device has no contractual manufacturer snapshot: there is no replacement fact to confirm.");
+                snapshotId = lineId;
+            }
+            else
+            {
+                var candidate = (await EvaluateAsync(request, asset, fault, token, item)).Candidates.FirstOrDefault(c => c.WarrantyType == type);
+                if (candidate?.PolicySnapshotId is not { } candidateSnapshot)
+                    return Bad($"No contractual {type} policy snapshot applies to this item: there is no policy fact to confirm.");
+                snapshotId = candidateSnapshot;
+            }
             var policy = (await warranty.ListContractItemsByIdsAsync([snapshotId], token)).FirstOrDefault();
-            var text = fact switch { PolicyFacts.Conditions => policy?.Conditions, PolicyFacts.Exclusions => policy?.Exclusions, _ => policy?.RequiredEvidence };
+            if (PolicyFacts.Replacement.Contains(fact) && policy?.ReplacementTermsModel != ReplacementTermsModels.Independent)
+                return Bad("The contract was signed under the previous replacement rule (remedy scope): it has no replacement facts to confirm.");
+            if (PolicyFacts.Replacement.Contains(fact) && policy!.ReplacementDurationMonths is null)
+                return Bad("The contractual manufacturer policy grants no free replacement: there is no replacement fact to confirm.");
+            var text = fact switch
+            {
+                PolicyFacts.Conditions => policy?.Conditions,
+                PolicyFacts.Exclusions => policy?.Exclusions,
+                PolicyFacts.ReplacementConditions => policy?.ReplacementConditions,
+                PolicyFacts.ReplacementExclusions => policy?.ReplacementExclusions,
+                PolicyFacts.DefectCause => "cause of the fault",
+                _ => policy?.RequiredEvidence,
+            };
             if (string.IsNullOrWhiteSpace(text)) return Bad($"The {type} policy snapshot states no {fact.ToLowerInvariant()}: nothing to confirm.");
+            if (fact == PolicyFacts.DefectCause && outcome == PolicyFacts.ProductDefect && evidenceIds.Count == 0)
+                return Invalid("Name the evidence rows that show a product / manufacturer defect.");
             var now = time.GetUtcNow();
             foreach (var previous in (await data.ListFactConfirmationsAsync(itemId, true, token))
                          .Where(f => f.Status == FactConfirmationStatuses.Current && f.WarrantyType == type && f.PolicySnapshotId == snapshotId && f.Fact == fact))
@@ -518,12 +662,15 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
                 EvidenceIds = evidenceIds.Count == 0 ? null : string.Join(",", evidenceIds), Reason = reason, ConfirmedByUserId = managerUserId, ConfirmedAt = now,
             });
             await data.SaveChangesAsync(token);   // the new confirmation is read back by the re-evaluation below
-            Store(item, await EvaluateAsync(request, asset, fault, token, item));
+            // A decided item keeps its recorded coverage evaluation; only the replacement evaluation follows a replacement fact.
+            if (item.Coverage == ItemCoverages.Pending) Store(item, await EvaluateAsync(request, asset, fault, token, item));
+            StoreReplacement(item, await EvaluateReplacementAsync(request, item, asset, fault, token));
             item.UpdatedAt = now;
             request.Revision++;
             request.UpdatedAt = now;
             AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "POLICY_FACT_CONFIRMED", managerUserId,
-                $"item {itemId}: {type} {fact} = {outcome} (policy snapshot {snapshotId}; evidence {evidenceIds.Count}); {reason}; evaluation now {item.EligibilityResult}", now);
+                $"item {itemId}: {type} {fact} = {outcome} (policy snapshot {snapshotId}; evidence {evidenceIds.Count}); {reason}; evaluation now {item.EligibilityResult}"
+                + $"; replacement {item.ReplacementEligibilityResult ?? "-"}", now);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
     }
@@ -535,6 +682,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
         if (fault is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.DiagnosisUnresolved, "The item's fault code is missing.");
         var asset = item.AssetId is { } assetId ? await data.FindAssetAsync(assetId, false, token) : null;
         Store(item, await EvaluateAsync(request, asset, fault, token, item));
+        StoreReplacement(item, await EvaluateReplacementAsync(request, item, asset, fault, token));
         return null;
     }
 

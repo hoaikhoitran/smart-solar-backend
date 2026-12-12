@@ -44,10 +44,31 @@ public static class ContractWarrantySchedule
         return items;
     }
 
-    /// <summary>A stable fingerprint of the schedule (part of what the Manager approves: a later change invalidates the approval).</summary>
+    /// <summary>
+    /// A stable fingerprint of the schedule (part of what the Manager approves: a later change invalidates the approval). The free-replacement model and terms
+    /// are appended only for INDEPENDENT lines, so the fingerprint of a legacy schedule (snapshotted before 2026-12-12) is unchanged.
+    /// </summary>
     public static string Fingerprint(IEnumerable<ContractWarrantyItem> items)
         => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("|", items.OrderBy(i => i.LineKey, StringComparer.Ordinal)
-            .Select(i => $"{i.LineKey};{i.Status};{i.PolicyId};{i.PolicyVersion};{i.DurationMonths};{i.Quantity}"))))).ToLowerInvariant();
+            .Select(i => $"{i.LineKey};{i.Status};{i.PolicyId};{i.PolicyVersion};{i.DurationMonths};{i.Quantity}" + ReplacementFingerprint(i)))))).ToLowerInvariant();
+
+    private static string ReplacementFingerprint(ContractWarrantyItem item)
+    {
+        if (item.ReplacementTermsModel != ReplacementTermsModels.Independent) return "";
+        if (item.ReplacementDurationMonths is not { } months) return ";RNONE";
+        var faults = string.Join(",", WarrantyEligibilityEngine.Faults(item).Where(f => f.ReplacementEligible).Select(f => f.Code).OrderBy(c => c, StringComparer.Ordinal));
+        var terms = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{item.ReplacementConditions}\u001f{item.ReplacementExclusions}")));
+        return $";R{months};{faults};{terms}";
+    }
+
+    /// <summary>
+    /// The end of the free-replacement period: the original warranty start plus the snapshotted replacement months (local calendar months, as every
+    /// warranty end). Null when the line has no replacement entitlement or the warranty start is not recorded yet. Computed, never stored.
+    /// </summary>
+    public static DateTimeOffset? ReplacementEndsAt(ContractWarrantyItem? item, DateTimeOffset? warrantyStartsAt, TimeZoneInfo zone)
+        => item?.ReplacementDurationMonths is { } months && warrantyStartsAt is { } start
+            ? TimeZoneInfo.ConvertTime(start, zone).AddMonths(months).ToUniversalTime()
+            : null;
 
     public static ContractWarrantyItem BuildItem(Guid contractId, string lineKey, int? lineNumber, Guid? productId, string? sku, string name, string? manufacturer,
         string? model, string? productType, decimal quantity, string category, WarrantyPolicy? policy, IReadOnlyList<WarrantyPolicyFault> links,
@@ -63,6 +84,8 @@ public static class ContractWarrantySchedule
             Id = Guid.NewGuid(), ContractId = contractId, LineKey = lineKey, LineNumber = lineNumber, ProductId = productId, Sku = sku, Name = name,
             Manufacturer = manufacturer, Model = model, ProductType = productType, Quantity = quantity, Category = category, CreatedAt = now,
             Status = policy is null ? ContractWarrantyItemStatuses.PolicyMissing : ContractWarrantyItemStatuses.Snapshotted,
+            // The policy version's model is copied as agreed: a legacy version keeps the previous replacement rule for this contract.
+            ReplacementTermsModel = policy?.ReplacementTermsModel ?? ReplacementTermsModels.Independent,
         };
         if (policy is null) return item;
         item.PolicyId = policy.Id;
@@ -77,8 +100,13 @@ public static class ContractWarrantySchedule
         item.RequiredEvidence = policy.RequiredEvidence;
         item.RemedyScope = policy.RemedyScope;
         item.SourceReference = policy.SourceReference;
+        item.ReplacementDurationMonths = policy.ReplacementDurationMonths;
+        item.ReplacementConditions = policy.ReplacementConditions;
+        item.ReplacementExclusions = policy.ReplacementExclusions;
         item.FaultsJson = JsonSerializer.Serialize(links.Where(l => l.PolicyId == policy.Id && faults.ContainsKey(l.FaultId))
-            .Select(l => faults[l.FaultId] is var f ? new SnapshotFault(f.Id, f.Code, f.Name, f.Description, l.Treatment) : null)
+            .Select(l => faults[l.FaultId] is var f
+                ? new SnapshotFault(f.Id, f.Code, f.Name, f.Description, l.Treatment, l.Treatment == FaultTreatments.Covered && l.ReplacementEligible)
+                : null)
             .OrderBy(f => f!.Code, StringComparer.Ordinal).ToList(), Json);
         return item;
     }

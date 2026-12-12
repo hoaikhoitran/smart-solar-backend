@@ -619,6 +619,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(40)")
                         .HasColumnName("financial_resolution_status");
 
+                    b.Property<DateTimeOffset?>("HandedBackAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("handed_back_at");
+
                     b.Property<string>("OriginalDisposition")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)")
@@ -747,9 +751,25 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("return_acknowledgement_note");
 
+                    b.Property<DateTimeOffset?>("ReturnBookedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("return_booked_at");
+
+                    b.Property<Guid?>("ReturnBookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("return_booking_id");
+
                     b.Property<Guid?>("ReturnPhotoEvidenceId")
                         .HasColumnType("uuid")
                         .HasColumnName("return_photo_evidence_id");
+
+                    b.Property<DateTimeOffset?>("ReturnPreferredStartsAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("return_preferred_starts_at");
+
+                    b.Property<DateTimeOffset?>("ReturnReadyAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("return_ready_at");
 
                     b.Property<Guid?>("ReturnSerialLabelEvidenceId")
                         .HasColumnType("uuid")
@@ -867,7 +887,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_equipment_pickup_item_financial_resolution", "financial_resolution_status IS NULL OR financial_resolution_status IN ('UNRESOLVED_PAID_REPAIR', 'REFUND_PENDING', 'REFUNDED', 'NO_REFUND_DUE', 'REQUIRES_FINANCIAL_REVIEW')");
 
-                            t.HasCheckConstraint("ck_equipment_pickup_item_not_repaired", "repair_outcome IS NULL OR repair_outcome <> 'NOT_REPAIRED' OR (replacement_required_at IS NOT NULL AND outcome_evidence_id IS NOT NULL AND original_disposition IS NOT NULL)");
+                            t.HasCheckConstraint("ck_equipment_pickup_item_not_repaired", "repair_outcome IS NULL OR repair_outcome <> 'NOT_REPAIRED' OR (outcome_evidence_id IS NOT NULL AND original_disposition IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_equipment_pickup_item_original_serial", "length(trim(original_serial_number)) > 0");
 
@@ -879,7 +899,9 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_equipment_pickup_item_replacement_funding", "replacement_funding IS NULL OR replacement_funding IN ('WARRANTY', 'PURCHASED')");
 
-                            t.HasCheckConstraint("ck_equipment_pickup_item_returned", "status NOT IN ('RETURNED', 'REPLACED') OR (returned_serial_number IS NOT NULL AND return_visit_id IS NOT NULL AND return_photo_evidence_id IS NOT NULL AND return_serial_label_evidence_id IS NOT NULL AND returned_by_user_id IS NOT NULL AND reinstalled_at IS NOT NULL AND repair_outcome IS NOT NULL)");
+                            t.HasCheckConstraint("ck_equipment_pickup_item_return_booking", "(return_booked_at IS NULL) = (return_preferred_starts_at IS NULL) AND (return_booked_at IS NULL) = (return_booking_id IS NULL) AND (return_booked_at IS NULL OR return_ready_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_equipment_pickup_item_returned", "status NOT IN ('RETURNED', 'REPLACED') OR (returned_serial_number IS NOT NULL AND return_visit_id IS NOT NULL AND return_photo_evidence_id IS NOT NULL AND return_serial_label_evidence_id IS NOT NULL AND returned_by_user_id IS NOT NULL AND (reinstalled_at IS NOT NULL OR unrepaired_return_authorized_at IS NOT NULL) AND repair_outcome IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_equipment_pickup_item_status", "status IN ('UNDER_REPAIR', 'RETURNED', 'REPLACED', 'CANCELLED')");
 
@@ -1335,6 +1357,11 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("contract_id");
 
+                    b.Property<string>("CoveredSerialNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("covered_serial_number");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -1598,6 +1625,19 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("repair_warranty_starts_at");
 
+                    b.Property<DateTimeOffset?>("ReplacementEligibilityEvaluatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("replacement_eligibility_evaluated_at");
+
+                    b.Property<string>("ReplacementEligibilityJson")
+                        .HasColumnType("text")
+                        .HasColumnName("replacement_eligibility_json");
+
+                    b.Property<string>("ReplacementEligibilityResult")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("replacement_eligibility_result");
+
                     b.Property<Guid>("ReportedByUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("reported_by_user_id");
@@ -1751,9 +1791,9 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("service_item_fact_confirmation", null, t =>
                         {
-                            t.HasCheckConstraint("ck_service_item_fact_confirmation_fact", "fact IN ('CONDITIONS', 'EXCLUSIONS', 'EVIDENCE')");
+                            t.HasCheckConstraint("ck_service_item_fact_confirmation_fact", "fact IN ('CONDITIONS', 'EXCLUSIONS', 'EVIDENCE', 'DEFECT_CAUSE', 'REPLACE_CONDITIONS', 'REPLACE_EXCLUSIONS')");
 
-                            t.HasCheckConstraint("ck_service_item_fact_confirmation_outcome", "(fact = 'CONDITIONS' AND outcome IN ('SATISFIED', 'NOT_SATISFIED')) OR (fact = 'EXCLUSIONS' AND outcome IN ('NOT_APPLICABLE', 'APPLIES')) OR (fact = 'EVIDENCE' AND outcome IN ('SUFFICIENT', 'INSUFFICIENT'))");
+                            t.HasCheckConstraint("ck_service_item_fact_confirmation_outcome", "(fact = 'CONDITIONS' AND outcome IN ('SATISFIED', 'NOT_SATISFIED')) OR (fact = 'EXCLUSIONS' AND outcome IN ('NOT_APPLICABLE', 'APPLIES')) OR (fact = 'EVIDENCE' AND outcome IN ('SUFFICIENT', 'INSUFFICIENT')) OR (fact = 'DEFECT_CAUSE' AND outcome IN ('PRODUCT_DEFECT', 'NOT_PRODUCT_DEFECT')) OR (fact = 'REPLACE_CONDITIONS' AND outcome IN ('SATISFIED', 'NOT_SATISFIED')) OR (fact = 'REPLACE_EXCLUSIONS' AND outcome IN ('NOT_APPLICABLE', 'APPLIES'))");
 
                             t.HasCheckConstraint("ck_service_item_fact_confirmation_status", "status IN ('CURRENT', 'SUPERSEDED')");
                         });
@@ -5792,6 +5832,15 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("model");
+
+                    b.Property<string>("NonOperationalReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("non_operational_reason");
+
+                    b.Property<DateTimeOffset?>("NonOperationalSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("non_operational_since");
 
                     b.Property<string>("PositionCode")
                         .HasMaxLength(50)
@@ -10695,6 +10744,28 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("remedy_scope");
 
+                    b.Property<string>("ReplacementConditions")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("replacement_conditions");
+
+                    b.Property<int?>("ReplacementDurationMonths")
+                        .HasColumnType("integer")
+                        .HasColumnName("replacement_duration_months");
+
+                    b.Property<string>("ReplacementExclusions")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("replacement_exclusions");
+
+                    b.Property<string>("ReplacementTermsModel")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("LEGACY_REMEDY_SCOPE")
+                        .HasColumnName("replacement_terms_model");
+
                     b.Property<string>("RequiredEvidence")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -10734,6 +10805,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_contract_warranty_item_category", "category IN ('MANUFACTURER', 'INSTALLATION_WORKMANSHIP', 'REPAIR_WORKMANSHIP')");
 
                             t.HasCheckConstraint("ck_contract_warranty_item_policy", "(status = 'SNAPSHOTTED') = (policy_id IS NOT NULL AND duration_months IS NOT NULL AND start_rule IS NOT NULL AND remedy_scope IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_contract_warranty_item_replacement", "(replacement_duration_months IS NULL AND replacement_conditions IS NULL AND replacement_exclusions IS NULL) OR (status = 'SNAPSHOTTED' AND category = 'MANUFACTURER' AND replacement_terms_model = 'INDEPENDENT' AND replacement_duration_months BETWEEN 1 AND 600)");
+
+                            t.HasCheckConstraint("ck_contract_warranty_item_replacement_model", "replacement_terms_model IN ('LEGACY_REMEDY_SCOPE', 'INDEPENDENT')");
 
                             t.HasCheckConstraint("ck_contract_warranty_item_status", "status IN ('SNAPSHOTTED', 'POLICY_MISSING')");
                         });
@@ -10877,6 +10952,28 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("remedy_scope");
 
+                    b.Property<string>("ReplacementConditions")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("replacement_conditions");
+
+                    b.Property<int?>("ReplacementDurationMonths")
+                        .HasColumnType("integer")
+                        .HasColumnName("replacement_duration_months");
+
+                    b.Property<string>("ReplacementExclusions")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("replacement_exclusions");
+
+                    b.Property<string>("ReplacementTermsModel")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("LEGACY_REMEDY_SCOPE")
+                        .HasColumnName("replacement_terms_model");
+
                     b.Property<string>("RequiredEvidence")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -10939,6 +11036,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_warranty_policy_provider", "provider IN ('MANUFACTURER', 'SMARTSOLAR')");
 
+                            t.HasCheckConstraint("ck_warranty_policy_replacement", "(replacement_duration_months IS NULL AND replacement_conditions IS NULL AND replacement_exclusions IS NULL) OR (category = 'MANUFACTURER' AND replacement_terms_model = 'INDEPENDENT' AND replacement_duration_months BETWEEN 1 AND 600)");
+
+                            t.HasCheckConstraint("ck_warranty_policy_replacement_model", "replacement_terms_model IN ('LEGACY_REMEDY_SCOPE', 'INDEPENDENT')");
+
                             t.HasCheckConstraint("ck_warranty_policy_start_rule", "start_rule IN ('INSTALLATION_ACCEPTANCE', 'MANUFACTURER_ACTIVATION', 'HANDOVER', 'REPAIR_COMPLETION')");
 
                             t.HasCheckConstraint("ck_warranty_policy_status", "status IN ('DRAFT', 'ACTIVE', 'RETIRED')");
@@ -10960,6 +11061,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("policy_id");
 
+                    b.Property<bool>("ReplacementEligible")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("replacement_eligible");
+
                     b.Property<string>("Treatment")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -10977,6 +11084,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.ToTable("warranty_policy_fault", null, t =>
                         {
+                            t.HasCheckConstraint("ck_warranty_policy_fault_replacement", "NOT replacement_eligible OR treatment = 'COVERED'");
+
                             t.HasCheckConstraint("ck_warranty_policy_fault_treatment", "treatment IN ('COVERED', 'EXCLUDED')");
                         });
                 });

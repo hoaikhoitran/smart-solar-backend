@@ -180,6 +180,7 @@ public sealed class ServiceCoverageAllocationConfiguration : IEntityTypeConfigur
         builder.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(30).IsRequired();
         builder.Property(x => x.UnitCount).HasColumnName("unit_count").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
+        builder.Property(x => x.CoveredSerialNumber).HasColumnName("covered_serial_number").HasMaxLength(100);
         builder.Property(x => x.EndedAt).HasColumnName("ended_at");
         builder.Property(x => x.TransferredToAllocationId).HasColumnName("transferred_to_allocation_id");
         builder.HasOne<ServiceCoverageAllocation>().WithMany().HasForeignKey(x => x.TransferredToAllocationId).OnDelete(DeleteBehavior.Restrict)
@@ -354,6 +355,9 @@ public sealed class ServiceItemConfiguration : IEntityTypeConfiguration<ServiceI
         builder.Property(x => x.EligibilityPolicySnapshotId).HasColumnName("eligibility_policy_snapshot_id");
         builder.Property(x => x.EligibilityJson).HasColumnName("eligibility_json");
         builder.Property(x => x.EligibilityEvaluatedAt).HasColumnName("eligibility_evaluated_at");
+        builder.Property(x => x.ReplacementEligibilityResult).HasColumnName("replacement_eligibility_result").HasMaxLength(20);
+        builder.Property(x => x.ReplacementEligibilityJson).HasColumnName("replacement_eligibility_json");
+        builder.Property(x => x.ReplacementEligibilityEvaluatedAt).HasColumnName("replacement_eligibility_evaluated_at");
         builder.Property(x => x.RepairMethod).HasColumnName("repair_method").HasMaxLength(20);
         builder.Property(x => x.RepairMethodApprovedByUserId).HasColumnName("repair_method_approved_by_user_id");
         builder.Property(x => x.RepairMethodApprovedAt).HasColumnName("repair_method_approved_at");

@@ -16,8 +16,15 @@ public sealed record CoverageAllocationView(Guid AllocationId, Guid AssetId, int
 /// <summary>Per kind: active panel units now, units already held (active, paid, reserved or queued terms), units that can still be bought.</summary>
 /// <param name="Blocker">Why no per-panel unit of this kind can be bought now (installation-wide term in force, bundled package not provisioned yet…).</param>
 /// <param name="RenewableSubscriptionIds">PANEL-scope terms of this kind that can be renewed now (one queued renewal each).</param>
+/// <param name="ActivePanelUnits">Eligible panel units of this kind (active, operational; warranty extension: serialised with a running warranty).</param>
+/// <param name="DefaultQuantity">The quantity of a purchase without selection: every eligible, uncovered unit (= <paramref name="AvailableUnits"/>); 0 when
+/// <paramref name="SelectionRequired"/>.</param>
+/// <param name="SelectionRequired">More eligible units than the contract's panel quantity: the covered panels must be selected (targetAssets).</param>
 public sealed record KindCapacityView(string Kind, int ActivePanelUnits, int HeldUnits, int AvailableUnits, string? Blocker,
-    IReadOnlyList<Guid> RenewableSubscriptionIds);
+    IReadOnlyList<Guid> RenewableSubscriptionIds, int DefaultQuantity = 0, bool SelectionRequired = false);
+
+/// <summary>An installed panel row that cannot be covered and why (NON_OPERATIONAL, PENDING_ACCEPTANCE, REPLACED).</summary>
+public sealed record ExcludedPanelView(Guid AssetId, string? SerialNumber, int Quantity, string Status, string Reason);
 
 public sealed record PanelUnitsView(string Kind, int HeldUnits, int AvailableUnits);
 
@@ -26,7 +33,8 @@ public sealed record PanelAssetView(Guid AssetId, string Manufacturer, string Mo
 
 /// <summary>What the customer can buy per panel for one installation (computed by the backend; the FE never guesses the quantity).</summary>
 public sealed record PanelEligibilityView(Guid ContractId, Guid? ProjectId, bool ContractFullyPaid, bool HandedOver, bool CanPurchase, string? Reason,
-    IReadOnlyList<PanelAssetView> Panels, IReadOnlyList<KindCapacityView> Kinds, IReadOnlyList<PackageView> PerPanelPackages);
+    IReadOnlyList<PanelAssetView> Panels, IReadOnlyList<KindCapacityView> Kinds, IReadOnlyList<PackageView> PerPanelPackages, int? ContractedPanelUnits = null,
+    IReadOnlyList<ExcludedPanelView>? ExcludedPanels = null);
 
 /// <summary>Staff view of a bundled package commitment and what it became.</summary>
 public sealed record BundledPackageView(Guid CommitmentId, Guid ContractId, string Kind, string PackageName, decimal UnitPrice, int Quantity, decimal TotalAmount,
@@ -162,6 +170,18 @@ public static async Task<string?> ConflictAsync(
 
     public static IEnumerable<InstalledAsset> ActivePanels(IEnumerable<InstalledAsset> assets)
         => assets.Where(a => a.AssetType == AssetTypes.Panel && a.Status == InstalledAssetStatuses.Active);
+
+    /// <summary>
+    /// Panels a per-panel package can be sold for (2026-12-12): ACTIVE panel rows that are not confirmed non-operational. A replaced original is REPLACED and a
+    /// replacement waiting for acceptance is PENDING_ACCEPTANCE, so an original and its replacement are never both counted; an accepted replacement counts.
+    /// </summary>
+    public static IEnumerable<InstalledAsset> SellablePanels(IEnumerable<InstalledAsset> assets)
+        => ActivePanels(assets).Where(a => a.NonOperationalSince is null);
+
+    /// <summary>Warranty extension: a serialised single panel whose catalog manufacturer warranty is recorded and still running.</summary>
+    public static bool CanExtendWarranty(InstalledAsset asset, DateTimeOffset now)
+        => asset.SerialNumber is not null && asset.Quantity == 1 && asset.WarrantySource == EquipmentWarrantySources.CatalogProduct
+           && asset.WarrantyStartsAt is not null && asset.WarrantyEndsAt is { } end && end > now;
 }
 
 /// <summary>
@@ -224,7 +244,7 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
             var allocations = panels.Select(a => new ServiceCoverageAllocation
             {
                 Id = Guid.NewGuid(), SubscriptionId = subscription.Id, ContractId = contractId, InstalledAssetId = a.Id, Kind = commitment.Kind, UnitCount = a.Quantity,
-                CreatedAt = now,
+                CreatedAt = now, CoveredSerialNumber = a.SerialNumber,
             }).ToList();
             if (await PanelCoverageRules.ConflictAsync(data, subscription, allocations, now, now, token) is { } conflict)
             {
@@ -318,6 +338,15 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
 
     // ================================================================== customer eligibility
 
+    /// <summary>Technician: the same per-panel capacity for an installation the technician serves (to order packages for its customer).</summary>
+    public async Task<OperationResult<PanelEligibilityView>> TechnicianEligibilityAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken)
+    {
+        var installation = await data.GetInstallationAsync(projectId, cancellationToken);
+        if (installation is null || !await data.IsTechnicianOfProjectAsync(technicianUserId, projectId, cancellationToken))
+            return OperationResult<PanelEligibilityView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
+        return await EligibilityAsync(installation.CustomerUserId, installation.ContractId, cancellationToken);
+    }
+
     /// <summary>Per-panel purchase capacity of an owned installation (read-only).</summary>
     public async Task<OperationResult<PanelEligibilityView>> EligibilityAsync(Guid customerUserId, Guid contractId, CancellationToken cancellationToken)
     {
@@ -336,23 +365,19 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
         if (reason is not null)
             return OperationResult<PanelEligibilityView>.Ok(new PanelEligibilityView(contractId, contract.ProjectId, paid, handedOver, false, reason, [], [], packages));
 
-        var panels = PanelCoverageRules.ActivePanels(await data.ListAssetsAsync(contract.ProjectId!.Value, false, cancellationToken)).ToList();
+        var assets = await data.ListAssetsAsync(contract.ProjectId!.Value, false, cancellationToken);
+        var panels = PanelCoverageRules.SellablePanels(assets).ToList();
+        var contracted = await data.GetContractedPanelUnitsAsync(contractId, cancellationToken);
+        var excluded = assets.Where(a => a.AssetType == AssetTypes.Panel && panels.All(p => p.Id != a.Id))
+            .Select(a => new ExcludedPanelView(a.Id, a.SerialNumber, a.Quantity, a.Status,
+                a.Status == InstalledAssetStatuses.Active ? "NON_OPERATIONAL" : a.Status)).ToList();
         var subscriptions = await data.ListSubscriptionsForContractAsync(contractId, false, cancellationToken);
         var commitments = await data.ListContractServicePackagesAsync(contractId, false, cancellationToken);
         var held = new Dictionary<string, Dictionary<Guid, int>>();
 
         var kinds = new List<KindCapacityView>();
 
-        bool CanExtendWarranty(InstalledAsset asset)
-        {
-            return asset.SerialNumber is not null &&
-                asset.Quantity == 1 &&
-                asset.WarrantySource ==
-                    EquipmentWarrantySources.CatalogProduct &&
-                asset.WarrantyStartsAt is not null &&
-                asset.WarrantyEndsAt is { } warrantyEnd &&
-                warrantyEnd > now;
-        }
+        bool CanExtendWarranty(InstalledAsset asset) => PanelCoverageRules.CanExtendWarranty(asset, now);
 
         foreach (var kind in ServicePackageKinds.All)
         {
@@ -381,7 +406,10 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
                 if (!subscriptions.Any(r => r.RenewsSubscriptionId == s.Id && r.Status is not (SubscriptionStatuses.Cancelled or SubscriptionStatuses.CheckoutExpired)))
                     if (kind != ServicePackageKinds.WarrantyExtension)
                         renewable.Add(s.Id);
-            kinds.Add(new KindCapacityView(kind, units, heldUnits, blocker is null ? units - heldUnits : 0, blocker, blocker is null ? renewable : []));
+            var available = blocker is null ? units - heldUnits : 0;
+            var selectionRequired = contracted is { } c && available > c;
+            kinds.Add(new KindCapacityView(kind, units, heldUnits, available, blocker, blocker is null ? renewable : [],
+                selectionRequired ? 0 : available, selectionRequired));
         }
         var assetViews = panels.Select(a => new PanelAssetView(a.Id, a.Manufacturer, a.Model, a.SerialNumber, a.SerialNumber is null, a.Quantity, a.PositionCode,
             ServicePackageKinds.All.Select(k =>
@@ -404,7 +432,7 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
 
             }).ToList())).ToList();
         return OperationResult<PanelEligibilityView>.Ok(new PanelEligibilityView(contractId, contract.ProjectId, paid, handedOver,
-            kinds.Any(k => k.AvailableUnits > 0 || k.RenewableSubscriptionIds.Count > 0), panels.Count == 0 ? "No active installed panel is registered." : null,
-            assetViews, kinds, packages));
+            kinds.Any(k => k.AvailableUnits > 0 || k.RenewableSubscriptionIds.Count > 0), panels.Count == 0 ? "No active, operational installed panel is registered." : null,
+            assetViews, kinds, packages, contracted, excluded));
     }
 }

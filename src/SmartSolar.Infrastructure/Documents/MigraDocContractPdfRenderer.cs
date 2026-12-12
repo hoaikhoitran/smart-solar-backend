@@ -119,6 +119,15 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             if (w.Exclusions is { } x) Row(g, "Loại trừ khác", x);
             if (w.RequiredEvidence is { } ev) Row(g, "Bằng chứng cần có", ev);
             Row(g, "Phạm vi khắc phục", w.RemedyScope.Count == 0 ? "-" : string.Join(", ", w.RemedyScope));
+            // Free manufacturer replacement (2026-12-12): its own period from the same warranty start; shown only when the snapshot agreed one.
+            if (w.ReplacementDurationMonths is { } replacement)
+            {
+                Row(g, "Đổi mới miễn phí", $"{replacement} tháng kể từ ngày bắt đầu bảo hành (độc lập với thời hạn bảo hành)");
+                Row(g, "Lỗi được đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => $"{f.Code} – {f.Name}")) : "-");
+                if (w.ReplacementConditions is { } rc) Row(g, "Điều kiện đổi mới", rc);
+                if (w.ReplacementExclusions is { } rx) Row(g, "Loại trừ đổi mới", rx);
+            }
+            else if (w.Category == "MANUFACTURER" && w.Status != "POLICY_MISSING" && w.ReplacementTermsModel == "INDEPENDENT") Row(g, "Đổi mới miễn phí", "Không áp dụng");
         }
 
         Heading(section, "6. Điều khoản hợp đồng");

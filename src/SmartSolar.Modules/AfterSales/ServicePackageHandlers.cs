@@ -22,9 +22,11 @@ public sealed record PackageInput(string? Kind, string? Name, string? Descriptio
 /// </summary>
 /// <param name="PaymentMethod">ONLINE (PayOS, default) or CASH (a pending cash attempt confirmed by a Manager/Admin): with the SIGNED contract
 /// (one cash payment for the installation and the packages) or, for a PAID contract, the packages alone.</param>
-/// <param name="Quantity">PER_PANEL packages: number of panel units (optional; when given it must equal Σ <paramref name="TargetAssets"/> units).</param>
-/// <param name="TargetAssets">PER_PANEL packages: the active installed panel rows and units to protect (from the eligibility endpoint). Not allowed for
-/// PER_INSTALLATION_LEGACY packages.</param>
+/// <param name="Quantity">PER_PANEL packages: number of panel units. Omitted with <paramref name="TargetAssets"/> = every eligible panel of the contract (the
+/// default); a lower number requires <paramref name="TargetAssets"/> naming the covered panels; when given it must equal Σ units. Never above the contract's
+/// panel quantity nor the eligible panels.</param>
+/// <param name="TargetAssets">PER_PANEL packages: the covered panel rows and units (eligible = active, operational; warranty extension: serialised with a running
+/// manufacturer warranty). A count-based lot is covered whole (identify the panels first to cover part of it). Not allowed for PER_INSTALLATION_LEGACY packages.</param>
 /// <param name="RenewsSubscriptionId">PER_PANEL renewal of one of the customer's PANEL-scope terms (one package only): the new term starts when it ends
 /// (continuous renewal, no new waiting period); targets default to its still-active panels.</param>
 
@@ -429,7 +431,23 @@ public sealed class ServicePackageHandlers(
     /// Buys packages for an installation contract and returns the PayOS checkout. The price and benefits are frozen now; nothing is granted
     /// until the payment is verified. A second term of a kind may be bought only as the next (non-overlapping) renewal, one at a time.
     /// </summary>
-    public async Task<OperationResult<PurchaseView>> PurchaseAsync(Guid customerUserId, PurchaseInput input, CancellationToken cancellationToken)
+    /// <summary>
+    /// Technician (2026-12-12): orders per-panel disaster protection or warranty extension for the customer of an installation the technician serves, with the
+    /// default quantity (every eligible panel of the contract) or fewer selected panels. Same rules, server-side pricing and payment as the customer's purchase
+    /// (PayOS link for the customer, or CASH confirmed by the technician on <c>…/package-payments/{attemptId}/cash/confirm</c>).
+    /// </summary>
+    public async Task<OperationResult<PurchaseView>> PurchaseForCustomerAsync(Guid technicianUserId, Guid projectId, PurchaseInput input, CancellationToken cancellationToken)
+    {
+        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
+        if (installation is null) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
+        if (input.IncludeContract || input.MaintenancePackageId is not null || (input.DisasterPackageId is null) == (input.WarrantyExtensionPackageId is null))
+            return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ValidationFailed,
+                "Order exactly one per-panel package: disasterPackageId or warrantyExtensionPackageId (no contract payment or maintenance).");
+        return await PurchaseAsync(installation.CustomerUserId, input with { ContractId = installation.ContractId }, cancellationToken, technicianUserId);
+    }
+
+    public async Task<OperationResult<PurchaseView>> PurchaseAsync(Guid customerUserId, PurchaseInput input, CancellationToken cancellationToken,
+        Guid? orderedByUserId = null)
     {
         var method = string.IsNullOrWhiteSpace(input.PaymentMethod) ? PaymentMethods.Online : input.PaymentMethod.Trim().ToUpperInvariant();
         if (method is not (PaymentMethods.Online or PaymentMethods.Cash))
@@ -449,17 +467,16 @@ public sealed class ServicePackageHandlers(
             return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.InvalidState, "The installation was cancelled.");
 
 
+    // Warranty extension (2026-12-12): per panel for one or more eligible panels, bought on its own (no contract line, other package or renewal).
     if (input.WarrantyExtensionPackageId is not null &&
         (input.IncludeContract ||
         input.MaintenancePackageId is not null ||
         input.DisasterPackageId is not null ||
-        input.RenewsSubscriptionId is not null ||
-        input.TargetAssets is not { Count: 1 } ||
-        input.TargetAssets[0].Units != 1))
+        input.RenewsSubscriptionId is not null))
     {
         return OperationResult<PurchaseView>.Fail(
             AfterSalesErrorCodes.ValidationFailed,
-            "Buy warranty extension separately for one panel.");
+            "Buy warranty extension separately (no contract payment, other package or renewal in the same purchase).");
     }
 
 var packages = new List<ServicePackage>();
@@ -597,6 +614,16 @@ if (packages.Count == 0)
             if (panelPlan.Count > 0)
             {
                 await data.LockContractAsync(input.ContractId, token);
+                // Eligibility is revalidated under the lock before the payment attempt exists: a panel replaced, pending acceptance or confirmed broken
+                // meanwhile is never charged.
+                var sellable = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(contract.ProjectId!.Value, false, token)).ToDictionary(a => a.Id);
+                foreach (var allocation in panelPlan.Values.SelectMany(p => p.Allocations))
+                    if (!sellable.TryGetValue(allocation.InstalledAssetId, out var still) || still.Quantity < allocation.UnitCount
+                        || allocation.Kind == ServicePackageKinds.WarrantyExtension && !PanelCoverageRules.CanExtendWarranty(still, now))
+                    {
+                        panelRefused = true;
+                        return $"Panel {allocation.InstalledAssetId} is no longer eligible for {allocation.Kind}; reload the eligible panels and try again.";
+                    }
                 foreach (var subscription in subscriptions.Where(s => s.CoverageScope == CoverageScopes.Panel))
                 {
                     var from = await PanelTermStartAsync(subscription, now, token);
@@ -624,7 +651,7 @@ if (packages.Count == 0)
             {
                 subscription.CurrentPaymentAttemptId = attemptId;
                 data.Add(subscription);
-                AfterSalesHistory.Record(data, EventSubjects.Subscription, subscription.Id, "PURCHASED", customerUserId,
+                AfterSalesHistory.Record(data, EventSubjects.Subscription, subscription.Id, "PURCHASED", orderedByUserId ?? customerUserId,
                     subscription.CoverageScope == CoverageScopes.Panel
                         ? $"{subscription.PackageName}: {subscription.UnitPrice:0} VND × {subscription.CoveredUnits} panels = {subscription.Price:0} VND, {subscription.DurationMonths} months"
                           + (subscription.RenewsSubscriptionId is { } renews ? $", renews {renews}" : "")
@@ -665,41 +692,25 @@ if (packages.Count == 0)
             return Fail(AfterSalesErrorCodes.ValidationFailed, "A renewal names exactly one package.");
 
         var commitments = await data.ListContractServicePackagesAsync(contract.ContractId, false, cancellationToken);
-        var panels = PanelCoverageRules.ActivePanels(await data.ListAssetsAsync(projectId, false, cancellationToken)).ToDictionary(a => a.Id);
+        // 2026-12-12: only sellable panels (active, not confirmed non-operational) can be covered; the contract quantity is the upper bound and the default.
+        var panels = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(projectId, false, cancellationToken)).ToDictionary(a => a.Id);
+        var contracted = await data.GetContractedPanelUnitsAsync(contract.ContractId, cancellationToken);
         var plan = new Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>();
         foreach (var package in packages)
         {
             if (commitments.Any(c => c.Kind == package.Kind && c.Status is ContractServicePackageStatuses.Committed or ContractServicePackageStatuses.ReconciliationRequired))
                 return Fail(AfterSalesErrorCodes.TermOverlap,
                     $"The {package.Kind} package included in the installation contract is not provisioned yet (reconciliation pending); it is not sold again.");
+            if (package.Kind == ServicePackageKinds.DisasterProtection && contracted is null)
+                return Fail(AfterSalesErrorCodes.InvalidState,
+                    "The contracted panel quantity cannot be determined for this contract; staff must record it before disaster protection can be sold.",
+                    new { contractedUnits = (int?)null });
+            // Panels this kind can cover: warranty extension also needs a serialised panel with a running catalog manufacturer warranty.
+            var eligible = package.Kind == ServicePackageKinds.WarrantyExtension
+                ? panels.Values.Where(a => PanelCoverageRules.CanExtendWarranty(a, now)).ToDictionary(a => a.Id)
+                : panels;
+            var eligibleUnits = eligible.Values.Sum(a => a.Quantity);
             var targets = input.TargetAssets?.ToList();
-            var fullContract = package.Kind == ServicePackageKinds.DisasterProtection;
-            if (fullContract)
-            {
-                // Full-contract disaster protection (2026-12-10): the backend covers every active panel unit of the installation; the customer never
-                // picks panels or a partial quantity. The installed units must match the contracted panel quantity when the contract states one.
-                var full = panels.Values.Select(a => new AssetUnitsInput(a.Id, a.Quantity)).ToList();
-                var installed = full.Sum(t => t.Units);
-                if (installed == 0)
-                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "The installation has no active installed panel to protect.");
-                var contracted = await data.GetContractedPanelUnitsAsync(contract.ContractId, cancellationToken);
-                if (contracted is null)
-                    return Fail(AfterSalesErrorCodes.InvalidState,
-                        "The contracted panel quantity cannot be determined for this contract; staff must record it before disaster protection can be sold.",
-                        new { contractedUnits = (int?)null, installedUnits = installed });
-                if (contracted != installed)
-                    return Fail(AfterSalesErrorCodes.InvalidState,
-                        $"The contract states {contracted} panel(s) but {installed} active panel unit(s) are registered; staff must reconcile the installed equipment first.",
-                        new { contractedUnits = contracted, installedUnits = installed });
-                var only = packages.Count == 1;
-                if (only && targets is { Count: > 0 } && !SameUnits(targets, full))
-                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
-                        "Disaster protection covers every panel of the contract; do not select panels or a partial quantity.", new { requiredUnits = installed });
-                if (only && input.Quantity is { } q && q != installed)
-                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"Disaster protection covers all {installed} panel unit(s) of the contract.",
-                        new { requiredUnits = installed });
-                targets = full;
-            }
             Guid? renews = null;
             if (input.RenewsSubscriptionId is { } renewedId)
             {
@@ -711,57 +722,66 @@ if (packages.Count == 0)
                     return Fail(AfterSalesErrorCodes.InvalidState, "Only a per-panel term of the same kind that is in force can be renewed; otherwise buy new coverage.");
                 renews = renewed.Id;
                 var renewedAllocations = await data.ListCoverageAllocationsAsync([renewed.Id], cancellationToken);
-                targets ??= renewedAllocations.Where(a => panels.ContainsKey(a.InstalledAssetId)).Select(a => new AssetUnitsInput(a.InstalledAssetId, a.UnitCount)).ToList();
+                targets ??= renewedAllocations.Where(a => a.EndedAt is null && eligible.ContainsKey(a.InstalledAssetId))
+                    .Select(a => new AssetUnitsInput(a.InstalledAssetId, a.UnitCount)).ToList();
                 foreach (var t in targets)
                     if (renewedAllocations.Where(a => a.InstalledAssetId == t.AssetId).Sum(a => a.UnitCount) < t.Units)
                         return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "A renewal covers only panels of the renewed term.", new { assetId = t.AssetId });
             }
             if (targets is not { Count: > 0 })
-                return Fail(AfterSalesErrorCodes.PricingUnitMismatch,
-                    $"{package.Name} is priced per panel: give targetAssets (panel rows and units) from GET /api/customers/me/after-sales/contracts/{{contractId}}/panel-coverage.");
+            {
+                // Default: every eligible panel unit of the contract not already covered by a term of this kind (the contract's panel quantity minus broken,
+                // replaced, ineligible or already-covered panels). A lower quantity names the covered panels (targetAssets) — the backend never picks which
+                // panels are left out.
+                var held = await PanelCoverageRules.HeldUnitsAsync(data, contract.ContractId, package.Kind, now, [], now, cancellationToken);
+                var available = eligible.Values.Select(a => (Asset: a, Units: a.Quantity - Math.Min(a.Quantity, held.GetValueOrDefault(a.Id)))).Where(x => x.Units > 0).ToList();
+                var availableUnits = available.Sum(x => x.Units);
+                if (availableUnits == 0)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"No eligible, uncovered panel of this installation remains for {package.Name}.",
+                        new { contractedUnits = contracted, eligibleUnits, availableUnits });
+                if (contracted is { } c0 && availableUnits > c0)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                        $"{availableUnits} eligible panel unit(s) are registered but the contract states {c0}: select the covered panels (targetAssets).",
+                        new { contractedUnits = contracted, eligibleUnits, availableUnits });
+                if (input.Quantity is { } wantedUnits && wantedUnits != availableUnits)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                        $"To cover {wantedUnits} of the {availableUnits} available panel unit(s), select the covered panels (targetAssets).",
+                        new { contractedUnits = contracted, eligibleUnits, availableUnits });
+                targets = available.Select(x => new AssetUnitsInput(x.Asset.Id, x.Units)).ToList();
+            }
             if (targets.GroupBy(t => t.AssetId).Any(g => g.Count() > 1))
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "Name each panel row once.");
             var allocations = new List<ServiceCoverageAllocation>();
             foreach (var t in targets)
             {
-
-    if (!panels.TryGetValue(t.AssetId, out var asset))
-        return Fail(
-            AfterSalesErrorCodes.PanelSelectionInvalid,
-            "Only active installed panels of this installation can be protected.",
-            new { assetId = t.AssetId });
-
-    // Warranty extension validation
-    if (package.Kind == ServicePackageKinds.WarrantyExtension)
-    {
-        if (asset.SerialNumber is null ||
-            asset.Quantity != 1 ||
-            asset.WarrantySource != EquipmentWarrantySources.CatalogProduct ||
-            asset.WarrantyStartsAt is null ||
-            asset.WarrantyEndsAt is not { } warrantyEnd ||
-            warrantyEnd <= now)
-        {
-            return Fail(
-                AfterSalesErrorCodes.InvalidState,
-                "The panel must have a valid manufacturer warranty.",
-                new { assetId = t.AssetId });
-        }
-    }
-
-    if (t.Units < 1 || t.Units > asset.Quantity)
-        return Fail(
-            AfterSalesErrorCodes.PanelSelectionInvalid,
-            $"Units of {PanelCoverageRules.Describe(asset)} must be between 1 and {asset.Quantity}.",
-            new { assetId = t.AssetId });
-
+                if (!panels.TryGetValue(t.AssetId, out var asset))
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                        "Only active, operational installed panels of this installation can be covered (not replaced, pending acceptance or confirmed broken).",
+                        new { assetId = t.AssetId });
+                if (!eligible.ContainsKey(asset.Id))
+                    return Fail(AfterSalesErrorCodes.InvalidState, "The panel must have a valid manufacturer warranty.", new { assetId = t.AssetId });
+                if (t.Units < 1 || t.Units > asset.Quantity)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"Units of {PanelCoverageRules.Describe(asset)} must be between 1 and {asset.Quantity}.",
+                        new { assetId = t.AssetId });
+                // A count-based lot is covered whole or not at all: covering part of it would not say which panels are covered. Identify the actual devices
+                // first (existing device identification on a visit), then select them.
+                // A renewal continues the renewed term's allocation as it is (an older partial-lot allocation included).
+                if (asset.SerialNumber is null && t.Units != asset.Quantity && renews is null)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                        $"{PanelCoverageRules.Describe(asset)} has no serial numbers: cover the whole lot, or identify the panels to cover first (device identification).",
+                        new { assetId = t.AssetId, lotQuantity = asset.Quantity });
                 allocations.Add(new ServiceCoverageAllocation
                 {
                     Id = Guid.NewGuid(), ContractId = contract.ContractId, InstalledAssetId = asset.Id, Kind = package.Kind, UnitCount = t.Units, CreatedAt = now,
+                    CoveredSerialNumber = asset.SerialNumber,
                 });
             }
             var units = allocations.Sum(a => a.UnitCount);
-            if (!fullContract && input.Quantity is { } quantity && quantity != units)
+            if (input.Quantity is { } quantity && quantity != units)
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"quantity ({quantity}) must equal the units of targetAssets ({units}).");
+            if (contracted is { } c && units > c)
+                return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"The contract states {c} panel(s): at most {c} panel unit(s) can be covered.",
+                    new { contractedUnits = c, requestedUnits = units });
             plan[package.Id] = (allocations, units, renews);
         }
         return OperationResult<Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>>.Ok(plan);
@@ -863,9 +883,6 @@ if (packages.Count == 0)
            && await data.IsTechnicianOfProjectAsync(technicianUserId, projectId, cancellationToken)
             ? installation
             : null;
-
-    private static bool SameUnits(IReadOnlyList<AssetUnitsInput> a, IReadOnlyList<AssetUnitsInput> b)
-        => a.GroupBy(t => t.AssetId).Select(g => (g.Key, g.Sum(t => t.Units))).OrderBy(x => x.Key).SequenceEqual(b.Select(t => (t.AssetId, t.Units)).OrderBy(x => x.AssetId));
 
     public async Task<IReadOnlyList<SubscriptionView>> ListForCustomerAsync(Guid customerUserId, CancellationToken cancellationToken)
     {
