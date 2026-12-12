@@ -428,6 +428,31 @@ public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers p
         => RetiredCashReceipt("Technician: POST /api/technicians/me/after-sales/projects/{projectId}/package-payments/{attemptId}/cash/confirm");
 }
 
+/// <summary>
+/// Technician (2026-12-12): per-panel package orders for the customer of an installation the technician serves — eligible panels and default quantity, then the
+/// order (server-side price = unit price × covered panel units).
+/// </summary>
+[ApiController]
+[Route("api/technicians/me/after-sales/projects/{projectId:guid}")]
+[Authorize(Roles = RoleCodes.Technician)]
+[RequireFeature(FeatureOptions.InstallationWorkflow)]
+public sealed class TechnicianPackageOrdersController(ServicePackageHandlers packages, PanelCoverageService coverage) : OperationResultControllerBase
+{
+    [HttpGet("panel-coverage")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PanelCoverage(Guid projectId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await coverage.TechnicianEligibilityAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
+
+    [HttpPost("package-orders")]
+    [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
+    public async Task<IActionResult> Order(Guid projectId, [FromBody] TechnicianPackageOrderRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await packages.PurchaseForCustomerAsync(user, projectId, new PurchaseInput(Guid.Empty, null, body.DisasterPackageId, false, body.PaymentMethod,
+                body.Quantity, body.TargetAssets?.Select(t => new AssetUnitsInput(t.AssetId, t.Units)).ToList(), body.RenewsSubscriptionId,
+                body.WarrantyExtensionPackageId), cancellationToken), StatusCodes.Status201Created)
+            : UnauthorizedFailure();
+}
+
 [ApiController]
 [Route("api/technicians/me/after-sales/visits")]
 [Authorize(Roles = RoleCodes.Technician)]
@@ -695,7 +720,10 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
                 cancellationToken))
             : UnauthorizedFailure();
 
-    /// <summary>The device is back at the company: REPAIRED or NOT_REPAIRED (nothing is charged automatically).</summary>
+    /// <summary>
+    /// The off-site result: REPAIRED (device back, ready to return: the customer books the return) or NOT_REPAIRED (recorded with evidence; no automatic
+    /// replacement — free replacement only when eligible and approved; nothing is charged automatically).
+    /// </summary>
     // Business V3 role split: the Manager confirms technical repair outcomes.
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("pickup-items/{pickupItemId:guid}/outcome")]
@@ -706,7 +734,10 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
                 body.OriginalDisposition), cancellationToken))
             : UnauthorizedFailure();
 
-    /// <summary>Approves a manufacturer replacement of an off-site device, with the manufacturer's evidence (verified SERVICE_EVIDENCE file uploaded by the approver).</summary>
+    /// <summary>
+    /// Approves the replacement device of an off-site device, with supporting evidence (verified SERVICE_EVIDENCE file uploaded by the approver). Free only when
+    /// the replacement eligibility re-evaluated now is ELIGIBLE (409 WARRANTY_REPLACEMENT_NOT_ELIGIBLE otherwise), or a paid chargeable replacement item.
+    /// </summary>
     // Business V3 role split: the Manager approves manufacturer replacements.
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("pickup-items/{pickupItemId:guid}/replacement")]
@@ -714,7 +745,7 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
     public async Task<IActionResult> PickupReplacement(Guid pickupItemId, [FromBody] ReplacementApprovalRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
             ? Respond(await pickups.ApproveReplacementAsync(user, pickupItemId, new ReplacementApprovalInput(body.Manufacturer, body.Model, body.SerialNumber,
-                body.Specifications, body.Reason, body.EvidenceFileId, body.ProductId), cancellationToken))
+                body.Specifications, body.Reason, body.EvidenceFileId, body.ProductId, body.ReadyForReturn), cancellationToken))
             : UnauthorizedFailure();
 
     /// <summary>Per-panel packages bundled into installation contracts and their state (COMMITTED, PROVISIONED, RECONCILIATION_REQUIRED, DISCARDED). Paged.</summary>

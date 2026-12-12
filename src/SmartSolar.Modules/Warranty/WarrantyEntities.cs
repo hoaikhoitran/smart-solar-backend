@@ -89,6 +89,25 @@ public sealed class WarrantyPolicy
     /// <summary>Where the terms come from (document name, version, URL…): the policy is never invented.</summary>
     public string? SourceReference { get; set; }
 
+    /// <summary>
+    /// How this version grants a free replacement (<see cref="ReplacementTermsModels"/>). Versions that existed before 2026-12-12 are
+    /// <see cref="ReplacementTermsModels.LegacyRemedyScope"/> (REPLACEMENT in the remedy scope, the previous rule); every version created or edited since is
+    /// <see cref="ReplacementTermsModels.Independent"/>.
+    /// </summary>
+    public string ReplacementTermsModel { get; set; } = ReplacementTermsModels.Independent;
+
+    /// <summary>
+    /// INDEPENDENT model only: the free manufacturer replacement period, independent of <see cref="DurationMonths"/> (2026-12-12), in months from the same
+    /// warranty start (never persisted as dates). Null under the INDEPENDENT model = the policy intentionally grants no free replacement. MANUFACTURER only.
+    /// </summary>
+    public int? ReplacementDurationMonths { get; set; }
+
+    /// <summary>Conditions the manufacturer sets for a free replacement (confirmed by a Manager with evidence before approval).</summary>
+    public string? ReplacementConditions { get; set; }
+
+    /// <summary>Exclusions of the free replacement (a Manager confirms that none applies before approval).</summary>
+    public string? ReplacementExclusions { get; set; }
+
     public string Status { get; set; } = null!;
     public Guid CreatedByUserId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
@@ -109,6 +128,9 @@ public sealed class WarrantyPolicyFault
     public Guid PolicyId { get; set; }
     public Guid FaultId { get; set; }
     public string Treatment { get; set; } = null!;
+
+    /// <summary>A COVERED fault the manufacturer replaces (instead of repairing) within the replacement period. Never true for an EXCLUDED fault.</summary>
+    public bool ReplacementEligible { get; set; }
 }
 
 public static class FaultTreatments
@@ -204,13 +226,36 @@ public sealed class ContractWarrantyItem
     public string? RemedyScope { get; set; }
     public string? SourceReference { get; set; }
 
+    // ---- free replacement terms copied from the same policy version; never back-filled from the catalog.
+    /// <summary>
+    /// Copied from the policy version. <see cref="ReplacementTermsModels.LegacyRemedyScope"/> (every snapshot taken before 2026-12-12, and snapshots of
+    /// policy versions that existed then): the free-replacement right is the previous contractual rule (REPLACEMENT in <see cref="RemedyScope"/> of the
+    /// covering warranty). <see cref="ReplacementTermsModels.Independent"/>: only <see cref="ReplacementDurationMonths"/> and replacement-eligible faults
+    /// grant it; a null duration means "intentionally no free replacement".
+    /// </summary>
+    public string ReplacementTermsModel { get; set; } = ReplacementTermsModels.Independent;
+    public int? ReplacementDurationMonths { get; set; }
+    public string? ReplacementConditions { get; set; }
+    public string? ReplacementExclusions { get; set; }
+
     /// <summary>JSON array of <see cref="SnapshotFault"/>: every covered and excluded fault with the code, name and description of that time.</summary>
     public string FaultsJson { get; set; } = "[]";
 
     public DateTimeOffset CreatedAt { get; set; }
 }
 
-public sealed record SnapshotFault(Guid FaultId, string Code, string Name, string? Description, string Treatment);
+/// <param name="ReplacementEligible">Copied from the policy-fault link; false in snapshots taken before replacement terms existed (nothing is inferred).</param>
+public sealed record SnapshotFault(Guid FaultId, string Code, string Name, string? Description, string Treatment, bool ReplacementEligible = false);
+
+/// <summary>How a policy version / contract snapshot grants a free manufacturer replacement.</summary>
+public static class ReplacementTermsModels
+{
+    /// <summary>Before 2026-12-12: free replacement when the covering warranty's remedy scope lists REPLACEMENT (kept for every contract signed under it).</summary>
+    public const string LegacyRemedyScope = "LEGACY_REMEDY_SCOPE";
+    /// <summary>Since 2026-12-12: an explicit replacement period from the original warranty start and replacement-eligible faults (none = no free replacement).</summary>
+    public const string Independent = "INDEPENDENT";
+    public static readonly IReadOnlyList<string> All = [LegacyRemedyScope, Independent];
+}
 
 public static class ContractWarrantyItemStatuses
 {
@@ -233,4 +278,5 @@ public static class WarrantyErrorCodes
     public const string PolicyImmutable = "WARRANTY_POLICY_IMMUTABLE";
     public const string StaleRevision = "WARRANTY_STALE_REVISION";
     public const string InvalidState = "WARRANTY_INVALID_STATE";
+    public const string ReplacementNotEligible = "WARRANTY_REPLACEMENT_NOT_ELIGIBLE";
 }

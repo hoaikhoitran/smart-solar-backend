@@ -73,8 +73,9 @@ public sealed class EquipmentPickupItem
     public DateTimeOffset? ReceivedBackAt { get; set; }
     public string? ProgressNote { get; set; }
 
-    // ---- unsuccessful repair (owner rule 2026-12-08): SmartSolar starts the replacement itself, the customer chooses nothing
-    /// <summary>When NOT_REPAIRED was recorded and the internal replacement handling started (kept after the replacement is approved).</summary>
+    // ---- unsuccessful repair. Until 2026-12-12 NOT_REPAIRED started a replacement automatically; since then it is only recorded (free replacement needs its own
+    // eligibility and a Manager's approval; otherwise a chargeable replacement or an unrepaired return).
+    /// <summary>History only: when an earlier NOT_REPAIRED started the (retired) automatic replacement handling. No longer written.</summary>
     public DateTimeOffset? ReplacementRequiredAt { get; set; }
 
     /// <summary>The manufacturer's / workshop's evidence that the repair failed (a SERVICE_EVIDENCE row of the request).</summary>
@@ -122,6 +123,17 @@ public sealed class EquipmentPickupItem
     /// with the customer happens outside the system. The other values are history of the retired refund rule (before 2026-12-12).</summary>
     public string? FinancialResolutionStatus { get; set; }
 
+    // ---- customer-controlled return (2026-12-12)
+    /// <summary>The device to return (repaired original, approved replacement or unrepaired original) is physically at SmartSolar: the customer may book.</summary>
+    public DateTimeOffset? ReturnReadyAt { get; set; }
+    /// <summary>The customer booked the return appointment (preferred time); a staff member schedules the visit with the existing dispatch.</summary>
+    public DateTimeOffset? ReturnBookedAt { get; set; }
+    /// <summary>One return appointment: every device the customer booked together carries the same id (one visit returns them all).</summary>
+    public Guid? ReturnBookingId { get; set; }
+    public DateTimeOffset? ReturnPreferredStartsAt { get; set; }
+    /// <summary>When the technician handed the device back on site (any return; <see cref="ReinstalledAt"/> only for a reinstalled working device).</summary>
+    public DateTimeOffset? HandedBackAt { get; set; }
+
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
@@ -168,8 +180,8 @@ public static class OffSiteRepairOutcomes
     /// <summary>Set only by the Manager's replacement approval.</summary>
     public const string ReplacedByManufacturer = "REPLACED_BY_MANUFACTURER";
     /// <summary>
-    /// The repair failed: SmartSolar starts the replacement handling at once (no customer decision); the device is not returned unrepaired. A Manager then
-    /// approves the actual replacement device (outcome becomes <see cref="ReplacedByManufacturer"/>).
+    /// The repair failed (recorded with evidence). Nothing follows automatically (2026-12-12): a Manager approves a free replacement only when the device is
+    /// eligible (<see cref="Warranty.ReplacementEligibilityEngine"/>), otherwise proposes a chargeable replacement or authorizes the unrepaired return.
     /// </summary>
     public const string NotRepaired = "NOT_REPAIRED";
     public static readonly IReadOnlyList<string> All = [Repaired, ReplacedByManufacturer, NotRepaired];
@@ -213,6 +225,8 @@ public static class ReplacementBlockers
     public const string AwaitingReplacementDevice = "AWAITING_REPLACEMENT_DEVICE";
     /// <summary>Not warranty-covered (chargeable / disaster support): who pays for a replacement is not defined; a Manager must resolve it outside this flow.</summary>
     public const string FinancialEligibilityUnresolved = "FINANCIAL_ELIGIBILITY_UNRESOLVED";
+    /// <summary>Repair failed and no free replacement is eligible (yet): a Manager confirms the replacement facts, proposes a chargeable replacement or authorizes the unrepaired return.</summary>
+    public const string ResolutionRequired = "RESOLUTION_REQUIRED";
 }
 
 public static class EquipmentPickupLimits

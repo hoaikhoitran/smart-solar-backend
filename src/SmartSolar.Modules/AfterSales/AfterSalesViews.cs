@@ -48,7 +48,19 @@ public sealed record PickupItemView(Guid PickupItemId, Guid AssetId, Guid Servic
     string PhysicalCondition, string ReportedFault, Guid EquipmentPhotoEvidenceId, Guid SerialLabelEvidenceId, string Status, string? Label, string Coverage,
     string? RepairOutcome, DateTimeOffset? ReceivedBackAt, string? ProgressNote, PickupReplacementView? Replacement, string? ReturnedSerialNumber,
     Guid? ReturnPhotoEvidenceId, Guid? ReturnSerialLabelEvidenceId, DateTimeOffset? ReinstalledAt, Guid? ReplacementAssetId,
-    DateTimeOffset? ReplacementRequiredAt = null, Guid? OutcomeEvidenceId = null, string? OriginalDisposition = null, string? ReplacementBlocker = null);
+    DateTimeOffset? ReplacementRequiredAt = null, Guid? OutcomeEvidenceId = null, string? OriginalDisposition = null, string? ReplacementBlocker = null,
+    string? ReplacementFunding = null, string? ReplacementEligibilityResult = null, DateTimeOffset? UnrepairedReturnAuthorizedAt = null,
+    string? UnrepairedReturnReason = null, DateTimeOffset? ReturnReadyAt = null, DateTimeOffset? ReturnBookedAt = null, DateTimeOffset? ReturnPreferredStartsAt = null,
+    DateTimeOffset? HandedBackAt = null, DateTimeOffset? ReturnAcknowledgedAt = null, string? ReturnKind = null, bool CanBookReturn = false,
+    bool ReturnReceiptConfirmationRequired = false, Guid? ReturnBookingId = null, string? ReplacementBasis = null);
+
+/// <summary>What the customer gets back from an off-site repair (derived): the repaired original, the approved replacement, or the original unrepaired.</summary>
+public static class ReturnKinds
+{
+    public const string RepairedOriginal = "REPAIRED_ORIGINAL";
+    public const string Replacement = "REPLACEMENT";
+    public const string UnrepairedOriginal = "UNREPAIRED_ORIGINAL";
+}
 
 /// <summary>
 /// One installed equipment row for staff lookup (Sales / Manager / Admin, read-only): identity, product, installation / contract / customer / site
@@ -72,7 +84,8 @@ public sealed record ServiceRequestSummary(Guid RequestId, string RequestNumber,
 /// <summary>An installed row: a serialised device (<see cref="SerialNumber"/> set, <see cref="Quantity"/> 1) or a lot confirmed by count (<see cref="SerialNumber"/> null).</summary>
 public sealed record AssetView(Guid AssetId, string AssetType, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, string Status,
     Guid? ReplacesAssetId, Guid? ServiceRequestId, string? Specifications, int? WarrantyMonths = null, string? WarrantySource = null,
-    DateTimeOffset? WarrantyStartsAt = null, DateTimeOffset? WarrantyEndsAt = null, int Quantity = 1, string? OffSiteStatus = null, string? OffSiteLabel = null);
+    DateTimeOffset? WarrantyStartsAt = null, DateTimeOffset? WarrantyEndsAt = null, int Quantity = 1, string? OffSiteStatus = null, string? OffSiteLabel = null,
+    DateTimeOffset? NonOperationalSince = null, string? NonOperationalReason = null);
 
 /// <summary>Customer view of one installation's after-sales coverage. <see cref="WarrantyStatus"/> is one of <see cref="InstallationWarrantyStatuses"/>.</summary>
 public sealed record WarrantyView(Guid ProjectId, DateTimeOffset? HandoverAt, int? WarrantyMonths, DateTimeOffset? WarrantyEndsAt, bool UnderWarranty,
@@ -165,15 +178,19 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         var receipts = await data.ListPickupReceiptsAsync(r.Id, false, token);
         if (receipts.Count == 0) return [];
         var items = (await data.ListPickupItemsAsync(receipts.Select(x => x.Id).ToList(), false, token)).ToLookup(i => i.ReceiptId);
-        var coverage = (await data.ListItemsAsync(r.Id, false, token)).ToDictionary(i => i.Id, i => i.Coverage);
+        var serviceItems = (await data.ListItemsAsync(r.Id, false, token)).ToDictionary(i => i.Id);
+        var coverage = serviceItems.ToDictionary(p => p.Key, p => p.Value.Coverage);
         var visits = (await data.ListVisitsAsync(r.Id, false, token)).ToDictionary(v => v.Id);
+        // A scheduled / started visit returns the ready devices: no separate booking meanwhile.
+        var openVisit = visits.Values.Any(v => v.Status is VisitStatuses.Scheduled or VisitStatuses.InProgress);
         var technicians = receipts.Select(x => visits.TryGetValue(x.VisitId, out var v) ? v.TechnicianUserId : null).OfType<Guid>().Distinct().ToList();
         var names = await data.GetUserNamesAsync(technicians, token);
         var address = await data.GetSiteAddressAsync(r.PropertySiteId, token);
         return receipts.Select(x =>
         {
             var technician = visits.TryGetValue(x.VisitId, out var visit) && visit.TechnicianUserId is { } t ? t : Guid.Empty;
-            var devices = items[x.Id].Select(i => PickupItem(i, coverage.GetValueOrDefault(i.ServiceItemId) ?? ItemCoverages.Pending, x.Status, forStaff)).ToList();
+            var devices = items[x.Id].Select(i => PickupItem(i, coverage.GetValueOrDefault(i.ServiceItemId) ?? ItemCoverages.Pending, x.Status, forStaff,
+                serviceItems.TryGetValue(i.ServiceItemId, out var serviceItem) ? serviceItem : null, openVisit)).ToList();
             return new PickupReceiptView(x.Id, x.ReceiptNumber, r.Id, r.RequestNumber, x.VisitId, r.CustomerUserId, r.ProjectId, r.PropertySiteId,
                 address, technician, names.GetValueOrDefault(technician), x.Purpose, x.DestinationType, x.DestinationName, x.ManufacturerReference, L(x.ExpectedReturnAt),
                 x.Notes, x.Status, L(x.PickedUpAt), L(x.TechnicianAcknowledgedAt), L(x.CustomerAcknowledgedAt), x.CustomerAcknowledgementNote, L(x.CancelledAt),
@@ -181,7 +198,13 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         }).ToList();
     }
 
-    private PickupItemView PickupItem(EquipmentPickupItem i, string coverage, string receiptStatus, bool forStaff)
+    private PickupItemView PickupItem(EquipmentPickupItem i, string coverage, string receiptStatus, bool forStaff, ServiceItem? serviceItem = null,
+        bool openVisit = false)
+        => PickupItem(i, coverage, receiptStatus, forStaff, serviceItem?.ReplacementEligibilityResult, openVisit,
+            serviceItem is null ? null : WarrantyDiagnosisService.StoredReplacement(serviceItem)?.Basis);
+
+    private PickupItemView PickupItem(EquipmentPickupItem i, string coverage, string receiptStatus, bool forStaff, string? replacementEligibility, bool openVisit,
+        string? replacementBasis)
         => new(i.Id, i.AssetId, i.ServiceItemId, i.OriginalManufacturer, i.OriginalModel, i.OriginalSerialNumber, i.PhysicalCondition, i.ReportedFault,
             i.EquipmentPhotoEvidenceId, i.SerialLabelEvidenceId, i.Status, OffSiteLabel(i.Status, receiptStatus, coverage), coverage, i.RepairOutcome, L(i.ReceivedBackAt),
             i.ProgressNote,
@@ -189,9 +212,30 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
                 i.ReplacementSpecifications, i.ReplacementReason!, i.ReplacementEvidenceId!.Value, forStaff ? i.ReplacementApprovedByUserId : null, L(i.ReplacementApprovedAt!.Value)),
             i.ReturnedSerialNumber, i.ReturnPhotoEvidenceId, i.ReturnSerialLabelEvidenceId, L(i.ReinstalledAt), i.ReplacementAssetId,
             L(i.ReplacementRequiredAt), i.OutcomeEvidenceId, i.OriginalDisposition,
-            i.ReplacementRequiredAt is not null && i.ReplacementSerialNumber is null && i.Status == PickupItemStatuses.UnderRepair
+            Blocker(i, replacementEligibility, coverage), i.ReplacementFunding, replacementEligibility, L(i.UnrepairedReturnAuthorizedAt), i.UnrepairedReturnReason,
+            L(i.ReturnReadyAt), L(i.ReturnBookedAt), L(i.ReturnPreferredStartsAt), L(i.HandedBackAt), L(i.ReturnAcknowledgedAt), ReturnKind(i),
+            i.Status == PickupItemStatuses.UnderRepair && receiptStatus == PickupReceiptStatuses.Confirmed && i.ReturnReadyAt is not null && i.ReturnBookedAt is null
+                && !openVisit,
+            i.Status == PickupItemStatuses.Returned && i.UnrepairedReturnAuthorizedAt is not null && i.ReturnAcknowledgedAt is null, i.ReturnBookingId, replacementBasis);
+
+    /// <summary>Why a failed repair is not resolved yet (2026-12-12): an eligible free replacement waits for the device; otherwise a Manager decides.</summary>
+    private static string? Blocker(EquipmentPickupItem i, string? replacementEligibility, string coverage)
+        => i.Status != PickupItemStatuses.UnderRepair || i.RepairOutcome != OffSiteRepairOutcomes.NotRepaired || i.ReplacementSerialNumber is not null
+           || i.UnrepairedReturnAuthorizedAt is not null ? null
+            : replacementEligibility == Warranty.EligibilityResults.Eligible ? ReplacementBlockers.AwaitingReplacementDevice
+            : i.ReplacementServiceItemId is not null ? ReplacementBlockers.FinancialEligibilityUnresolved
+            // A failure recorded before 2026-12-12 (replacement handling already started, not re-evaluated yet): the previous blocker.
+            : replacementEligibility is null && i.ReplacementRequiredAt is not null
                 ? OffSiteLabels.IsWarranty(coverage) ? ReplacementBlockers.AwaitingReplacementDevice : ReplacementBlockers.FinancialEligibilityUnresolved
-                : null);
+            : ReplacementBlockers.ResolutionRequired;
+
+    private static string? ReturnKind(EquipmentPickupItem i) => i.RepairOutcome switch
+    {
+        OffSiteRepairOutcomes.Repaired => ReturnKinds.RepairedOriginal,
+        OffSiteRepairOutcomes.ReplacedByManufacturer => ReturnKinds.Replacement,
+        OffSiteRepairOutcomes.NotRepaired when i.UnrepairedReturnAuthorizedAt is not null => ReturnKinds.UnrepairedOriginal,
+        _ => null,
+    };
 
     /// <summary>Customer label of a device that is off site: only once the customer acknowledged the pickup (before that it is still on site).</summary>
     public static string? OffSiteLabel(string itemStatus, string receiptStatus, string coverage)
@@ -237,7 +281,8 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
 
     public static AssetView Asset(InstalledAsset a)
         => new(a.Id, a.AssetType, a.Manufacturer, a.Model, a.SerialNumber, a.PositionCode, a.Status, a.ReplacesAssetId, a.ServiceRequestId, a.Specifications,
-            a.WarrantyMonths, a.WarrantySource, a.WarrantyStartsAt, a.WarrantyEndsAt, a.Quantity);
+            a.WarrantyMonths, a.WarrantySource, a.WarrantyStartsAt, a.WarrantyEndsAt, a.Quantity, NonOperationalSince: a.NonOperationalSince,
+            NonOperationalReason: a.NonOperationalReason);
 
     public async Task<SubscriptionView> SubscriptionAsync(ServiceSubscription s, CancellationToken token)
     {

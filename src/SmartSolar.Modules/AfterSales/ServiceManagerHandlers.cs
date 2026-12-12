@@ -101,7 +101,14 @@ public sealed class ServiceManagerHandlers(
             return Fail(AfterSalesErrorCodes.InvalidState, "The technician is waiting on site to repair during this visit; they continue or finish it first.");
         if (openVisit?.Status == VisitStatuses.InProgress) return Fail(AfterSalesErrorCodes.InvalidState, "The technician already started this visit.");
         var purpose = openVisit?.Purpose ?? PurposeFor(request);
+        // Customer-controlled equipment return (2026-12-12): a visit whose only work is returning off-site devices is scheduled only for devices the customer
+        // booked (never automatically); a booked return can be scheduled while other items of the request still wait for a decision.
+        var returns = await ReturnStateAsync(request, cancellationToken);
+        if (purpose is null && returns.Booked && !ServiceRequestStatuses.IsFinal(request.Status)) purpose = VisitPurposes.Repair;
         if (purpose is null) return Fail(AfterSalesErrorCodes.InvalidState, $"A {request.Status} request does not need a visit now.");
+        if (openVisit is null && purpose == VisitPurposes.Repair && returns.OnlyReturns && !returns.Booked)
+            return Fail(AfterSalesErrorCodes.ReturnNotBooked,
+                "The remaining work is returning off-site devices: the customer books the return once the device is ready (it is never scheduled automatically).");
         var reason = Text.Trim(input.Reason, 500);
         if (openVisit is not null && reason is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A reason is required to move a scheduled visit.");
         if (input.CompanyCaused && reason is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "Record why SmartSolar has to reschedule.");
@@ -224,6 +231,21 @@ public sealed class ServiceManagerHandlers(
         {
             return Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.");
         }
+    }
+
+    /// <summary>
+    /// Off-site return state of a request: <c>Booked</c> = a device ready to return was booked by the customer; <c>OnlyReturns</c> = every open authorized item
+    /// is the work of a device still off site (its own item or its purchased replacement item), i.e. a repair visit would only return devices.
+    /// </summary>
+    private async Task<(bool Booked, bool OnlyReturns)> ReturnStateAsync(ServiceRequest request, CancellationToken token)
+    {
+        var receipts = (await data.ListPickupReceiptsAsync(request.Id, false, token)).Where(r => r.Status == PickupReceiptStatuses.Confirmed).ToList();
+        if (receipts.Count == 0) return (false, false);
+        var offSite = (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token)).Where(i => i.Status == PickupItemStatuses.UnderRepair).ToList();
+        if (offSite.Count == 0) return (false, false);
+        var linked = offSite.Select(i => i.ServiceItemId).Concat(offSite.Where(i => i.ReplacementServiceItemId is not null).Select(i => i.ReplacementServiceItemId!.Value)).ToHashSet();
+        var open = (await data.ListItemsAsync(request.Id, false, token)).Where(i => i.Status == ItemStatuses.Authorized).ToList();
+        return (offSite.Any(i => i.ReturnReadyAt is not null && i.ReturnBookedAt is not null), open.All(i => linked.Contains(i.Id)));
     }
 
     /// <summary>The visit purpose a request needs in its current status (null: no visit needed now).</summary>

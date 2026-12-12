@@ -80,11 +80,15 @@ public sealed class EquipmentPickupItemConfiguration : IEntityTypeConfiguration<
             // A returned device was verified on site: serial typed, two photos, the visit and the technician.
             t.HasCheckConstraint("ck_equipment_pickup_item_returned",
                 $"status NOT IN ('{PickupItemStatuses.Returned}', '{PickupItemStatuses.Replaced}') OR (returned_serial_number IS NOT NULL AND return_visit_id IS NOT NULL "
-                + "AND return_photo_evidence_id IS NOT NULL AND return_serial_label_evidence_id IS NOT NULL AND returned_by_user_id IS NOT NULL AND reinstalled_at IS NOT NULL "
-                + "AND repair_outcome IS NOT NULL)");
-            // An unsuccessful repair starts the replacement handling with the evidence and the original device's disposition.
+                + "AND return_photo_evidence_id IS NOT NULL AND return_serial_label_evidence_id IS NOT NULL AND returned_by_user_id IS NOT NULL "
+                + "AND (reinstalled_at IS NOT NULL OR unrepaired_return_authorized_at IS NOT NULL) AND repair_outcome IS NOT NULL)");
+            // An unsuccessful repair is recorded with the evidence and the original device's disposition (no automatic replacement since 2026-12-12).
             t.HasCheckConstraint("ck_equipment_pickup_item_not_repaired",
-                $"repair_outcome IS NULL OR repair_outcome <> '{OffSiteRepairOutcomes.NotRepaired}' OR (replacement_required_at IS NOT NULL AND outcome_evidence_id IS NOT NULL AND original_disposition IS NOT NULL)");
+                $"repair_outcome IS NULL OR repair_outcome <> '{OffSiteRepairOutcomes.NotRepaired}' OR (outcome_evidence_id IS NOT NULL AND original_disposition IS NOT NULL)");
+            // A return is booked only once the device is ready to return.
+            t.HasCheckConstraint("ck_equipment_pickup_item_return_booking",
+                "(return_booked_at IS NULL) = (return_preferred_starts_at IS NULL) AND (return_booked_at IS NULL) = (return_booking_id IS NULL) "
+                + "AND (return_booked_at IS NULL OR return_ready_at IS NOT NULL)");
             t.HasCheckConstraint("ck_equipment_pickup_item_replaced",
                 $"(status = '{PickupItemStatuses.Replaced}') = (replacement_asset_id IS NOT NULL) "
                 + $"AND (status <> '{PickupItemStatuses.Replaced}' OR repair_outcome = '{OffSiteRepairOutcomes.ReplacedByManufacturer}')");
@@ -132,6 +136,11 @@ public sealed class EquipmentPickupItemConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.ReturnAcknowledgedAt).HasColumnName("return_acknowledged_at");
         builder.Property(x => x.ReturnAcknowledgementNote).HasColumnName("return_acknowledgement_note").HasMaxLength(500);
         builder.Property(x => x.FinancialResolutionStatus).HasColumnName("financial_resolution_status").HasMaxLength(40);
+        builder.Property(x => x.ReturnReadyAt).HasColumnName("return_ready_at");
+        builder.Property(x => x.ReturnBookedAt).HasColumnName("return_booked_at");
+        builder.Property(x => x.ReturnBookingId).HasColumnName("return_booking_id");
+        builder.Property(x => x.ReturnPreferredStartsAt).HasColumnName("return_preferred_starts_at");
+        builder.Property(x => x.HandedBackAt).HasColumnName("handed_back_at");
         builder.HasOne<ServiceItem>().WithMany().HasForeignKey(x => x.ReplacementServiceItemId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_equipment_pickup_item_replacement_service_item");
         builder.HasIndex(x => x.ReplacementServiceItemId).IsUnique().HasFilter("replacement_service_item_id IS NOT NULL")

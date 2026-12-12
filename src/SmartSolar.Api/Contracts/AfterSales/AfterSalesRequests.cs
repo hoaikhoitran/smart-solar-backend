@@ -14,8 +14,9 @@ public sealed record OneTimeMaintenanceRequest(Guid ProjectId, DateTimeOffset Pr
 /// Buys packages for a contract. <c>paymentMethod</c>: <c>ONLINE</c> (default, PayOS checkout) or <c>CASH</c> (only with <c>includeContract: true</c>:
 /// one cash payment for the installation and the packages, confirmed by a Manager/Admin with <c>POST /api/contracts/{id}/payments/cash/confirm</c>).
 /// </summary>
-/// <param name="Quantity">PER_PANEL packages only: panel units (must equal Σ targetAssets units when given).</param>
-/// <param name="TargetAssets">PER_PANEL packages only: installed panel rows and units to protect.</param>
+/// <param name="Quantity">PER_PANEL packages only: panel units. Omitted (no targetAssets) = every eligible panel of the contract; a lower quantity needs
+/// targetAssets; must equal Σ targetAssets units when both are given.</param>
+/// <param name="TargetAssets">PER_PANEL packages only: the covered panel rows and units (eligible panels only; a lot without serials is covered whole).</param>
 /// <param name="RenewsSubscriptionId">PER_PANEL renewal of a per-panel term in force (one package).</param>
 
 public sealed record PurchaseRequest(
@@ -30,6 +31,13 @@ public sealed record PurchaseRequest(
     Guid? WarrantyExtensionPackageId = null);
 
 public sealed record PurchaseTargetAssetRequest(Guid AssetId, int Units);
+
+/// <summary>
+/// Technician order of ONE per-panel package for the installation's customer (2026-12-12): disaster protection or warranty extension. Quantity / targetAssets as
+/// in <see cref="PurchaseRequest"/>; paymentMethod ONLINE (PayOS link for the customer) or CASH (confirmed by the technician).
+/// </summary>
+public sealed record TechnicianPackageOrderRequest(Guid? DisasterPackageId, Guid? WarrantyExtensionPackageId, string? PaymentMethod = null, int? Quantity = null,
+    IReadOnlyList<PurchaseTargetAssetRequest>? TargetAssets = null, Guid? RenewsSubscriptionId = null);
 
 // ---- Technician
 public sealed record VisitResponseRequest(bool Accept, string? Reason);
@@ -109,4 +117,4 @@ public sealed record DeviceIdentificationRequest(Guid LotAssetId, string? Serial
 public sealed record SerialCheckRequest(string? SerialNumber, string? Manufacturer);
 public sealed record OffSiteTrackingRequest(string? ManufacturerReference, DateTimeOffset? ExpectedReturnAt, int ExpectedRevision);
 public sealed record ReplacementApprovalRequest(string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, string? Reason, Guid? EvidenceFileId,
-    Guid? ProductId = null);
+    Guid? ProductId = null, bool? ReadyForReturn = null);

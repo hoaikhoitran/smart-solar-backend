@@ -18,10 +18,11 @@ namespace SmartSolar.Api.Controllers;
 
 public sealed record FaultRequest(string? Code, string? Name, string? Description, IReadOnlyList<string>? AppliesTo, string? DiagnosticConditions, bool? IsActive,
     int? ExpectedRevision);
-public sealed record PolicyFaultRequest(string? FaultCode, string? Treatment);
+public sealed record PolicyFaultRequest(string? FaultCode, string? Treatment, bool? ReplacementEligible = null);
 public sealed record PolicyRequest(string? Category, Guid? ProductId, string? Provider, string? ProviderName, int? DurationMonths, string? StartRule,
     string? Conditions, string? Exclusions, string? RequiredEvidence, IReadOnlyList<string>? RemedyScope, string? SourceReference,
-    IReadOnlyList<PolicyFaultRequest>? Faults, int? ExpectedRevision);
+    IReadOnlyList<PolicyFaultRequest>? Faults, int? ExpectedRevision, int? ReplacementDurationMonths = null, string? ReplacementConditions = null,
+    string? ReplacementExclusions = null);
 public sealed record ExpectedRevisionRequest(int ExpectedRevision);
 public sealed record ReviewDecisionRequest(int ExpectedRevision, string? Reason);
 public sealed record SupplementRequest(int ExpectedRevision, JsonElement? Supplement);
@@ -29,6 +30,7 @@ public sealed record WarrantyEvaluationRequest(Guid? AssetId, string? FaultCode)
 public sealed record DiagnosisCorrectionRequest(string? FaultCode, bool Unresolved, string? ObservedCondition, string? Cause, string? Diagnosis, string? RepairMethod);
 public sealed record DiagnosisCorrectionDemand(string? Reason);
 public sealed record ReturnAcknowledgementRequest(string? Note);
+public sealed record ReturnBookingRequest(IReadOnlyList<Guid>? PickupItemIds, DateTimeOffset? PreferredStartsAt, string? Note);
 public sealed record PolicyFactRequest(string? WarrantyType, string? Fact, string? Outcome, IReadOnlyList<Guid>? EvidenceIds, string? Reason, int ExpectedRevision);
 
 internal static class WarrantyMapping
@@ -36,7 +38,9 @@ internal static class WarrantyMapping
     public static FaultInput Fault(FaultRequest r) => new(r.Code, r.Name, r.Description, r.AppliesTo, r.DiagnosticConditions, r.IsActive, r.ExpectedRevision);
 
     public static PolicyInput Policy(PolicyRequest r) => new(r.Category, r.ProductId, r.Provider, r.ProviderName, r.DurationMonths, r.StartRule, r.Conditions,
-        r.Exclusions, r.RequiredEvidence, r.RemedyScope, r.SourceReference, r.Faults?.Select(f => new PolicyFaultInput(f.FaultCode, f.Treatment)).ToList(), r.ExpectedRevision);
+        r.Exclusions, r.RequiredEvidence, r.RemedyScope, r.SourceReference,
+        r.Faults?.Select(f => new PolicyFaultInput(f.FaultCode, f.Treatment, f.ReplacementEligible)).ToList(), r.ExpectedRevision, r.ReplacementDurationMonths,
+        r.ReplacementConditions, r.ReplacementExclusions);
 }
 
 /// <summary>Admin: diagnostic fault catalog and warranty policy drafts (from product documentation or company policy; nothing is seeded).</summary>
@@ -116,7 +120,13 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
     public async Task<IActionResult> ProposeReplacement(Guid pickupItemId, [FromBody] DiagnosisCorrectionDemand body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await pickups.ProposeChargeableReplacementAsync(user, pickupItemId, body.Reason, cancellationToken)) : UnauthorizedFailure();
 
-    /// <summary>The customer refused the replacement: authorizes returning the original device unrepaired (reason mandatory).</summary>
+    /// <summary>The device to return (repaired, approved replacement or unrepaired) is at SmartSolar: the customer may book the return.</summary>
+    [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/ready-for-return")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> ReadyForReturn(Guid pickupItemId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await pickups.MarkReadyForReturnAsync(user, pickupItemId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>Not repaired, no free replacement, no purchased replacement: authorizes returning the original device unrepaired (reason mandatory).</summary>
     [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/unrepaired-return")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> UnrepairedReturn(Guid pickupItemId, [FromBody] DiagnosisCorrectionDemand body, CancellationToken cancellationToken)
@@ -264,10 +274,22 @@ public sealed class CustomerWarrantyAfterSalesController(WarrantyDiagnosisServic
     public async Task<IActionResult> RepairWarranties(Guid requestId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await diagnosis.CustomerRepairWarrantiesAsync(user, requestId, cancellationToken)) : UnauthorizedFailure();
 
+    /// <summary>Repaired / replaced: acknowledges the reinstalled device. Returned unrepaired: confirms the receipt (closes an unrepaired-only request).</summary>
     [HttpPost("pickup-items/{pickupItemId:guid}/return-acknowledgement")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> AcknowledgeReturn(Guid pickupItemId, [FromBody] ReturnAcknowledgementRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await pickups.AcknowledgeReturnAsync(user, pickupItemId, body.Note, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// Books the return appointment of off-site devices that are ready to return (repaired, replaced or unrepaired): preferred time; SmartSolar schedules the
+    /// visit (existing dispatch). Returns the request's pickup receipts.
+    /// </summary>
+    [HttpPost("requests/{requestId:guid}/equipment-return-booking")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> BookReturn(Guid requestId, [FromBody] ReturnBookingRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.BookReturnAsync(user, requestId, new ReturnBookingInput(body.PickupItemIds, body.PreferredStartsAt, body.Note), cancellationToken))
+            : UnauthorizedFailure();
 }
 
 /// <summary>Every staff role: the warranty schedule of a contract.</summary>

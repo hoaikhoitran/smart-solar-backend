@@ -286,6 +286,7 @@ public sealed class ServiceCustomerHandlers(
                 if (request.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("Nothing is waiting for your acceptance."), false);
                 if (accept && await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
+                if (accept && await UnrepairedReceiptProblemAsync(request, token) is { } receiptProblem) return (receiptProblem, false);
                 var now = time.GetUtcNow();
                 request.CustomerDecisionReason = why;
                 foreach (var fileId in evidence.Value!)
@@ -339,6 +340,7 @@ public sealed class ServiceCustomerHandlers(
                 if (tracked.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("The work is not waiting for the customer's confirmation."), false);
                 if (await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
+                if (await UnrepairedReceiptProblemAsync(tracked, token) is { } receiptProblem) return (receiptProblem, false);
                 var now = time.GetUtcNow();
                 foreach (var fileId in evidence.Value!)
                     data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = requestId, FileId = fileId, Caption = "on-site confirmation", AddedByUserId = technicianUserId, AddedAt = now });
@@ -357,6 +359,23 @@ public sealed class ServiceCustomerHandlers(
         {
             return Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.");
         }
+    }
+
+    /// <summary>
+    /// Unrepaired returns (2026-12-12) are closed by the customer's receipt confirmation, never by an acceptance of repaired work: a request whose outcome is
+    /// RETURNED_UNREPAIRED is not accepted, and a mixed request is accepted only after every device returned unrepaired was confirmed as received.
+    /// </summary>
+    private async Task<OperationResult<bool>?> UnrepairedReceiptProblemAsync(ServiceRequest request, CancellationToken token)
+    {
+        if (request.Outcome == ServiceOutcomes.ReturnedUnrepaired)
+            return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReturnReceiptRequired,
+                "Nothing was repaired: confirm that you received the returned device(s) (POST …/pickup-items/{pickupItemId}/return-acknowledgement).");
+        var receipts = await data.ListPickupReceiptsAsync(request.Id, false, token);
+        var pending = (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token))
+            .Where(i => i.Status == PickupItemStatuses.Returned && i.UnrepairedReturnAuthorizedAt is not null && i.ReturnAcknowledgedAt is null).ToList();
+        return pending.Count == 0 ? null
+            : OperationResult<bool>.Fail(AfterSalesErrorCodes.ReturnReceiptRequired,
+                "First confirm that you received the device(s) returned unrepaired.", new { pickupItemIds = pending.Select(i => i.Id).ToList() });
     }
 
     /// <summary>
@@ -387,7 +406,7 @@ public sealed class ServiceCustomerHandlers(
                 var continued = new ServiceCoverageAllocation
                 {
                     Id = Guid.NewGuid(), SubscriptionId = allocation.SubscriptionId, ContractId = allocation.ContractId, InstalledAssetId = replacement.Id,
-                    Kind = allocation.Kind, UnitCount = allocation.UnitCount, CreatedAt = now,
+                    Kind = allocation.Kind, UnitCount = allocation.UnitCount, CreatedAt = now, CoveredSerialNumber = replacement.SerialNumber,
                 };
                 data.Add(continued);
                 allocation.EndedAt = now;
@@ -400,7 +419,7 @@ public sealed class ServiceCustomerHandlers(
                 var unit = new ServiceCoverageAllocation
                 {
                     Id = Guid.NewGuid(), SubscriptionId = allocation.SubscriptionId, ContractId = allocation.ContractId, InstalledAssetId = replacement.Id,
-                    Kind = allocation.Kind, UnitCount = 1, CreatedAt = now,
+                    Kind = allocation.Kind, UnitCount = 1, CreatedAt = now, CoveredSerialNumber = replacement.SerialNumber,
                 };
                 data.Add(unit);
                 moved = $"1 unit of allocation {allocation.Id} moved to allocation {unit.Id}";
@@ -440,8 +459,10 @@ public sealed class ServiceCustomerHandlers(
         foreach (var replacement in assets.Where(a => a.ServiceRequestId == request.Id && a.Status == InstalledAssetStatuses.PendingAcceptance))
         {
             replacement.Status = InstalledAssetStatuses.Active;
-            // A PURCHASED replacement's agreed product warranty starts at this acceptance (a warranty replacement already carries the original's dates).
-            if (replacement.WarrantyStartsAt is null && replacement.WarrantyMonths is { } purchasedMonths && replacement.ContractWarrantyItemId is not null)
+            // A PURCHASED replacement's agreed product warranty starts at this acceptance. A WARRANTY replacement carries the original's dates and contractual
+            // line and never restarts them here, even when the original's start was not recorded yet (it stays unknown until the original's start is known).
+            if (replacement.ReplacementFunding != ReplacementFundings.Warranty
+                && replacement.WarrantyStartsAt is null && replacement.WarrantyMonths is { } purchasedMonths && replacement.ContractWarrantyItemId is not null)
             {
                 replacement.WarrantyStartsAt = now;
                 replacement.WarrantyEndsAt = AfterSalesRules.AddMonths(now, purchasedMonths, calendar.TimeZone);

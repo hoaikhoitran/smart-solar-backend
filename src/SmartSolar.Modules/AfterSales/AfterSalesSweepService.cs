@@ -379,7 +379,10 @@ public sealed class AfterSalesSweepService(
                 tracked.LastAcceptanceReminderAt = at;
                 tracked.UpdatedAt = at;
                 tracked.Revision++;
-                AfterSalesHistory.Notify(data, tracked.CustomerUserId, "ACCEPTANCE_REMINDER", $"Please accept or reject the result of {tracked.RequestNumber}.", at, tracked.Id);
+                AfterSalesHistory.Notify(data, tracked.CustomerUserId, "ACCEPTANCE_REMINDER",
+                    tracked.Outcome == ServiceOutcomes.ReturnedUnrepaired
+                        ? $"Please confirm that you received the device(s) of {tracked.RequestNumber} returned unrepaired."
+                        : $"Please accept or reject the result of {tracked.RequestNumber}.", at, tracked.Id);
                 await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.AcceptanceFollowUp, tracked.CustomerUserId, tracked.Id, null,
                     "The customer has not answered the completion yet.", at, token);
                 return true;

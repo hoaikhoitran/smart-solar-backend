@@ -109,6 +109,11 @@ public sealed class ServiceCoverageAllocation
     public string Kind { get; set; } = null!;
     public int UnitCount { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>
+    /// The serial of the covered device when the allocation was created (2026-12-12; null for a whole count-based lot and for allocations made before):
+    /// the purchased coverage names the actual device, never an invented serial.
+    /// </summary>
+    public string? CoveredSerialNumber { get; set; }
 
     /// <summary>
     /// Business V3: the allocation stopped protecting its asset because the protection moved to the accepted replacement (<see cref="TransferredToAllocationId"/>).
@@ -449,6 +454,13 @@ public sealed class ServiceItem
     /// <summary>The full evaluation (candidates, facts, reasons, policy references) as evaluated, JSON.</summary>
     public string? EligibilityJson { get; set; }
     public DateTimeOffset? EligibilityEvaluatedAt { get; set; }
+    /// <summary>
+    /// Free manufacturer replacement evaluation (2026-12-12, <see cref="Warranty.ReplacementEligibility"/>): re-evaluated at each diagnosis, replacement-fact
+    /// confirmation and again when the Manager approves the replacement device. Null for items of other devices / legacy items.
+    /// </summary>
+    public string? ReplacementEligibilityResult { get; set; }
+    public string? ReplacementEligibilityJson { get; set; }
+    public DateTimeOffset? ReplacementEligibilityEvaluatedAt { get; set; }
 
     /// <summary>Technical repair method (<see cref="RepairMethods"/>): proposed by the technician, confirmed by the Manager.</summary>
     public string? RepairMethod { get; set; }
@@ -1000,6 +1012,16 @@ public static class AfterSalesErrorCodes
     public const string EvidenceRequired = "AFTER_SALES_EVIDENCE_REQUIRED";
     public const string RepairTimeInsufficient = "AFTER_SALES_REPAIR_TIME_INSUFFICIENT";
     public const string PartsUnavailable = "AFTER_SALES_PARTS_UNAVAILABLE";
+
+    // ---- customer-controlled equipment return (2026-12-12), all 409
+    /// <summary>The device to return is not at SmartSolar yet (no ready-for-return).</summary>
+    public const string ReturnNotReady = "AFTER_SALES_RETURN_NOT_READY";
+    /// <summary>The device already has an active return booking (or a visit is already scheduled for it).</summary>
+    public const string ReturnAlreadyBooked = "AFTER_SALES_RETURN_ALREADY_BOOKED";
+    /// <summary>The visit would only return off-site devices that the customer has not booked yet.</summary>
+    public const string ReturnNotBooked = "AFTER_SALES_RETURN_NOT_BOOKED";
+    /// <summary>A device returned unrepaired needs the customer's receipt confirmation (not an acceptance of repaired work).</summary>
+    public const string ReturnReceiptRequired = "AFTER_SALES_RETURN_RECEIPT_REQUIRED";
 
     // ---- off-site warranty and repair, after-hours visits (2026-12-08)
     public const string PickupReceiptNotFound = "EQUIPMENT_PICKUP_RECEIPT_NOT_FOUND";
