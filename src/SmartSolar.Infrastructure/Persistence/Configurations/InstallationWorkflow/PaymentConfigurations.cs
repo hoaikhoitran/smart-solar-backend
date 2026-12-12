@@ -258,3 +258,34 @@ public sealed class PaymentAttemptItemConfiguration : IEntityTypeConfiguration<P
             .HasConstraintName("fk_payment_attempt_item_contract_installment");
     }
 }
+
+/// <summary>Money received but not applied (2026-12-12): append-only record, no status and no workflow (SmartSolar does not refund in the application).</summary>
+public sealed class UnappliedPaymentConfiguration : IEntityTypeConfiguration<UnappliedPayment>
+{
+    public void Configure(EntityTypeBuilder<UnappliedPayment> builder)
+    {
+        builder.ToTable("unapplied_payment", t => t.HasCheckConstraint("ck_unapplied_payment_amount", "amount > 0"));
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.PaymentAttemptId).HasColumnName("payment_attempt_id").IsRequired();
+        builder.Property(x => x.PaymentAttemptItemId).HasColumnName("payment_attempt_item_id");
+        builder.Property(x => x.CustomerUserId).HasColumnName("customer_user_id").IsRequired();
+        builder.Property(x => x.ContractId).HasColumnName("contract_id");
+        builder.Property(x => x.SubscriptionId).HasColumnName("subscription_id");
+        builder.Property(x => x.QuotationId).HasColumnName("quotation_id");
+        builder.Property(x => x.Amount).HasColumnName("amount").HasPrecision(18, 2);
+        builder.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(1000).IsRequired();
+        builder.Property(x => x.RecordedAt).HasColumnName("recorded_at");
+        builder.Property(x => x.LegacyRefundRecordId).HasColumnName("legacy_refund_record_id");
+        builder.HasIndex(x => new { x.RecordedAt, x.Id }).HasDatabaseName("ix_unapplied_payment_recorded_at");
+        builder.HasIndex(x => x.PaymentAttemptId).HasDatabaseName("ix_unapplied_payment_payment_attempt");
+        // At most one carried-over row per historical refund record (makes the migration's copy idempotent).
+        builder.HasIndex(x => x.LegacyRefundRecordId).IsUnique().HasFilter("legacy_refund_record_id IS NOT NULL").HasDatabaseName("ux_unapplied_payment_legacy_refund_record");
+        builder.HasOne<PaymentAttempt>().WithMany().HasForeignKey(x => x.PaymentAttemptId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_unapplied_payment_payment_attempt");
+        builder.HasOne<PaymentAttemptItem>().WithMany().HasForeignKey(x => x.PaymentAttemptItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_unapplied_payment_payment_attempt_item");
+        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_unapplied_payment_customer");
+    }
+}

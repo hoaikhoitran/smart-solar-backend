@@ -27,7 +27,10 @@ public sealed record OnSiteSurveyData(
     string? ProposedPanelLayoutNotes, decimal? MeasuredLatitude, decimal? MeasuredLongitude, string? Notes,
     IReadOnlyList<ObstacleInput>? Obstacles, BillOfMaterialsInput? BillOfMaterials = null,
     string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
-    string? FeasibilityReasons = null);
+    string? FeasibilityReasons = null, string? FireSafetySuitability = null, IReadOnlyList<string>? RequiredPermits = null);
+
+/// <summary>The technician confirms that the conditions of a conditional survey conclusion are met (for the current survey version).</summary>
+public sealed record ConfirmSurveyConditionsCommand(Guid TechnicianUserId, Guid AppointmentId, int ExpectedRevision, string? Note);
 
 public sealed record SaveOnSiteSurveyCommand(Guid TechnicianUserId, Guid AppointmentId, int? ExpectedRevision, OnSiteSurveyData Data);
 public sealed record AddOnSiteSurveyAttachmentCommand(Guid TechnicianUserId, Guid AppointmentId, Guid FileId, string Category, string? Caption);
@@ -43,7 +46,13 @@ public sealed record OnSiteSurveyView(
     DateTimeOffset? StartedAt, DateTimeOffset? CompletedAt, OnSiteSurveyData Data, IReadOnlyList<ObstacleView> Obstacles,
     IReadOnlyList<AttachmentView> Attachments, IReadOnlyList<AmendmentView> Amendments, DateTimeOffset UpdatedAt,
     [property: Obsolete("Always null since 2026-11-17: completing a survey no longer generates a quotation (the technician builds a cart).")]
-    string? AutomaticQuotationOutcome = null);
+    string? AutomaticQuotationOutcome = null, SurveyConditionsView? Conditions = null);
+
+/// <summary>
+/// Conditional conclusion (FEASIBLE_WITH_CONDITIONS or an assessment SUITABLE_WITH_CONDITIONS): <see cref="Confirmed"/> once the technician confirmed the
+/// conditions met for the current version — required before the contract is finalized, countersigned or installed.
+/// </summary>
+public sealed record SurveyConditionsView(bool HasConditions, bool Confirmed, int? ConfirmedVersion, DateTimeOffset? ConfirmedAt, Guid? ConfirmedByUserId, string? Note);
 
 public sealed class OnSiteSurveyOptions
 {
@@ -221,6 +230,39 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         return completed;
     }
 
+    /// <summary>
+    /// The survey technician confirms that the conditions of a conditional conclusion (FEASIBLE_WITH_CONDITIONS, or an assessment SUITABLE_WITH_CONDITIONS) are
+    /// met, for the current survey version, with a note describing how. Required before the contract is finalized (and re-checked at the countersignature and the
+    /// installation start). It changes no survey data (a changed fact is an amendment, which creates a new version that must be confirmed again); it is
+    /// revision-controlled, recorded with who and when, and idempotent for the same version. Allowed while a contract exists: the signed content is not touched.
+    /// </summary>
+    public async Task<OperationResult<OnSiteSurveyView>> ConfirmConditionsAsync(ConfirmSurveyConditionsCommand command, CancellationToken cancellationToken)
+    {
+        var note = Trim(command.Note, 1000);
+        if (note is null)
+            return OperationResult<OnSiteSurveyView>.Fail(CommonErrorCodes.ValidationFailed, "Describe how the conditions are met.",
+                new Dictionary<string, string[]> { ["note"] = ["Required (at most 1000 characters)."] });
+        var (context, error) = await AuthorizeAsync(command.TechnicianUserId, command.AppointmentId, requireConfirmed: true, cancellationToken);
+        if (error is not null) return error.As<OnSiteSurveyView>();
+        var existing = await unitOfWork.FindReportBySurveyRequestAsync(context!.SurveyRequestId, false, cancellationToken);
+        if (existing is { Status: OnSiteSurveyStatuses.Completed } && existing.ConditionsConfirmedVersion == existing.Version)
+            return OperationResult<OnSiteSurveyView>.Ok(await ViewAsync(existing, cancellationToken));   // already confirmed for this version
+        return await MutateAsync(context, command.ExpectedRevision, allowCreate: false, (report, now, _) =>
+        {
+            if (report.Status != OnSiteSurveyStatuses.Completed)
+                return Task.FromResult(OperationResult<bool>.Fail(OnSiteSurveyErrorCodes.NotCompleted, "Complete the survey first."));
+            if (!HasConditions(report.InstallationFeasibility, report.StructuralSuitability, report.ElectricalSuitability, report.FireSafetySuitability))
+                return Task.FromResult(OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The survey conclusion has no conditions to confirm."));
+            if (report.InstallationFeasibility == "NOT_FEASIBLE")
+                return Task.FromResult(OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "A NOT_FEASIBLE survey cannot be confirmed; amend the survey instead."));
+            report.ConditionsConfirmedVersion = report.Version;
+            report.ConditionsConfirmedAt = now;
+            report.ConditionsConfirmedByUserId = command.TechnicianUserId;
+            report.ConditionsConfirmationNote = note;
+            return Task.FromResult(OperationResult<bool>.Ok(true));
+        }, cancellationToken);
+    }
+
     /// <summary>Correction after completion: changed fields are applied, the previous values are recorded and Version is incremented.</summary>
     public async Task<OperationResult<OnSiteSurveyView>> AmendAsync(AmendOnSiteSurveyCommand command, CancellationToken cancellationToken)
     {
@@ -389,7 +431,18 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
             DataOf(r, obstacles), obstacles.Select(o => new ObstacleView(o.Kind, o.Description, o.HeightM, o.AreaM2)).ToList(),
             attachments.Select(a => new AttachmentView(a.Id, a.FileId, a.Category, a.Caption, a.AddedAt, a.AmendmentId)).ToList(),
             amendments.Select(a => new AmendmentView(a.AmendmentNumber, a.AuthorUserId, a.Reason, JsonDocument.Parse(a.ChangesJson).RootElement.Clone(), a.CreatedAt)).ToList(),
-            r.UpdatedAt);
+            r.UpdatedAt, null, ConditionsOf(r));
+    }
+
+    /// <summary>True when the conclusion is conditional: FEASIBLE_WITH_CONDITIONS or any assessment SUITABLE_WITH_CONDITIONS.</summary>
+    public static bool HasConditions(string? feasibility, params string?[] suitabilities)
+        => feasibility == "FEASIBLE_WITH_CONDITIONS" || suitabilities.Any(s => s == "SUITABLE_WITH_CONDITIONS");
+
+    private static SurveyConditionsView ConditionsOf(OnSiteSurveyReport r)
+    {
+        var conditional = HasConditions(r.InstallationFeasibility, r.StructuralSuitability, r.ElectricalSuitability, r.FireSafetySuitability);
+        return new SurveyConditionsView(conditional, !conditional || r.ConditionsConfirmedVersion == r.Version, r.ConditionsConfirmedVersion, r.ConditionsConfirmedAt,
+            r.ConditionsConfirmedByUserId, r.ConditionsConfirmationNote);
     }
 
     private static OnSiteSurveyData DataOf(OnSiteSurveyReport r, IReadOnlyList<OnSiteSurveyObstacle>? obstacles) => new(
@@ -398,7 +451,7 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         r.MeasuredLatitude, r.MeasuredLongitude, r.Notes,
         obstacles?.Select(o => new ObstacleInput(o.Kind, o.Description, o.HeightM, o.AreaM2)).ToList(),
         ParseBillOfMaterials(r.BillOfMaterialsJson), r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements,
-        r.FeasibilityReasons);
+        r.FeasibilityReasons, r.FireSafetySuitability, OnSiteSurveyVocabulary.ParsePermits(r.RequiredPermits));
 
     private static void ApplyData(OnSiteSurveyReport r, OnSiteSurveyData d)
     {
@@ -412,6 +465,9 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         r.StructuralSuitability = d.StructuralSuitability?.Trim().ToUpperInvariant(); r.StructuralAssessmentNotes = Trim(d.StructuralAssessmentNotes, 2000);
         r.ElectricalSuitability = d.ElectricalSuitability?.Trim().ToUpperInvariant(); r.SafetyRequirements = Trim(d.SafetyRequirements, 2000);
         r.FeasibilityReasons = Trim(d.FeasibilityReasons, 2000);
+        r.FireSafetySuitability = d.FireSafetySuitability?.Trim().ToUpperInvariant();
+        r.RequiredPermits = d.RequiredPermits is null ? null
+            : string.Join(",", d.RequiredPermits.Select(p => p.Trim().ToUpperInvariant()).Distinct().OrderBy(p => p, StringComparer.Ordinal));
     }
 
     /// <summary>Amendment fields: a non-null value replaces the current one; null keeps it.</summary>
@@ -425,7 +481,8 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
         changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
         changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
         changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
-        changes.FeasibilityReasons ?? current.FeasibilityReasons);
+        changes.FeasibilityReasons ?? current.FeasibilityReasons, changes.FireSafetySuitability ?? current.FireSafetySuitability,
+        changes.RequiredPermits ?? current.RequiredPermits);
 
     private static Dictionary<string, object?> Diff(OnSiteSurveyData before, OnSiteSurveyData after)
     {
@@ -434,6 +491,11 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
                      .Where(p => p.Name is not (nameof(OnSiteSurveyData.Obstacles) or nameof(OnSiteSurveyData.BillOfMaterials))))
         {
             var (old, @new) = (property.GetValue(before), property.GetValue(after));
+            // A list compares by content (order-insensitive): the permit codes.
+            if (old is IReadOnlyList<string> oldList && @new is IReadOnlyList<string> newList)
+            {
+                if (oldList.Order(StringComparer.Ordinal).SequenceEqual(newList.Order(StringComparer.Ordinal))) continue;
+            }
             if (!Equals(old, @new)) diff[JsonNamingPolicy.CamelCase.ConvertName(property.Name)] = new { old, @new };
         }
         return diff;
@@ -469,12 +531,20 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
             $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Suitability)}.");
         Check(d.ElectricalSuitability is null || OnSiteSurveyVocabulary.Suitability.Contains(d.ElectricalSuitability.Trim().ToUpperInvariant()), "electricalSuitability",
             $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Suitability)}.");
+        Check(d.FireSafetySuitability is null || OnSiteSurveyVocabulary.Suitability.Contains(d.FireSafetySuitability.Trim().ToUpperInvariant()), "fireSafetySuitability",
+            $"Must be one of {string.Join(", ", OnSiteSurveyVocabulary.Suitability)}.");
+        Check(d.RequiredPermits is null || (d.RequiredPermits.All(p => OnSiteSurveyVocabulary.Permits.Contains(p?.Trim().ToUpperInvariant() ?? ""))
+                && d.RequiredPermits.Select(p => p.Trim().ToUpperInvariant()).Distinct().Count() == d.RequiredPermits.Count),
+            "requiredPermits", $"Each entry must be one of {string.Join(", ", OnSiteSurveyVocabulary.Permits)}, at most once (an empty list = no legal document required).");
         Check(new[] { d.StructuralAssessmentNotes, d.SafetyRequirements, d.FeasibilityReasons }.All(t => t is null || t.Length <= 2000), "technicalAssessment",
             "Assessment texts are at most 2000 characters.");
-        // Consistency of the technician's own conclusions (not an engineering threshold): an unsuitable structure or connection is not FEASIBLE as is.
-        Check(!(d.InstallationFeasibility?.Trim().ToUpperInvariant() == "FEASIBLE"
-                && (d.StructuralSuitability?.Trim().ToUpperInvariant() == "NOT_SUITABLE" || d.ElectricalSuitability?.Trim().ToUpperInvariant() == "NOT_SUITABLE")),
+        // Consistency of the technician's own conclusions (not an engineering threshold): an unsuitable or conditional structure, connection or fire-safety
+        // situation is not FEASIBLE as is.
+        var assessments = new[] { d.StructuralSuitability, d.ElectricalSuitability, d.FireSafetySuitability }.Select(s => s?.Trim().ToUpperInvariant()).ToList();
+        Check(!(d.InstallationFeasibility?.Trim().ToUpperInvariant() == "FEASIBLE" && assessments.Contains("NOT_SUITABLE")),
             "installationFeasibility", "An assessment concluded NOT_SUITABLE: the feasibility cannot be FEASIBLE without conditions.");
+        Check(!(d.InstallationFeasibility?.Trim().ToUpperInvariant() == "FEASIBLE" && assessments.Contains("SUITABLE_WITH_CONDITIONS")),
+            "installationFeasibility", "An assessment is SUITABLE_WITH_CONDITIONS: conclude FEASIBLE_WITH_CONDITIONS and state the conditions in feasibilityReasons.");
         if (d.Obstacles is { } obstacles)
         {
             Check(obstacles.Count <= 50, "obstacles", "At most 50 obstacles.");
@@ -506,6 +576,14 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
             Check(d.RoofCondition is not null && !errors.ContainsKey("roofCondition"), "roofCondition", "Required.");
             Check(d.InstallationFeasibility is not null && !errors.ContainsKey("installationFeasibility"), "installationFeasibility", "Required.");
             Check(!string.IsNullOrWhiteSpace(d.ElectricalCabinetNotes), "electricalCabinetNotes", "Required.");
+            // The technician's full technical assessment (simplified installation workflow, 2026-12-12): there is no later Manager readiness review.
+            Check(d.StructuralSuitability is not null && !errors.ContainsKey("structuralSuitability"), "structuralSuitability", "Required.");
+            Check(d.ElectricalSuitability is not null && !errors.ContainsKey("electricalSuitability"), "electricalSuitability", "Required.");
+            Check(d.FireSafetySuitability is not null && !errors.ContainsKey("fireSafetySuitability"), "fireSafetySuitability", "Required.");
+            Check(!string.IsNullOrWhiteSpace(d.SafetyRequirements), "safetyRequirements", "Required: the construction safety conditions found on site.");
+            Check(!string.IsNullOrWhiteSpace(d.ProposedInverterLocation), "proposedInverterLocation", "Required.");
+            Check(d.RequiredPermits is not null && !errors.ContainsKey("requiredPermits"), "requiredPermits",
+                "Required: the legal documents this site needs before work starts (an empty list when none applies).");
             // A negative or conditional conclusion states its reasons (Business V3).
             Check(d.InstallationFeasibility?.Trim().ToUpperInvariant() is not ("NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS") || !string.IsNullOrWhiteSpace(d.FeasibilityReasons),
                 "feasibilityReasons", "Required when the installation is not feasible or feasible only with conditions.");

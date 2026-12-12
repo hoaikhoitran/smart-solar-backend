@@ -13,7 +13,7 @@ namespace SmartSolar.Modules.CustomerContracts;
 /// its two installments (deposit DUE, balance PENDING). Retried or concurrent agreements return the same contract (one-draft unique index).</item>
 /// <item>A verified payment line settles exactly its installment (exact amount; unique settled index): deposit → contract AWAITING_SIGNATURE (paper may
 /// be signed); balance → contract PAID (fully paid) and any open collection case resolved. Money that cannot be applied is never ignored: the caller
-/// flags the line REVIEW_REQUIRED and opens an unapplied-money (refund) record.</item>
+/// flags the line REVIEW_REQUIRED and records the money as unapplied (no refund in the application).</item>
 /// <item>The customer's acceptance opens the balance: DUE with deadline acceptance + configured hours (≤ 72 h).</item>
 /// <item>The overdue sweep opens one collection case per overdue installment (people follow up; nothing automatic happens to money or assets).</item>
 /// </list>

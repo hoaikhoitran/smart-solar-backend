@@ -15,8 +15,8 @@ namespace SmartSolar.Modules.AfterSales;
 /// (a valid maintenance booking may then be completed during the extension window after the term ends).
 /// </summary>
 /// <summary>One unapplied-money record (see <see cref="ServiceManagerHandlers.PageUnappliedMoneyAsync"/>).</summary>
-public sealed record UnappliedMoneyView(Guid RecordId, string Status, decimal Amount, string Reason, Guid CustomerUserId, Guid? PaymentAttemptId, Guid? SubscriptionId,
-    Guid? QuotationId, Guid? RequestId, DateTimeOffset CreatedAt, decimal? ApprovedAmount, DateTimeOffset? RefundedAt);
+public sealed record UnappliedMoneyView(Guid RecordId, decimal Amount, string Reason, Guid CustomerUserId, Guid PaymentAttemptId, Guid? PaymentAttemptItemId,
+    Guid? ContractId, Guid? SubscriptionId, Guid? QuotationId, DateTimeOffset RecordedAt);
 
 /// <param name="AfterHoursAuthorized">Manager exception (2026-12-08): the visit may lie outside the technician's configured working hours (night, weekend,
 /// across midnight). A reason is required; every other rule (account, scheduling flag, zone, leave, other commitments and buffer) and the existing interval rule
@@ -65,14 +65,14 @@ public sealed class ServiceManagerHandlers(
 
     /// <summary>
     /// Read-only ledger of money received but not applied (duplicate payment of a paid contract, wrong amount, item paid after its deadline), for
-    /// reconciliation. Nothing is refunded or resolved here: refunds are not handled in this application (team decision 2026-11-13); settling these
-    /// rows is a pending business decision.
+    /// reconciliation. Nothing is refunded or resolved here: SmartSolar does not support refunds in the application; how such money is settled is
+    /// decided and done outside the system.
     /// </summary>
-    public async Task<Common.Paging.PagedResult<UnappliedMoneyView>> PageUnappliedMoneyAsync(string? status, Common.Paging.PageRequest page, CancellationToken cancellationToken)
+    public async Task<Common.Paging.PagedResult<UnappliedMoneyView>> PageUnappliedMoneyAsync(Common.Paging.PageRequest page, CancellationToken cancellationToken)
     {
-        var (rows, total) = await data.PageRefundRecordsAsync(status, page.Skip, page.PageSize, cancellationToken);
-        return page.Result(rows.Select(r => new UnappliedMoneyView(r.Id, r.Status, r.OriginalAmount, r.Reason, r.CustomerUserId, r.PaymentAttemptId, r.SubscriptionId,
-            r.QuotationId, r.RequestId, r.CreatedAt, r.ApprovedAmount, r.RefundedAt)).ToList(), total);
+        var (rows, total) = await data.PageUnappliedPaymentsAsync(page.Skip, page.PageSize, cancellationToken);
+        return page.Result(rows.Select(r => new UnappliedMoneyView(r.Id, r.Amount, r.Reason, r.CustomerUserId, r.PaymentAttemptId, r.PaymentAttemptItemId, r.ContractId,
+            r.SubscriptionId, r.QuotationId, r.RecordedAt)).ToList(), total);
     }
 
     public async Task<OperationResult<ServiceRequestView>> GetAsync(Guid requestId, CancellationToken cancellationToken)
@@ -564,7 +564,7 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             var paid = await PaidAmountAsync(requestId, token);
             if (paid > 0)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
-                    $"The customer paid {paid:0} VND for this work; cancelling it would owe a refund, which this system does not handle. Reject the request, or settle the money outside the system first.");
+                    $"The customer paid {paid:0} VND for this work: paid work cannot be cancelled in the application (SmartSolar does not support refunds). Reject the request, or handle the case outside the system first.");
             if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             await CloseEverythingAsync(request, managerUserId, "cancelled", now, token);
             request.CancelledAt = now;
@@ -617,7 +617,7 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             var paid = await PaidAmountAsync(requestId, token);
             if (paid > 0)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
-                    $"The customer paid {paid:0} VND for this maintenance; closing it would owe a refund, which this system does not handle. Settle the money outside the system first.");
+                    $"The customer paid {paid:0} VND for this maintenance: paid work cannot be closed as not fulfilled in the application (SmartSolar does not support refunds). Handle the case outside the system first.");
             if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             await CloseEverythingAsync(request, managerUserId, "not fulfilled", now, token);
             request.CancelledAt = now;

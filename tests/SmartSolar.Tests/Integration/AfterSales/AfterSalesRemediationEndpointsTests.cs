@@ -45,7 +45,8 @@ public sealed class AfterSalesRemediationEndpointsTests
         await AssertRolesAsync(factory, HttpMethod.Post, $"/api/manager/payments/{id}/cash/confirm", cash, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/admin/after-sales/dashboard/overview", null, RoleCodes.Admin);
         await AssertRolesAsync(factory, HttpMethod.Get, "/api/manager/after-sales/unapplied-money", null, RoleCodes.Manager, RoleCodes.Admin);
-        await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager).GetAsync("/api/manager/after-sales/unapplied-money?status=MAYBE"),
+        // The ledger has no status (no refund workflow since 2026-12-12): a page is validated, rows carry no status.
+        await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager).GetAsync("/api/manager/after-sales/unapplied-money?page=0"),
             HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         // The overview answers an empty database with zeros, and refuses a reversed period.
         var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin);

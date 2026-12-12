@@ -128,7 +128,7 @@ public static class CashReceiptContexts
 
 /// <summary>
 /// Detail for the review screen: the receipt, its context, every submission of the same payment (oldest first) and the payment's lines (after an
-/// acceptance a line may be REVIEW_REQUIRED: the money was recorded but could not be applied — see the refund / unapplied-money queue).
+/// acceptance a line may be REVIEW_REQUIRED: the money was recorded but could not be applied — see the unapplied-money ledger).
 /// </summary>
 public sealed record StaffCashReceiptDetail(StaffCashReceiptView Current, IReadOnlyList<CashReceiptView> History, IReadOnlyList<PaymentLineView>? Lines = null);
 

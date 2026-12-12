@@ -3,6 +3,8 @@
 - Backend: branch `feat/warranty-extension`, Business V4 on top of `a36a92c` (Business V3).
 - Migration: `20261211155912_ContractSignBeforeDepositAndDirectCash`.
 - Every route, field and code below was read from the implemented controllers and records (2026-12-12). If something you need is not here, ask the backend rather than guessing.
+- **Follow-up change (same day):** the installation start without Manager readiness approval, the survey's legal-document assessment and the removal of
+  refunds are described in `guides/SMARTSOLAR_INSTALLATION_START_AND_NO_REFUND_FE_HANDOFF.md`; it takes precedence where they differ.
 
 Part A is shared by every client. Part B is **Mobile** (technician app and customer app); Part C is **Web** (customer portal, Manager, Sales, Admin).
 
@@ -567,7 +569,7 @@ No receipt-review notification is emitted any more.
 | Confirm cash of a legacy 100 % contract | – | – | ✖ | ✖ | ✔ |
 | Read the payment desk / receipt history | – | – | ✔ | ✔ | ✔ |
 | Authorize / revoke signatories | – | – | – | – | ✔ (targets: Managers) |
-| Upload `PAYMENT_EVIDENCE` | – | ✖ | ✔ (refund settlements) | – | ✔ |
+| Upload `PAYMENT_EVIDENCE` | – | ✖ | ✖ (no refunds since 2026-12-12) | – | ✔ (legacy 100 % cash) |
 
 ## D.4 Checklist
 

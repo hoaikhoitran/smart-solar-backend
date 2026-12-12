@@ -144,6 +144,42 @@ public sealed class ContractSigningAndCashV4EndpointsTests
     }
 
     [Fact]
+    public async Task Refund_and_manager_readiness_routes_are_retired_and_change_nothing_and_the_unapplied_ledger_is_read_only()
+    {
+        using var factory = Start(new FakeStorageObjectVerifier());
+        var id = Guid.NewGuid();
+        // SmartSolar does not refund (2026-12-12): the former Sales refund routes answer 410 for the roles that could call them; nothing is written.
+        foreach (var role in new[] { RoleCodes.Sales, RoleCodes.Admin })
+        {
+            var client = CatalogEndpointsTests.ClientFor(factory, role);
+            var list = await client.GetAsync("/api/sales/after-sales/refunds");
+            await AssertFailureAsync(list, HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            Assert.Contains("unapplied-money", await list.Content.ReadAsStringAsync());
+            await AssertFailureAsync(await client.PostAsJsonAsync($"/api/sales/after-sales/refunds/{id}/settle",
+                new { refundReference = "R-1", refundedAt = DateTimeOffset.UtcNow, evidenceFileId = id, expectedRevision = 0 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            await AssertFailureAsync(await client.PostAsJsonAsync($"/api/sales/after-sales/pickup-items/{id}/financial-review", new { refundAmount = 1000m, reason = "x" }),
+                HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        }
+        // The Manager installation readiness approval and its read model are retired (2026-12-12).
+        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
+        await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/installation-projects/{id}/readiness", new { revision = 0, approve = true }),
+            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await manager.GetAsync($"/api/manager/installation-projects/{id}/readiness"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin).GetAsync($"/api/staff/installation-projects/{id}/readiness"),
+            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        // The unapplied-money ledger stays a read-only list (no status filter, nothing to resolve).
+        var ledger = await manager.GetAsync("/api/manager/after-sales/unapplied-money?page=1&pageSize=5");
+        Assert.Equal(HttpStatusCode.OK, ledger.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartSolar.Infrastructure.Persistence.AppDbContext>();
+        Assert.Equal(0, await db.RefundRecords.CountAsync() + await db.UnappliedPayments.CountAsync());
+        // Technicians can no longer upload payment evidence; Sales neither (no refund settlement any more).
+        foreach (var role in new[] { RoleCodes.Technician, RoleCodes.Sales })
+            await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync("/api/files/presigned-upload",
+                new { purpose = FilePurposes.PaymentEvidence, fileName = "r.jpg", contentType = "image/jpeg", sizeBytes = 1000 }), HttpStatusCode.Forbidden, "FILE_UPLOAD_NOT_ALLOWED");
+    }
+
+    [Fact]
     public async Task RBAC_sales_gains_no_refund_legal_finance_signature_installation_or_staff_after_sales_authority()
     {
         using var factory = Start(new FakeStorageObjectVerifier());
@@ -351,7 +387,7 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         Assert.True(planned.Succeeded, planned.ErrorCode + " " + planned.Message);
         var projectId = planned.Value!.ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, flow.TechnicianId)).Succeeded);
         Assert.True((await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "Done", null, None)).Succeeded);

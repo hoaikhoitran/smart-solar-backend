@@ -108,3 +108,9 @@ public sealed record CollectionActivityRequest(string? Kind, string? Channel, st
     int? ExpectedRevision);
 
 public sealed record CollectionDecisionRequest(string? Reason, int? ExpectedRevision);
+
+/// <summary>On-site safety check / start confirmation: the site is safe and matches the survey; a note (required otherwise); up to 10 verified photo ids.</summary>
+public sealed record SiteSafetyCheckRequest(bool SiteSafe, bool MatchesSurvey, string? Note, IReadOnlyList<Guid>? EvidenceFileIds)
+{
+    public SmartSolar.Modules.Installations.SiteSafetyCheckInput ToInput() => new(SiteSafe, MatchesSurvey, Note, EvidenceFileIds);
+}

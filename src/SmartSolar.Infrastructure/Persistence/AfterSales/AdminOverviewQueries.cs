@@ -57,8 +57,9 @@ public sealed class AdminOverviewQueries(AppDbContext db) : IAdminOverviewQuerie
         // ---- money (snapshot)
         var pendingCash = await db.PaymentAttempts.AsNoTracking().Where(a => a.Provider == PaymentProviders.Cash && a.Status == PaymentStatuses.Pending)
             .Select(a => a.Amount).ToListAsync(ct);
-        var refunds = (await db.RefundRecords.AsNoTracking().Select(r => new { r.Status, r.OriginalAmount }).ToListAsync(ct))
-            .GroupBy(r => r.Status).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => new OverviewBucket(g.Key, g.Count(), g.Sum(x => x.OriginalAmount))).ToList();
+        // Money received but not applied (record only: no refund workflow exists).
+        var unappliedAmounts = await db.UnappliedPayments.AsNoTracking().Select(r => r.Amount).ToListAsync(ct);
+        var unappliedMoney = new OverviewBucket("UNAPPLIED_PAYMENTS", unappliedAmounts.Count, unappliedAmounts.Sum());
 
         // ---- period: attempts created, money collected, combined checkouts, package channels, quotation values
         var created = (await db.PaymentAttempts.AsNoTracking().Where(a => a.CreatedAt >= fromUtc && a.CreatedAt < toUtc)
@@ -89,7 +90,7 @@ public sealed class AdminOverviewQueries(AppDbContext db) : IAdminOverviewQuerie
 
         return new AdminOverviewView(from, to, nowUtc, accounts, surveyRequests, outstandingAppointments, quotations, contracts, withPdf, withScan, staffScans,
             projects, schedules, openOffers, serviceRequests, serviceQuotations, byIssuer, claims, subscriptions, openTasks, openVisits,
-            new OverviewBucket("CASH_PENDING", pendingCash.Count, pendingCash.Sum()), refunds, created, collected, combinedCheckouts, packageChannels,
+            new OverviewBucket("CASH_PENDING", pendingCash.Count, pendingCash.Sum()), unappliedMoney, created, collected, combinedCheckouts, packageChannels,
             new OverviewBucket("INSTALLATION_QUOTATIONS_ISSUED", installationOffers.Count, installationOffers.Sum()),
             new OverviewBucket("SERVICE_QUOTATIONS_ISSUED", serviceOffers.Count, serviceOffers.Sum()));
     }

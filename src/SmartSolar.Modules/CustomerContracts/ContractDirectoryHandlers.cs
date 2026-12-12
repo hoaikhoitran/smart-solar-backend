@@ -4,7 +4,7 @@ using SmartSolar.Modules.Common.Results;
 namespace SmartSolar.Modules.CustomerContracts;
 
 /// <summary>One contract in the staff directory: who, where, status, and its money figures (30/70: from installments; legacy: PAID = 100%).</summary>
-/// <param name="Paid">Applied money only (verified installments, or the whole total of a legacy PAID contract). Pending / refund money is never counted.</param>
+/// <param name="Paid">Applied money only (verified installments, or the whole total of a legacy PAID contract). Pending / unapplied money is never counted.</param>
 public sealed record ContractDirectoryItem(Guid ContractId, string ContractNumber, int Version, string Status, string? PaymentPlan, string Stage,
     Guid CustomerUserId, string CustomerName, string? CustomerPhone, Guid SurveyRequestId, Guid? PropertySiteId, string? PropertyName, Guid QuotationId,
     Guid? ProjectId, string? ProjectStatus, decimal TotalAmount, decimal Paid, decimal Outstanding, bool DepositPaid, bool FullyPaid, bool Overdue,

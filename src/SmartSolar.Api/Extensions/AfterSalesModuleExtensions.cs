@@ -4,7 +4,7 @@ using SmartSolar.Modules.AfterSales;
 namespace SmartSolar.Api.Extensions;
 
 /// <summary>
-/// Flow 3 — After-Sales Services (warranty and repairs, maintenance, disaster protection, Sales queue, refunds, dashboard). Builds on the
+/// Flow 3 — After-Sales Services (warranty and repairs, maintenance, disaster protection, Sales queue, dashboard). Builds on the
 /// Installation Flow (projects, assets, payments, scheduling), so it is enabled together with it. The background sweep can be switched
 /// off with <c>AfterSales:WorkerEnabled = false</c>.
 /// </summary>
@@ -26,7 +26,6 @@ public static class AfterSalesModuleExtensions
         services.AddScoped<AfterSalesPaymentSettlement>();
         services.AddScoped<ServiceCustomerHandlers>();
         services.AddScoped<WarrantyDiagnosisService>();
-        services.AddScoped<FailedRepairRefunds>();
         services.AddScoped<ServiceManagerHandlers>();
         services.AddScoped<TechnicianServiceHandlers>();
         services.AddScoped<EquipmentPickupHandlers>();

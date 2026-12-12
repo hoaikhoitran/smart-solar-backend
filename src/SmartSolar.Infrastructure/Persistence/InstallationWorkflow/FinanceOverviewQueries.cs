@@ -50,7 +50,7 @@ public sealed class FinanceOverviewQueries(AppDbContext db) : IFinanceOverviewQu
 
         // ---- period: verified money (PayOS provider time, CASH confirmation time)
         var received = await db.PaymentAttempts.AsNoTracking()
-            .Where(a => a.AmountPaid != null && (a.Status == PaymentStatuses.Paid || a.Status == PaymentStatuses.RefundRequired || a.Status == PaymentStatuses.ReviewRequired))
+            .Where(a => a.AmountPaid != null && (a.Status == PaymentStatuses.Paid || a.Status == PaymentStatuses.LegacyRefundRequired || a.Status == PaymentStatuses.ReviewRequired))
             .Where(a => (a.ProviderTransactionAt ?? a.PaidAt ?? a.UpdatedAt) >= fromUtc && (a.ProviderTransactionAt ?? a.PaidAt ?? a.UpdatedAt) < toUtc)
             .Select(a => new { a.Id, a.Status, a.Provider, a.AmountPaid, a.ContractId }).ToListAsync(ct);
         var receivedIds = received.Select(a => a.Id).ToList();
@@ -155,16 +155,6 @@ foreach (var l in packageLines.Where(l =>
 }
 
 
-        // Refunds actually returned in the period for attempts of the contracts in scope (manual; there is no refund button).
-        var refunds = await db.RefundRecords.AsNoTracking()
-            .Where(r => r.Status == RefundStatuses.Refunded && r.RefundedAt >= fromUtc && r.RefundedAt < toUtc && r.PaymentAttemptId != null)
-            .Select(r => new { r.PaymentAttemptId, Amount = r.ApprovedAmount ?? r.OriginalAmount }).ToListAsync(ct);
-        var scopedAttemptIds = await db.PaymentAttemptItems.AsNoTracking()
-            .Where(l => l.ContractInstallmentId != null && db.ContractInstallments.Any(i => i.Id == l.ContractInstallmentId && planIds.Contains(i.ContractId)))
-            .Select(l => l.PaymentAttemptId).Distinct().ToListAsync(ct);
-        var scoped = scopedAttemptIds.ToHashSet();
-        var refunded = refunds.Where(r => scoped.Contains(r.PaymentAttemptId!.Value)).Select(r => r.Amount);
-
         return new FinanceOverviewView(from, to, zoneId, nowUtc,
             Bucket("PAYMENT_PLAN", plan.Select(r => r.TotalAmount)), Bucket("LEGACY_FULL_PAYMENT", legacy.Select(r => r.TotalAmount)),
             Bucket("DEPOSIT_PAID", deposits.Where(i => i.Status == InstallmentStatuses.Paid).Select(i => i.Amount)),
@@ -184,7 +174,7 @@ foreach (var l in packageLines.Where(l =>
             Bucket("ESCALATIONS", cases.Where(c => c.Status is CollectionCaseStatuses.EscalatedToManager or CollectionCaseStatuses.LegalReviewRequired).Select(c => c.AmountDue)),
             Bucket("DEPOSITS_COLLECTED", depositsCollected), Bucket("BALANCES_COLLECTED", balancesCollected),
             byMethod.Select(kv => Bucket(kv.Key, kv.Value)).ToList(),
-            Bucket("LEGACY_CONTRACT_PAYMENTS_COLLECTED", legacyCollected), Bucket("UNAPPLIED", unapplied), Bucket("REFUNDED", refunded),
+            Bucket("LEGACY_CONTRACT_PAYMENTS_COLLECTED", legacyCollected), Bucket("UNAPPLIED", unapplied),
             components.Select(kv => Bucket(kv.Key, kv.Value)).ToList());
     }
 }

@@ -102,7 +102,8 @@ public sealed class AfterSalesCashPaymentTests
         Assert.Equal(QuotationStatuses.Accepted, (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(PaymentItemStatuses.ReviewRequired, (await ctx.Db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.PaymentAttemptId == attempt)).Status);
         Assert.Contains(await ctx.Db.PaymentEvents.AsNoTracking().Where(e => e.PaymentAttemptId == attempt).Select(e => e.EventType).ToListAsync(), e => e == "CASH_UNAPPLIED");
-        Assert.Equal(RefundStatuses.PendingApproval, (await ctx.Db.RefundRecords.AsNoTracking().SingleAsync(r => r.PaymentAttemptId == attempt)).Status);
+        Assert.Equal(300_000m, (await ctx.Db.UnappliedPayments.AsNoTracking().SingleAsync(r => r.PaymentAttemptId == attempt)).Amount);   // recorded, never refunded
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         Assert.NotEqual(ServiceRequestStatuses.ReadyForWork, (await ctx.Manager().GetAsync(requestId, None)).Value!.Status);
 
         // Never confirmed: the sweep withdraws the cash choice and expires the quotation; a later confirmation is refused.

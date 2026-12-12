@@ -62,9 +62,9 @@ public sealed class CommercialRemediationE2ETests
         Assert.Equal((InstallationStatuses.Scheduled, s.Cart.TechnicianId), (project.Status, project.ResponsibleTechnicianUserId!.Value));
         // Existing prerequisites still gate the start.
         ctx.Clock.Now = Slot.StartsAt.AddMinutes(30).ToUniversalTime();
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, project.Id, s.ManagerId);
-        Assert.True((await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(s.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
     }
 
     [Fact]
@@ -157,7 +157,8 @@ public sealed class CommercialRemediationE2ETests
         await payments.HandleWebhookAsync(ctx.PayOs.Webhook(link.OrderCode, (long)link.Amount - 1000, "FT-SHORT"), None);
         Assert.Equal(PaymentStatuses.ReviewRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == link.PaymentAttemptId)).Status);
         Assert.Equal(ContractStatuses.Signed, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == s.Contract.ContractId)).Status);
-        Assert.Equal(1, await ctx.Db.RefundRecords.CountAsync());
+        Assert.Equal(1, await ctx.Db.UnappliedPayments.CountAsync());   // recorded as unapplied money (no refund)
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         // An unknown order code is acknowledged and ignored.
         Assert.Equal(WebhookOutcomes.Ignored, (await payments.HandleWebhookAsync(ctx.PayOs.Webhook(999_999_999, 1000, "FT-UNKNOWN"), None)).Outcome);
         Assert.Equal(0, await ctx.Db.InstallationProjects.CountAsync());

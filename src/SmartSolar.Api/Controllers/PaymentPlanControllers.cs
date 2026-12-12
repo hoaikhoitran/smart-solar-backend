@@ -327,7 +327,7 @@ public sealed class CollectionsController(CollectionHandlers collections) : Oper
     private string CurrentRole() => new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales }.FirstOrDefault(IsInRole) ?? "UNKNOWN";
 }
 
-/// <summary>Admin finance overview of installation contracts (30/70 plan figures, period money by method, unapplied and refunded).</summary>
+/// <summary>Admin finance overview of installation contracts (30/70 plan figures, period money by method, unapplied money).</summary>
 [ApiController]
 [Route("api/admin/finance")]
 [Authorize(Roles = RoleCodes.Admin)]

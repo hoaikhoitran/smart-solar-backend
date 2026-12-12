@@ -52,7 +52,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
     /// confirmation transaction: the contract DRAFT is created ONCE from the paid quotation's snapshot (lines, totals, customer data, default
     /// installation warranty) and the payment attempt is linked to it, so the contract is born paid and is never charged again. Takes the
     /// survey-request lock first (same order as closure and manual creation). Returns null when settled, otherwise why the money cannot be applied
-    /// (nothing is written; the caller flags the line for a manual refund). With <paramref name="checkOnly"/> it only answers whether it could settle.
+    /// (nothing is written; the caller records the line's money as unapplied). With <paramref name="checkOnly"/> it only answers whether it could settle.
     /// </summary>
     public async Task<string?> CreateForPaidQuotationAsync(Guid quotationId, Payments.PaymentAttempt attempt, decimal amount, DateTimeOffset providerPaidAt,
         DateTimeOffset now, CancellationToken cancellationToken, bool checkOnly = false)

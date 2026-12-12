@@ -260,12 +260,13 @@ public sealed class SimplifiedContractAndCashPaymentTests
         Assert.Equal(WebhookOutcomes.Duplicate, (await payments.HandleWebhookAsync(body, None)).Outcome);
 
         var late = await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == online.PaymentAttemptId);
-        Assert.Equal(PaymentStatuses.RefundRequired, late.Status);
+        Assert.Equal(PaymentStatuses.ReviewRequired, late.Status);   // never paid twice; no refund state (2026-12-12)
         Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.ContractId == contractId && a.Status == PaymentStatuses.Paid));
         Assert.Equal(ContractStatuses.Paid, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync()).Status);
-        // A refund request for a Manager is opened (no automatic refund), exactly once.
-        var refund = Assert.Single(await ctx.Db.RefundRecords.AsNoTracking().Where(r => r.PaymentAttemptId == online.PaymentAttemptId).ToListAsync());
-        Assert.Equal(RefundStatuses.PendingApproval, refund.Status);
+        // The money is recorded once as unapplied (a record, not a refund); no refund record is ever created.
+        var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().Where(r => r.PaymentAttemptId == online.PaymentAttemptId).ToListAsync());
+        Assert.Equal(online.Amount, unapplied.Amount);
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 
     [Fact]

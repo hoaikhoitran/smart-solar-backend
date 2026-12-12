@@ -54,11 +54,12 @@ public sealed class PostgresPaymentIntegrityTests
         };
         await RaceAsync(database, 2, (db, i) => ctx.Payments(db).HandleWebhookAsync(webhooks[i], None));
 
-        // Assert: one PAID checkout, one transition to PAID, the other money flagged for a refund; packages follow their checkout.
+        // Assert: one PAID checkout, one transition to PAID, the other money recorded as unapplied (no refund); packages follow their checkout.
         await using var check = database.NewContext();
         var attempts = await check.PaymentAttempts.AsNoTracking().Where(a => a.ContractId == contract.ContractId).ToListAsync();
         var paid = Assert.Single(attempts, a => a.Status == PaymentStatuses.Paid);
-        Assert.Single(attempts, a => a.Status == PaymentStatuses.RefundRequired);
+        Assert.Single(attempts, a => a.Status == PaymentStatuses.ReviewRequired);
+        Assert.Equal(0, await check.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync(c => c.Id == contract.ContractId)).Status);
         Assert.Equal(1, await check.ContractEvents.CountAsync(e => e.ContractId == contract.ContractId && e.ToStatus == ContractStatuses.Paid));
         var combinedWon = paid.Id == combined.PaymentAttemptId;

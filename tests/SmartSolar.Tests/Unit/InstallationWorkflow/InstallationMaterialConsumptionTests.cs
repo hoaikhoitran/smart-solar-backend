@@ -434,7 +434,7 @@ public sealed class InstallationMaterialConsumptionTests
         Assert.True((await ctx.Schedules().ProposeAsync(flow.TechnicianId, false, flow.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var projectId = (await ctx.Schedules().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.First().ProjectId!.Value;
         await SatisfyPrerequisitesAsync(ctx, projectId, manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         var contractBefore = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId);
         var installmentsBefore = await ctx.Db.ContractInstallments.AsNoTracking().Where(i => i.ContractId == flow.ContractId).OrderBy(i => i.Sequence).Select(i => i.Amount).ToListAsync();

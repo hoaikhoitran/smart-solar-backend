@@ -84,9 +84,10 @@ public sealed record SurveyConclusion(Guid ReportId, int Version, string Status,
     string? RoofType, string? RoofMaterial, string? RoofCondition, decimal? UsableAreaM2, decimal? TiltDegree, decimal? AzimuthDegree,
     string? ElectricalConnectionNotes, string? ProposedInverterLocation, string? ProposedPanelLayoutNotes, string? Notes,
     string? StructuralSuitability = null, string? StructuralAssessmentNotes = null, string? ElectricalSuitability = null, string? SafetyRequirements = null,
-    string? FeasibilityReasons = null, string Source = OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement)
+    string? FeasibilityReasons = null, string Source = OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement,
+    string? FireSafetySuitability = null, string? RequiredPermits = null, int? ConditionsConfirmedVersion = null)
 {
-    /// <summary>The mandatory technical assessment a contract approval / readiness approval needs (null = complete).</summary>
+    /// <summary>The mandatory technical assessment the contract finalization, the countersignature and the start need (empty = complete).</summary>
     public IReadOnlyList<string> MissingAssessment()
     {
         var missing = new List<string>();
@@ -99,5 +100,15 @@ public sealed record SurveyConclusion(Guid ReportId, int Version, string Status,
         return missing;
     }
 
-    public bool Blocks => Feasibility == "NOT_FEASIBLE" || StructuralSuitability == "NOT_SUITABLE" || ElectricalSuitability == "NOT_SUITABLE";
+    public bool Blocks => Feasibility == "NOT_FEASIBLE" || StructuralSuitability == "NOT_SUITABLE" || ElectricalSuitability == "NOT_SUITABLE"
+                          || FireSafetySuitability == "NOT_SUITABLE";
+
+    /// <summary>A conditional conclusion (FEASIBLE_WITH_CONDITIONS or an assessment SUITABLE_WITH_CONDITIONS).</summary>
+    public bool HasConditions => OnSiteSurveys.OnSiteSurveyHandlers.HasConditions(Feasibility, StructuralSuitability, ElectricalSuitability, FireSafetySuitability);
+
+    /// <summary>No condition, or the technician confirmed them met for this very survey version.</summary>
+    public bool ConditionsConfirmed => !HasConditions || ConditionsConfirmedVersion == Version;
+
+    /// <summary>The legal documents the technician assessed as needed (null = not assessed: an older report, every document is then required).</summary>
+    public IReadOnlyList<string>? Permits => OnSiteSurveys.OnSiteSurveyVocabulary.ParsePermits(RequiredPermits);
 }

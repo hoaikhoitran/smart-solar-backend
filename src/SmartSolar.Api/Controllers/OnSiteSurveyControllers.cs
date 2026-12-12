@@ -82,6 +82,17 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
                 request.AdditionalFileIds, request.Revision), cancellationToken))
             : UnauthorizedFailure();
 
+    /// <summary>
+    /// Conditional conclusion (FEASIBLE_WITH_CONDITIONS / SUITABLE_WITH_CONDITIONS): confirms the conditions are met for the current survey version (required before
+    /// the contract is finalized). Idempotent for the same version.
+    /// </summary>
+    [HttpPost("conditions/confirm")]
+    [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
+    public async Task<IActionResult> ConfirmConditions(Guid appointmentId, [FromBody] SurveyConditionsConfirmRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.ConfirmConditionsAsync(new ConfirmSurveyConditionsCommand(user, appointmentId, request.Revision, request.Note), cancellationToken))
+            : UnauthorizedFailure();
+
     internal static OnSiteSurveyData ToData(OnSiteSurveyRequest r) => new(
         r.RoofType, r.RoofMaterial, r.RoofLengthM, r.RoofWidthM, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.RoofCondition,
         r.ElectricalCabinetNotes, r.ElectricalConnectionNotes, r.InstallationFeasibility, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes,
@@ -91,7 +102,8 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
             ? new BillOfMaterialsInput(bom.Materials?.Select(i => new BillOfMaterialsItem(i.ProductId, i.Quantity)).ToList(),
                 bom.ServiceItems?.Select(i => new BillOfMaterialsItem(i.ProductId, i.Quantity)).ToList(), bom.InstallationNotes)
             : null,
-        r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons);
+        r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
+        r.FireSafetySuitability, r.RequiredPermits);
 }
 
 /// <summary>Sales (owner of the request) and Managers/Admins: read the completed on-site survey.</summary>

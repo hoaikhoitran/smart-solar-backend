@@ -110,8 +110,9 @@ public sealed class PostgresIntegrityHardeningTests
             Assert.Equal(["358"], await RowsAsync(atHardening, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction)
         // + 15 (AssetSerialAndOffSiteRepair: equipment_pickup_receipt 2, equipment_pickup_item 13) = 304.
-        // + 25 (BusinessV3StructuredWarranty: 10 added keys + 15 in new tables) + 0 (ContractSignBeforeDepositAndDirectCash) = 329.
-        Assert.Equal(["329"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // + 25 (BusinessV3StructuredWarranty: 10 added keys + 15 in new tables) + 0 (ContractSignBeforeDepositAndDirectCash) = 329
+        // + 6 (SimplifiedInstallationStartAndNoRefund: safety checker and assignment of the project, survey conditions confirmer, unapplied_payment 3) = 335.
+        Assert.Equal(["335"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
         // Ownership evidence: every object the migration created carries the marker; no build index is left behind.
         Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
@@ -196,7 +197,7 @@ public sealed class PostgresIntegrityHardeningTests
         Assert.True((await signatures.FinalizeAsync(SignatureActor.Technician, second.TechnicianId, second.ContractId, null, None)).Succeeded);
         var secondProject = (await ctx.Schedules().GetForCustomerAsync(second.CustomerId, second.ContractId, None)).Value!.First().ProjectId!.Value;
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, secondProject, second.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(second.TechnicianId, secondProject, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(second.TechnicianId, secondProject, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, secondProject, second.TechnicianId);
         Assert.True((await ctx.Installations().RegisterAssetsAsync(second.TechnicianId, secondProject,
             PerPanelServicePackageTests.Serialised(w2.Cart.Catalog.Panel.Id, w2.Cart.Catalog.Inverter.Id, 9), None, "hardening-key-0001")).Succeeded);

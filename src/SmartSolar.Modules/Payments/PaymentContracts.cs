@@ -42,7 +42,7 @@ public interface IPaymentItemSettlement
 
     /// <summary>
     /// Money was received for <paramref name="attempt"/> but nothing could be settled with it (duplicate payment of a paid contract,
-    /// wrong amount, contract no longer payable): open a refund request for a Manager, in the same confirmation transaction.
+    /// wrong amount, contract no longer payable): record it as an <see cref="UnappliedPayment"/> in the same confirmation transaction (a record, not a refund).
     /// </summary>
     Task RecordUnappliedPaymentAsync(PaymentAttempt attempt, decimal amount, string reason, DateTimeOffset now, CancellationToken cancellationToken);
 

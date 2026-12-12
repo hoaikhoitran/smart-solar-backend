@@ -69,7 +69,7 @@ public sealed record StaffPaymentAttemptView(PaymentAttemptView Attempt, Guid Cu
 /// <item>Provider calls never run inside a database transaction.</item>
 /// <item>PAID is set only from a verified webhook or a server-to-server status query whose amount equals the contract
 /// total; the confirmation marks the attempt PAID and the contract PAID in one short transaction.</item>
-/// <item>A second successful payment can never pay the contract twice: it becomes REFUND_REQUIRED.</item>
+/// <item>A second successful payment can never pay the contract twice: it becomes REVIEW_REQUIRED and is recorded as unapplied money (no refund in the application).</item>
 /// </list>
 /// </summary>
 /// <para>
@@ -81,7 +81,7 @@ public sealed record StaffPaymentAttemptView(PaymentAttemptView Attempt, Guid Cu
 /// CASH (2026-11-17): the customer may instead choose to pay a SIGNED contract in cash. The choice is a CASH attempt that holds the same
 /// "one payable attempt per contract" slot as an online link (so the two can never run together); it is not a payment. Only a Manager/Admin
 /// marks it PAID by recording who, when, the exact contract amount, a unique receipt reference and a verified evidence file. Online money that
-/// arrives late for a contract already paid in cash is REFUND_REQUIRED and opens a manual refund request (no automatic refund).
+/// arrives late for a contract already paid in cash is REVIEW_REQUIRED and recorded as unapplied money (SmartSolar does not refund in the application).
 /// </para>
 /// <param name="files">Verifies cash evidence files (production wiring; without it cash confirmation is refused).</param>
 /// <param name="paidFollowUp">Runs after a transaction that made a contract PAID has committed (the technician-agreed installation schedule is
@@ -751,7 +751,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     /// settled once (checked again inside the transaction, attempt revision = concurrency token). Business V4 (2026-12-12): the assigned technician confirms
     /// the cash directly (<paramref name="source"/> TECHNICIAN, no receipt photo, no staff review). A legacy receipt still SUBMITTED for the attempt is
     /// WITHDRAWN in the same transaction (never accepted, never counted twice). An after-sales line that can no longer be applied still records the money
-    /// the technician holds and sends it to the unapplied-money review (line REVIEW_REQUIRED + refund record); installment lines are refused instead.
+    /// the technician holds as unapplied money (line REVIEW_REQUIRED + <see cref="UnappliedPayment"/>); installment lines are refused instead.
     /// </summary>
     private async Task<OperationResult<PaymentAttemptView>> RecordCashAsync(Guid confirmerUserId, Guid attemptId, decimal amount, string reference, Guid? evidenceFileId,
         string? note, string source, CancellationToken cancellationToken)
@@ -1026,7 +1026,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     /// <summary>
     /// Atomic confirmation: amount must equal the attempt amount; the attempt becomes PAID and the
     /// contract SIGNED → PAID in one transaction. If the contract was already paid by another attempt,
-    /// this one becomes REFUND_REQUIRED; a wrong amount becomes REVIEW_REQUIRED. Idempotent.
+    /// this one becomes REVIEW_REQUIRED, like a wrong amount, and its money is recorded as unapplied (never refunded by the application). Idempotent.
     /// </summary>
     public async Task<PaymentAttempt?> ConfirmAsync(Guid attemptId, long? amountPaid, string? reference, DateTimeOffset? transactionAt, string source, CancellationToken cancellationToken)
     {
@@ -1040,7 +1040,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
                     paidContract = null;
                     var attempt = await unitOfWork.FindAttemptAsync(attemptId, true, token);
                     if (attempt is null) return (null, false);
-                    if (attempt.Status is PaymentStatuses.Paid or PaymentStatuses.RefundRequired or PaymentStatuses.ReviewRequired) return (attempt, false);
+                    if (attempt.Status is PaymentStatuses.Paid or PaymentStatuses.LegacyRefundRequired or PaymentStatuses.ReviewRequired) return (attempt, false);
                     // Gateway confirmations (webhook / reconciliation) never settle a CASH attempt (order codes are internal; defence in depth).
                     if (attempt.Provider == PaymentProviders.Cash) return (attempt, false);
                     var now = time.GetUtcNow();
@@ -1061,7 +1061,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
                     }
                     else if (attempt.ContractId is null)
                     {
-                        // After-sales-only checkout: the money is captured; each item is applied (or flagged for a manual refund).
+                        // After-sales-only checkout: the money is captured; each item is applied (or recorded as unapplied money).
                         attempt.Status = PaymentStatuses.Paid;
                         attempt.PaidAt = now;
                         AddEvent(attempt, "PAID", from, attempt.Status, source, reference, now);
@@ -1077,7 +1077,8 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
                     }
                     else if (await unitOfWork.IsContractPaidAsync(attempt.ContractId.Value, token))
                     {
-                        attempt.Status = PaymentStatuses.RefundRequired;
+                        // Never paid twice; never refunded by the application: the money is recorded as unapplied (handled outside the system).
+                        attempt.Status = PaymentStatuses.ReviewRequired;
                         attempt.FailureReason = "The contract was already paid by another attempt.";
                         AddEvent(attempt, "DUPLICATE_PAYMENT", from, attempt.Status, source, reference, now);
                     }
@@ -1087,8 +1088,8 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
                         attempt.FailureReason = "Payment received while the contract was not in SIGNED state.";
                         AddEvent(attempt, "CONTRACT_STATE_MISMATCH", from, attempt.Status, source, reference, now);
                     }
-                    // Money that was received but applied to nothing is never only a log line: it becomes a refund request for a Manager.
-                    if (attempt.Status is PaymentStatuses.RefundRequired or PaymentStatuses.ReviewRequired && amountPaid is > 0 && settlement is not null)
+                    // Money that was received but applied to nothing is never only a log line: it is recorded as unapplied money (no refund workflow).
+                    if (attempt.Status is PaymentStatuses.ReviewRequired && amountPaid is > 0 && settlement is not null)
                         await settlement.RecordUnappliedPaymentAsync(attempt, amountPaid.Value, attempt.FailureReason ?? attempt.Status, now, token);
                     await unitOfWork.SaveChangesAsync(token);
                     if (attempt.Status != PaymentStatuses.Paid)

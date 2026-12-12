@@ -377,12 +377,12 @@ public sealed class PostgresInstallationWorkflowConcurrencyTests
         await using var check = database.NewContext();
         var attempts = await check.PaymentAttempts.Where(a => a.ContractId == contract.ContractId).ToListAsync();
         Assert.Single(attempts, a => a.Status == PaymentStatuses.Paid);
-        Assert.Single(attempts, a => a.Status == PaymentStatuses.RefundRequired);
+        Assert.Single(attempts, a => a.Status == PaymentStatuses.ReviewRequired);   // the second money is unapplied, never refunded in the app
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync(c => c.Id == contract.ContractId)).Status);
         Assert.Equal(1, await check.ContractEvents.CountAsync(e => e.ContractId == contract.ContractId && e.EventType == "STATUS_CHANGED" && e.ToStatus == ContractStatuses.Paid));
 
         // Database backstop: a second PAID attempt for the contract is rejected even if code were bypassed.
-        var refund = attempts.Single(a => a.Status == PaymentStatuses.RefundRequired);
+        var refund = attempts.Single(a => a.Status == PaymentStatuses.ReviewRequired);
         var incomplete = await Assert.ThrowsAsync<PostgresException>(() => check.Database.ExecuteSqlInterpolatedAsync($"UPDATE payment_attempt SET status = 'PAID' WHERE id = {refund.Id}"));
         Assert.Equal(PostgresErrorCodes.CheckViolation, incomplete.SqlState);   // PAID requires paid_at and amount_paid = amount
         var error = await Assert.ThrowsAsync<PostgresException>(() => check.Database.ExecuteSqlInterpolatedAsync(

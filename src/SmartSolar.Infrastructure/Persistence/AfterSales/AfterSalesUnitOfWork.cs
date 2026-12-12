@@ -263,19 +263,6 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         return query;
     }
 
-    public Task<RefundRecord?> FindRefundRecordAsync(Guid refundId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.RefundRecords : Db.RefundRecords.AsNoTracking()).FirstOrDefaultAsync(r => r.Id == refundId, cancellationToken);
-
-    public Task<RefundRecord?> FindRefundForItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.RefundRecords : Db.RefundRecords.AsNoTracking()).FirstOrDefaultAsync(r => r.ServiceItemId == serviceItemId, cancellationToken);
-
-    public async Task<IReadOnlyList<RefundRecord>> ListRefundsForPaymentAsync(Guid quotationId, Guid? paymentAttemptId, CancellationToken cancellationToken)
-        => await Db.RefundRecords.AsNoTracking()
-            .Where(r => r.QuotationId == quotationId || (paymentAttemptId != null && r.PaymentAttemptId == paymentAttemptId)).ToListAsync(cancellationToken);
-
-    public Task<EquipmentPickupItem?> FindPickupItemForServiceItemAsync(Guid serviceItemId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.EquipmentPickupItems : Db.EquipmentPickupItems.AsNoTracking()).Where(i => i.ServiceItemId == serviceItemId)
-            .OrderByDescending(i => i.UpdatedAt).FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<ServiceItemFactConfirmation>> ListFactConfirmationsAsync(Guid itemId, bool track, CancellationToken cancellationToken)
         => (await (track ? Db.ServiceItemFactConfirmations : Db.ServiceItemFactConfirmations.AsNoTracking()).Where(f => f.ItemId == itemId).ToListAsync(cancellationToken))
@@ -407,7 +394,7 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         return await Db.MaintenanceEntitlements.AsNoTracking().Where(e => list.Contains(e.Status)).ToListAsync(cancellationToken);
     }
 
-    // ------------------------------------------------------------------ sales queue, refunds, history
+    // ------------------------------------------------------------------ sales queue, unapplied money, history
 
     public async Task<IReadOnlyList<SalesTask>> ListTasksAsync(string? status, Guid? assignedSalesUserId, CancellationToken cancellationToken)
         => (await Db.SalesTasks.AsNoTracking()
@@ -415,11 +402,11 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
                 .ToListAsync(cancellationToken))
             .OrderBy(t => t.CreatedAt).ToList();
 
-    public async Task<(IReadOnlyList<RefundRecord> Rows, int Total)> PageRefundRecordsAsync(string? status, int skip, int take, CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<UnappliedPayment> Rows, int Total)> PageUnappliedPaymentsAsync(int skip, int take, CancellationToken cancellationToken)
     {
-        var query = Db.RefundRecords.AsNoTracking().Where(r => status == null || r.Status == status);
+        var query = Db.UnappliedPayments.AsNoTracking();
         var total = await query.CountAsync(cancellationToken);
-        return (await query.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).ToListAsync(cancellationToken), total);
+        return (await query.OrderByDescending(r => r.RecordedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take).ToListAsync(cancellationToken), total);
     }
 
     public async Task<(IReadOnlyList<SalesTask> Rows, int Total)> PageTasksAsync(IReadOnlyCollection<string>? statuses, Guid? assignedSalesUserId, int skip, int take,

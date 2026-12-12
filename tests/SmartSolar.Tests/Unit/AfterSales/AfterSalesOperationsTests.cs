@@ -68,8 +68,9 @@ public sealed class AfterSalesOperationsTests
         await ctx.PayAsync(late.Checkout, ctx.Clock.GetUtcNow().AddMinutes(31));
         Assert.Equal(SubscriptionStatuses.AwaitingPayment, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == late.SubscriptionIds[0])).Status);
         Assert.Equal(PaymentItemStatuses.ReviewRequired, (await ctx.Db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.PaymentAttemptId == late.Checkout.PaymentAttemptId)).Status);
-        var refund = Assert.Single(await ctx.Db.RefundRecords.AsNoTracking().Where(r => r.Status == RefundStatuses.PendingApproval).ToListAsync());
-        Assert.Equal(late.Checkout.Amount, refund.OriginalAmount);
+        var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().ToListAsync());   // recorded, never refunded
+        Assert.Equal((late.Checkout.Amount, late.Checkout.PaymentAttemptId), (unapplied.Amount, unapplied.PaymentAttemptId));
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 
     [Fact]
@@ -111,9 +112,9 @@ public sealed class AfterSalesOperationsTests
         decimal Current(string key) => view.Metrics.Single(m => m.Key == key).Current;
         Assert.Equal(contractTotal, Current("collected_contracts"));
         Assert.Equal(4_000_000m, Current("collected_packages"));
-        // Refunds are not handled in this system: the historical "refunded" metric stays 0 and net equals gross.
-        Assert.Equal(0m, Current("refunded"));
-        Assert.Equal(contractTotal + 4_000_000m, Current("net_collected"));
+        // SmartSolar does not refund in the application (2026-12-12): there is no refund metric; gross collected = applied + unapplied.
+        Assert.DoesNotContain(view.Metrics, m => m.Key is "refunded" or "net_collected");
+        Assert.Equal(contractTotal + 4_000_000m, Current("collected_total"));
         Assert.Equal(1m, Current("completed_installations"));
         Assert.Equal(1m, Current("active_maintenance_subscriptions"));
         Assert.Null(view.Metrics.Single(m => m.Key == "collected_packages").ChangePercent);   // nothing in September
@@ -123,7 +124,8 @@ public sealed class AfterSalesOperationsTests
         var csv = (await dashboard.ExportCsvAsync(new DashboardQuery(null, null, null, null, null, null, null), None)).Value!.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.StartsWith("metric,description,current (2026-10-01..2026-10-31)", csv[0]);
         Assert.Equal(view.Metrics.Count + 1, csv.Length);
-        Assert.Contains(csv, l => l.StartsWith("refunded,") && l.Contains(",0,0,"));
+        Assert.DoesNotContain(csv, l => l.StartsWith("refunded,") || l.StartsWith("net_collected,"));   // no refund figure in the export either
+        Assert.Contains(csv, l => l.StartsWith("collected_total,"));
     }
 
     [Fact]

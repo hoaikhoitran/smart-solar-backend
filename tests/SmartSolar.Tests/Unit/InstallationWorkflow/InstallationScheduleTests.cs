@@ -88,10 +88,10 @@ public sealed class InstallationScheduleTests
 
         // Booking is not starting: the prerequisites (EVN / PCCC / structural) still gate the start.
         ctx.Clock.Now = At(8, 30, Day.AddDays(1)).ToUniversalTime();
-        var start = await ctx.Installations().StartProjectAsync(signed.Cart.TechnicianId, project.Id, None);
+        var start = await ctx.Installations().StartProjectAsync(signed.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, start.ErrorCode);
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, project.Id, signed.Manager.Id);
-        Assert.True((await ctx.Installations().StartProjectAsync(signed.Cart.TechnicianId, project.Id, None)).Succeeded);
+        Assert.True((await ctx.Installations().StartProjectAsync(signed.Cart.TechnicianId, project.Id, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Succeeded);
     }
 
     [Fact]

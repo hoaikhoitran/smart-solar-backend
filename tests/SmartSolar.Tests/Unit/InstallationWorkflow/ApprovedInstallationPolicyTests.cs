@@ -208,7 +208,7 @@ public sealed class ApprovedInstallationPolicyTests
         ctx.Clock.Now = SchedulingTestContext.At(8, 30, SchedulingTestContext.Day.AddDays(1)).ToUniversalTime();
         var view = (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
         Assert.Equal((false, InstallationErrorCodes.ChecklistIncomplete), (view.CanStart, view.StartBlockedReason));
-        var refused = await installs.StartProjectAsync(tech, project.ProjectId, None);
+        var refused = await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, refused.ErrorCode);
         var blocking = System.Text.Json.JsonSerializer.Serialize(refused.Details);
         Assert.Contains("GRID_CONNECTION_APPROVAL", blocking);

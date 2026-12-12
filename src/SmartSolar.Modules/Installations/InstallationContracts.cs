@@ -8,7 +8,7 @@ public sealed record PaidContractSource(Guid ContractId, string ContractNumber, 
     Guid PropertySiteId, decimal? Latitude, decimal? Longitude, decimal TotalAmount, DateTimeOffset? PaidAt, string? PaymentPlan = null,
     string? TechnicalReviewStatus = null, DateTimeOffset? DepositPaidAt = null)
 {
-    /// <summary>A Business V3 contract (it went through the Manager's technical review): its project is always readiness-gated.</summary>
+    /// <summary>A contract under the review lifecycle (signed in the app): its survey must also be complete with its conditions confirmed before the start.</summary>
     public bool IsV3 => TechnicalReviewStatus is not null;
 
     public bool ReadyForInstallation => CustomerContracts.ContractStatuses.IsReadyForInstallation(Status, PaymentPlan, TechnicalReviewStatus, DepositPaidAt);
@@ -97,10 +97,10 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<IReadOnlyList<PaidContractSource>> ListPaidContractsWithoutProjectAsync(CancellationToken cancellationToken);
     Task<InstallationProject?> FindProjectAsync(Guid projectId, bool track, CancellationToken cancellationToken);
 
-    /// <summary>The survey request's latest on-site survey assessment (readiness facts, Business V3).</summary>
+    /// <summary>The survey request's latest on-site survey assessment (start conditions and required legal documents).</summary>
     Task<CustomerContracts.SurveyConclusion?> GetSurveyConclusionAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
-    /// <summary>Verified on-site survey attachments of the request: reusable as readiness evidence (no duplicate upload).</summary>
+    /// <summary>Verified on-site survey attachments of the request: reusable as checklist documents (no duplicate upload).</summary>
     Task<IReadOnlyList<SurveyEvidenceRef>> ListSurveyEvidenceAsync(Guid surveyRequestId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationProject>> ListProjectsAsync(string? status, CancellationToken cancellationToken);
 
@@ -187,5 +187,5 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<InstallationRequestKey?> FindRequestKeyAsync(Guid actorUserId, Guid projectId, string operation, string key, CancellationToken cancellationToken);
 }
 
-/// <summary>An on-site survey attachment usable as readiness evidence.</summary>
+/// <summary>An on-site survey attachment usable as a checklist document.</summary>
 public sealed record SurveyEvidenceRef(Guid FileId, string Category, string? Caption, DateTimeOffset AddedAt);

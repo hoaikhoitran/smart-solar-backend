@@ -58,16 +58,24 @@ public sealed class InstallationTests
         return (paid, (await ctx.Installations().GetForManagerAsync(project.ProjectId, None)).Value!, technician.Id, other.Id);
     }
 
+    /// <summary>The technician's on-site confirmation sent with the start (2026-12-12): the site is safe and matches the survey.</summary>
+    internal static readonly SiteSafetyCheckInput SafeSite = new(true, true, "Site safe and matching the survey");
+
     /// <summary>
-    /// The Manager satisfies every still-pending required prerequisite and every mandatory one (EVN, PCCC, structural) not yet satisfied
-    /// with a verified project document, as production requires before work can start.
+    /// Before the start (no Manager readiness approval since 2026-12-12): the survey's mandatory assessment is complete (as a technician records it) and the
+    /// Manager records every legal document the survey requires, and any other required item, with a verified project document.
     /// </summary>
     internal static async Task SatisfyPrerequisitesAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid? managerUserId = null)
     {
         var installs = ctx.Installations();
-        var manager = managerUserId ?? (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).ManagerUserId!.Value;
-        foreach (var item in (await installs.GetForManagerAsync(projectId, None)).Value!.Checklist
-                     .Where(i => (i.IsRequired && i.Status == ChecklistStatuses.Pending) || (DefaultInstallationPlan.IsMandatory(i.Code) && i.Status != ChecklistStatuses.Satisfied)))
+        var project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        await ContractSigningFlow.CompleteSurveyAssessmentAsync(ctx, project.SurveyRequestId);
+        var manager = managerUserId ?? project.ManagerUserId
+                      ?? (await ctx.Scheduling.SeedStaffAsync("Document desk manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager)).Id;
+        var staffView = (await installs.GetForManagerAsync(projectId, None)).Value!;
+        var missingDocuments = staffView.StartConditions?.MissingDocuments ?? [];
+        foreach (var item in staffView.Checklist
+                     .Where(i => (i.IsRequired && i.Status != ChecklistStatuses.Satisfied) || missingDocuments.Contains(i.Code)))
         {
             var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
             var document = await ctx.VerifiedFileAsync(manager, FilePurposes.ProjectDocument, "pdf");
@@ -75,24 +83,6 @@ public sealed class InstallationTests
                 new ChecklistUpdate(true, ChecklistStatuses.Satisfied, document, "Approval document on file"), None);
             Assert.True(satisfied.Succeeded, satisfied.Message);
         }
-        await ApproveReadinessAsync(ctx, projectId);
-    }
-
-    /// <summary>
-    /// Business V3 start gate: a technical Manager approves the readiness (after the checklist, which resets it; the survey's mandatory assessment is
-    /// completed first as a technician would). Idempotent.
-    /// </summary>
-    internal static async Task ApproveReadinessAsync(InstallationWorkflowTestContext ctx, Guid projectId)
-    {
-        var project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
-        if (project.ReadinessStatus == ReadinessStatuses.Approved) return;
-        await ContractSigningFlow.CompleteSurveyAssessmentAsync(ctx, project.SurveyRequestId);
-        var manager = await ctx.Db.UserRoles.AsNoTracking().Where(r => r.Role.Code == SmartSolar.Modules.Identity.Constants.RoleCodes.Manager).Select(r => (Guid?)r.UserId)
-                          .FirstOrDefaultAsync()
-                      ?? (await ctx.Scheduling.SeedStaffAsync("Technical manager (readiness)", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager)).Id;
-        project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
-        var decided = await ctx.Installations().DecideReadinessAsync(manager, projectId, project.Revision, true, null, None);
-        Assert.True(decided.Succeeded, decided.ErrorCode + " " + decided.Message);
     }
 
     /// <summary>SCHEDULED → IN_PROGRESS on the scheduled day (prerequisites satisfied first).</summary>
@@ -100,7 +90,7 @@ public sealed class InstallationTests
     {
         await SatisfyPrerequisitesAsync(ctx, projectId);
         ctx.Clock.Now = At(8, 30, Wed).ToUniversalTime();
-        var started = await ctx.Installations().StartProjectAsync(technician, projectId, None);
+        var started = await ctx.Installations().StartProjectAsync(technician, projectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
         Assert.True(started.Succeeded, started.Message);
     }
 
@@ -179,9 +169,9 @@ public sealed class InstallationTests
         Assert.Equal(InstallationStatuses.PendingAssignment, project.Status);
         Assert.Null(project.ResponsibleTechnician);
         Assert.Equal("Binh Tan", project.Zone!.Name);
-        // EVN, PCCC and structural are mandatory unless waived with a reason; since Business V3 the 4 technical readiness items are copied too (required).
-        Assert.Equal(DefaultInstallationPlan.Checklist.Count + DefaultInstallationPlan.ReadinessChecklist.Count, project.Checklist.Count);
-        Assert.Equal(7, project.Checklist.Count);
+        // Only the legal documents are copied (no Manager readiness items since 2026-12-12), required as the technician's survey assessed them (all three here).
+        Assert.Equal(DefaultInstallationPlan.Checklist.Count, project.Checklist.Count);
+        Assert.Equal(3, project.Checklist.Count);
         Assert.All(project.Checklist, i => Assert.True(i.IsRequired));
         Assert.Equal(InstallationStatuses.PendingAssignment, Assert.Single(project.Events).ToStatus);
         Assert.Equal(InstallationErrorCodes.ProjectExists, (await ctx.Installations().CreateProjectAsync(manager.Id, signed.ContractId, None)).ErrorCode);
@@ -368,7 +358,7 @@ public sealed class InstallationTests
         Assert.Equal(new[] { AssignmentStatuses.Replaced, AssignmentStatuses.Pending }, reassigned.Assignments.Select(a => a.Status));
         Assert.Contains(reassigned.Events, e => e.EventType == InstallationEventTypes.TechnicianReassigned && e.FromStatus == InstallationStatuses.Scheduled);
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.GetForTechnicianAsync(first, project.ProjectId, None)).ErrorCode);
-        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(first, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(first, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         // The first technician's slot is free again for survey work.
         Assert.Empty(await ctx.SchedulingWithInstallations().ListUpcomingInstallationAssignmentsAsync(first, ctx.Clock.GetUtcNow(), None));
 
@@ -472,7 +462,7 @@ public sealed class InstallationTests
         Assert.Empty(await installs.ListForTechnicianAsync(stranger.Id, None));
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.AcceptAssignmentAsync(stranger.Id, project.ProjectId, null, None)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.DeclineAssignmentAsync(stranger.Id, project.ProjectId, "no", null, None)).ErrorCode);
-        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(stranger.Id, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(stranger.Id, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.AddEvidenceAsync(stranger.Id, project.ProjectId, strangerPhoto, null, None)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await RegisterPanelAndInverterAsync(ctx, project.ProjectId, stranger.Id)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.ReportCompletionAsync(stranger.Id, project.ProjectId, "done", null, None)).ErrorCode);
@@ -484,7 +474,7 @@ public sealed class InstallationTests
             new CustomerAcceptanceInput(CustomerAcceptanceDecisions.Accept, null, null, null), None)).ErrorCode);
 
         ctx.Clock.Now = At(8, 30, Wed).ToUniversalTime();
-        Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, (await installs.StartProjectAsync(tech.Id, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, (await installs.StartProjectAsync(tech.Id, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         var view = (await installs.GetForTechnicianAsync(tech.Id, project.ProjectId, None)).Value!;
         Assert.False(view.CanStart);
         Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, view.StartBlockedReason);
@@ -527,11 +517,11 @@ public sealed class InstallationTests
         var item = project.Checklist.Single(i => i.Code == "GRID_CONNECTION_APPROVAL");
 
         // Before the scheduled day the only reason is the checklist (the dates no longer block a start).
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         var required = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, item.ItemId, project.Revision,
             new ChecklistUpdate(true, "PENDING", null, "EVN approval needed above 3 kWp"), None)).Value!;
         ctx.Clock.Now = At(8, 30, Wed).ToUniversalTime();
-        var blocked = await installs.StartProjectAsync(tech, project.ProjectId, None);
+        var blocked = await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, blocked.ErrorCode);
         Assert.Contains("GRID_CONNECTION_APPROVAL", JsonSerializer.Serialize(blocked.Details));
         Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!.StartBlockedReason);
@@ -546,7 +536,7 @@ public sealed class InstallationTests
             new ChecklistUpdate(true, "SATISFIED", permit, "Approval letter"), None)).Value!;
         // D-04: the other mandatory prerequisites still block the start. A Manager note alone never exempts one: without an approved
         // exemption rule the item must be satisfied; a mandatory item cannot be made optional either.
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         var fire = grid.Checklist.Single(i => i.Code == "FIRE_SAFETY_APPROVAL");
         var structural = grid.Checklist.Single(i => i.Code == "STRUCTURAL_ASSESSMENT");
         Assert.Equal(InstallationErrorCodes.WaiverReasonRequired, (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, fire.ItemId, grid.Revision,
@@ -569,29 +559,22 @@ public sealed class InstallationTests
         var waivedFire = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, fire.ItemId, grid.Revision,
             new ChecklistUpdate(true, "NOT_APPLICABLE", exemptionLetter, "Below the PCCC review scope (inspector note #12)"), None)).Value!;
         Assert.Contains(waivedFire.Events, e => e.EventType == InstallationEventTypes.ChecklistUpdated && e.Detail!.Contains("waived: Below the PCCC review scope"));
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         var structuralReport = await ctx.VerifiedFileAsync(paid.ManagerId, FilePurposes.ProjectDocument, "pdf");
         var waivedStructural = (await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, structural.ItemId, waivedFire.Revision,
             new ChecklistUpdate(true, "SATISFIED", structuralReport, "Structural report"), None)).Value!;
         Assert.All(waivedStructural.Checklist, i => Assert.True(i.IsRequired));
 
-        // Business V3: the readiness items still block, then the Manager's readiness approval; the technician view tells the same reason as the start.
-        Assert.Equal(InstallationErrorCodes.ChecklistIncomplete, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
-        foreach (var code in DefaultInstallationPlan.ReadinessChecklist.Select(c => c.Code))
-        {
-            var current = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-            Assert.True((await installs.UpdateChecklistItemAsync(paid.ManagerId, project.ProjectId, current.Checklist.Single(i => i.Code == code).ItemId, current.Revision,
-                new ChecklistUpdate(true, "SATISFIED", null, "Checked on site"), None)).Succeeded);
-        }
-        Assert.Equal(InstallationErrorCodes.ReadinessNotApproved, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        // Every document recorded: no Manager readiness approval exists (2026-12-12); the technician's on-site safety confirmation is the last condition, and the
+        // technician view tells the same reason as the start.
+        Assert.Equal(InstallationErrorCodes.SiteSafetyNotConfirmed, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
         var waiting = (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
-        Assert.Equal((false, InstallationErrorCodes.ReadinessNotApproved), (waiting.CanStart, waiting.StartBlockedReason));
-        await ApproveReadinessAsync(ctx, project.ProjectId);
+        Assert.Equal((false, InstallationErrorCodes.SiteSafetyNotConfirmed), (waiting.CanStart, waiting.StartBlockedReason));
+        Assert.Null((await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).ReadinessStatus);   // never written any more
 
-        Assert.True((await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!.CanStart);
-        var started = (await installs.StartProjectAsync(tech, project.ProjectId, None)).Value!;
+        var started = (await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Value!;
         Assert.Equal(InstallationStatuses.InProgress, started.Status);
-        var again = (await installs.StartProjectAsync(tech, project.ProjectId, None)).Value!;
+        var again = (await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).Value!;
         Assert.Equal(started.Revision, again.Revision);
         Assert.Single((await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Events, e => e.EventType == InstallationEventTypes.ProjectStarted);
     }
@@ -605,9 +588,11 @@ public sealed class InstallationTests
         await SatisfyPrerequisitesAsync(ctx, project.ProjectId);
         var installs = ctx.Installations();
 
+        // Documents recorded: the only remaining condition is the technician's on-site safety confirmation, which the start carries (view and API agree).
         var view = (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
-        Assert.Equal((true, (string?)null), (view.CanStart, view.StartBlockedReason));
-        var started = await installs.StartProjectAsync(tech, project.ProjectId, None);
+        Assert.Equal((false, InstallationErrorCodes.SiteSafetyNotConfirmed), (view.CanStart, view.StartBlockedReason));
+        Assert.Equal(InstallationErrorCodes.SiteSafetyNotConfirmed, (await installs.StartProjectAsync(tech, project.ProjectId, None)).ErrorCode);
+        var started = await installs.StartProjectAsync(tech, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite);
         Assert.True(started.Succeeded, started.Message);
         Assert.Equal(InstallationStatuses.InProgress, started.Value!.Status);
         var stored = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync();
@@ -637,10 +622,10 @@ public sealed class InstallationTests
         await SatisfyPrerequisitesAsync(ctx, project.ProjectId);
 
         // Assignment not accepted yet: refused, and canStart says so.
-        Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, (await installs.StartProjectAsync(technician.Id, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, (await installs.StartProjectAsync(technician.Id, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.AssignmentNotAccepted, (await installs.GetForTechnicianAsync(technician.Id, project.ProjectId, None)).Value!.StartBlockedReason);
         // Another technician never sees the project.
-        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(other.Id, project.ProjectId, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await installs.StartProjectAsync(other.Id, project.ProjectId, None, SmartSolar.Tests.Unit.InstallationWorkflow.InstallationTests.SafeSite)).ErrorCode);
         Assert.Equal(InstallationStatuses.PendingTechnicianAcceptance, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(InstallationStatuses.PendingTechnicianAcceptance, assigned.Status);
     }

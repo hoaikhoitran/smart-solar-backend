@@ -14,7 +14,7 @@ public static class SalesOutcomeErrorCodes
     public const string RequestNotFound = "SURVEY_REQUEST_NOT_FOUND";
     /// <summary>The request is already withdrawn or closed; terminal requests are never reopened (409).</summary>
     public const string RequestClosed = "SURVEY_REQUEST_CLOSED";
-    /// <summary>A contract (not superseded) exists: closing would bypass a binding commitment, payment or refund process (409).</summary>
+    /// <summary>A contract (not superseded) exists: closing would bypass a binding commitment or its payments (409).</summary>
     public const string ContractExists = "SURVEY_REQUEST_CONTRACT_EXISTS";
     /// <summary>A survey appointment is still open: cancel it first through the scheduling flow (409).</summary>
     public const string AppointmentOpen = "SURVEY_REQUEST_APPOINTMENT_OPEN";
@@ -30,7 +30,7 @@ public static class SalesOutcomeErrorCodes
 /// Unsuccessful-sales outcomes (D-03): the customer rejects an issued quotation or withdraws the request; the Sales owner closes the request
 /// with a reason. Every outcome records actor, time and reason, keeps the full history, and is terminal: a closed request is never
 /// reopened (whether a new request should be started instead is a pending Product Owner decision). A request with a contract is never
-/// closed here, so no paid contract, refund obligation or installation project is bypassed.
+/// closed here, so no paid contract or installation project is bypassed.
 /// </summary>
 public sealed partial class QuotationHandlers
 {

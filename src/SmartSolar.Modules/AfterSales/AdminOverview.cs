@@ -37,7 +37,8 @@ public sealed record AdminOverviewView(
     IReadOnlyList<OverviewBucket> OpenServiceVisitsByStatus,
     // ---- money (snapshot)
     OverviewBucket PendingCashChoices,
-    IReadOnlyList<OverviewBucket> RefundRecordsByStatus,
+    /// <summary>Money received but not applied (count and amount of the unapplied-payment ledger; SmartSolar does not refund in the application).</summary>
+    OverviewBucket UnappliedPayments,
     // ---- period
     IReadOnlyList<OverviewBucket> PaymentAttemptsCreatedByMethodAndStatus,
     IReadOnlyList<OverviewBucket> CollectedByMethod,

@@ -9,15 +9,15 @@ namespace SmartSolar.Tests.Unit.AfterSales;
 
 /// <summary>
 /// Contract money that PayOS confirmed but that could not be applied (a second payment of an already paid contract, a wrong amount)
-/// is recorded as an unapplied-money ledger row (refund_record, PENDING_APPROVAL) in the confirmation transaction, exactly once, so no
-/// collected money is ever only a log line. The system processes these rows no further (refunds are not handled). Amounts are SYNTHETIC.
+/// is recorded as an unapplied-payment row in the confirmation transaction, exactly once, so no collected money is ever only a log line. It is a record,
+/// not a refund: SmartSolar does not refund in the application (2026-12-12) and no refund_record row is ever written. Amounts are SYNTHETIC.
 /// </summary>
 public sealed class UnappliedPaymentRefundTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
     [Fact]
-    public async Task A_late_payment_of_an_expired_link_for_a_paid_contract_opens_one_refund_request()
+    public async Task A_late_payment_of_an_expired_link_for_a_paid_contract_is_recorded_once_as_unapplied_money_and_never_refunded()
     {
         await using var ctx = AfterSalesTestContext.Create();
         var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
@@ -34,14 +34,16 @@ public sealed class UnappliedPaymentRefundTests
         await payments.HandleWebhookAsync(payOs.Webhook(first.OrderCode, (long)first.Amount, "FT-1"), None);
         await payments.HandleWebhookAsync(payOs.Webhook(first.OrderCode, (long)first.Amount, "FT-1"), None);
 
-        var refund = Assert.Single(await ctx.Db.RefundRecords.AsNoTracking().Where(r => r.Status == RefundStatuses.PendingApproval).ToListAsync());
-        Assert.Equal((customer, first.PaymentAttemptId, first.Amount), (refund.CustomerUserId, refund.PaymentAttemptId!.Value, refund.OriginalAmount));
-        Assert.Contains("already paid", refund.Reason);
+        var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().ToListAsync());
+        Assert.Equal((customer, first.PaymentAttemptId, first.Amount), (unapplied.CustomerUserId, unapplied.PaymentAttemptId, unapplied.Amount));
+        Assert.Contains("already paid", unapplied.Reason);
+        Assert.Equal(PaymentStatuses.ReviewRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == first.PaymentAttemptId)).Status);
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contract.ContractId)).Status);
     }
 
     [Fact]
-    public async Task A_wrong_amount_leaves_the_contract_unpaid_and_opens_a_refund_request_for_the_amount_received()
+    public async Task A_wrong_amount_leaves_the_contract_unpaid_and_records_the_amount_received_as_unapplied_money()
     {
         await using var ctx = AfterSalesTestContext.Create();
         var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
@@ -52,7 +54,8 @@ public sealed class UnappliedPaymentRefundTests
 
         Assert.Equal(PaymentStatuses.ReviewRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == attempt.PaymentAttemptId)).Status);
         Assert.Equal(ContractStatuses.Signed, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contract.ContractId)).Status);
-        var refund = Assert.Single(await ctx.Db.RefundRecords.AsNoTracking().Where(r => r.Status == RefundStatuses.PendingApproval).ToListAsync());
-        Assert.Equal(1_000_000m, refund.OriginalAmount);
+        var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().ToListAsync());
+        Assert.Equal((1_000_000m, attempt.PaymentAttemptId), (unapplied.Amount, unapplied.PaymentAttemptId));
+        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 }

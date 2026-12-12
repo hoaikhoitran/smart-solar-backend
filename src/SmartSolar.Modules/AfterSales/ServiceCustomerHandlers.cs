@@ -198,7 +198,7 @@ public sealed class ServiceCustomerHandlers(
 
     /// <summary>
     /// Free work not started yet (no visit in progress, nothing paid): cancelled at once with the reason (open visit, quotations and tasks are
-    /// released). Paid work not started: a cancellation REQUEST that a Manager decides (a refund, if any, is manual). Started work: the
+    /// released). Paid work not started: a cancellation REQUEST that a Manager decides (paid work is never cancelled with a refund in the application). Started work: the
     /// customer cannot cancel online. Maintenance appointments can be changed only until the configured lead time before their start.
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> CancelAsync(Guid customerUserId, Guid requestId, string? reason, CancellationToken cancellationToken)
@@ -286,8 +286,6 @@ public sealed class ServiceCustomerHandlers(
                 if (request.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("Nothing is waiting for your acceptance."), false);
                 if (accept && await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
-                if (accept && await FinancialResolutionPendingAsync(requestId, token))
-                    return (FinancialPending(), false);
                 var now = time.GetUtcNow();
                 request.CustomerDecisionReason = why;
                 foreach (var fileId in evidence.Value!)
@@ -341,7 +339,6 @@ public sealed class ServiceCustomerHandlers(
                 if (tracked.Status != ServiceRequestStatuses.PendingCustomerAcceptance) return (Bad("The work is not waiting for the customer's confirmation."), false);
                 if (await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "A device of this request has not been returned and reinstalled yet."), false);
-                if (await FinancialResolutionPendingAsync(requestId, token)) return (FinancialPending(), false);
                 var now = time.GetUtcNow();
                 foreach (var fileId in evidence.Value!)
                     data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = requestId, FileId = fileId, Caption = "on-site confirmation", AddedByUserId = technicianUserId, AddedAt = now });
@@ -415,18 +412,6 @@ public sealed class ServiceCustomerHandlers(
                 now);
         }
     }
-
-    /// <summary>A failed paid repair's refund or financial review is still open (Business V3): the request is not closed before it is settled.</summary>
-    private async Task<bool> FinancialResolutionPendingAsync(Guid requestId, CancellationToken token)
-    {
-        var receipts = await data.ListPickupReceiptsAsync(requestId, false, token);
-        return receipts.Count > 0
-               && (await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token)).Any(i => FinancialResolutionStatuses.BlocksClosure(i.FinancialResolutionStatus));
-    }
-
-    private static OperationResult<bool> FinancialPending()
-        => OperationResult<bool>.Fail(AfterSalesErrorCodes.FinancialResolutionPending,
-            "A refund or financial review of a failed paid repair of this request is still open: Sales settles it before the request is closed.");
 
     private async Task FinalizeAcceptedAsync(ServiceRequest request, Guid customerUserId, DateTimeOffset now, CancellationToken token)
     {

@@ -11,11 +11,15 @@ public sealed record AcceptanceView(int Round, DateTimeOffset RequestedAt, strin
 /// <summary>One registered row: a serialised device (<see cref="SerialNumber"/> set, <see cref="Quantity"/> 1) or a lot confirmed by count (<see cref="SerialNumber"/> null).</summary>
 public sealed record AssetView(Guid AssetId, string AssetType, Guid? ProductId, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, int? WarrantyMonths,
     int Quantity = 1, DateTimeOffset? RegisteredAt = null);
-/// <summary>The Manager's technical readiness gate of a project: decision, contract readiness and the checklist items still blocking the start.</summary>
-public sealed record InstallationReadinessView(Guid ProjectId, string? ReadinessStatus, int Round, DateTimeOffset? DecidedAt, string? Reason,
-    bool ContractReady, IReadOnlyList<string> BlockingItems, IReadOnlyList<ChecklistItemView> Checklist, int Revision,
-    string? ContractTechnicalReviewStatus = null, CustomerContracts.SurveyConclusion? TechnicalSurvey = null, IReadOnlyList<string>? MissingAssessment = null,
-    IReadOnlyList<SurveyEvidenceRef>? ReusableSurveyEvidence = null, bool Gated = true);
+/// <summary>
+/// Everything the start checks (no Manager readiness approval since 2026-12-12). <see cref="BlockedReason"/> is the error code the start would answer
+/// (null = the technician of the current accepted assignment may start a SCHEDULED project). The safety fields are those of the current accepted assignment.
+/// </summary>
+public sealed record StartConditionsView(bool ContractReady, bool SurveyValid, bool SurveyConditionsConfirmed, IReadOnlyList<string> MissingDocuments,
+    string? SafetyCheckStatus, DateTimeOffset? SafetyCheckedAt, Guid? SafetyCheckedByUserId, string? SafetyCheckNote, string? BlockedReason);
+
+/// <summary>The technician's on-site check before the start: safe, matching the survey; a note (required otherwise) and optional verified photos.</summary>
+public sealed record SiteSafetyCheckInput(bool SiteSafe, bool MatchesSurvey, string? Note, IReadOnlyList<Guid>? EvidenceFileIds = null);
 
 public sealed record ChecklistItemView(Guid ItemId, string Code, string Title, bool IsRequired, string Status, Guid? EvidenceFileId, string? Note, DateTimeOffset? VerifiedAt);
 public sealed record InstallationEventView(string EventType, Guid ActorUserId, string? FromStatus, string? ToStatus, string? Detail, DateTimeOffset CreatedAt);
@@ -33,7 +37,7 @@ public sealed record InstallationStaffView(
     DateTimeOffset? CompletedAt, DateTimeOffset? HandoverAt, DateTimeOffset? CancelledAt, string? CancellationReason, int CurrentRound, int Revision,
     InstallationSiteInfo? Site, IReadOnlyList<AssignmentView> Assignments, IReadOnlyList<EvidenceView> Evidence, IReadOnlyList<AssetView> Assets,
     IReadOnlyList<AcceptanceView> Acceptances, IReadOnlyList<ChecklistItemView> Checklist, IReadOnlyList<InstallationEventView> Events,
-    EquipmentComparisonView? Equipment = null);
+    EquipmentComparisonView? Equipment = null, StartConditionsView? StartConditions = null);
 
 /// <summary>Row of the Manager project list.</summary>
 /// <param name="CustomerName">Display name of the project's customer (<c>CustomerUserId</c>), batch-resolved per list / page. A soft-deleted account keeps
@@ -52,7 +56,8 @@ public sealed record InstallationTechnicianView(
     string? ZoneName, InstallationSiteInfo? Site, DateTimeOffset? StartedAt, DateTimeOffset? AcceptanceRequestedAt, DateTimeOffset? CompletedAt,
     int CurrentRound, int Revision, bool CanStart, string? StartBlockedReason,
     IReadOnlyList<EvidenceView> Evidence, IReadOnlyList<AssetView> Assets, IReadOnlyList<AcceptanceView> Acceptances,
-    EquipmentComparisonView? Equipment = null, bool RequiresPanelAndInverterAssets = true, DateTimeOffset? WorkReportedAt = null, bool ReworkScheduleRequired = false);
+    EquipmentComparisonView? Equipment = null, bool RequiresPanelAndInverterAssets = true, DateTimeOffset? WorkReportedAt = null, bool ReworkScheduleRequired = false,
+    StartConditionsView? StartConditions = null);
 
 /// <summary>The customer's view: the technician's name only once they accepted the job.</summary>
 public sealed record InstallationCustomerView(

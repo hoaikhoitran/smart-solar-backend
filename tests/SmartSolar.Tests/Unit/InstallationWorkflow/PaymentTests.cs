@@ -180,7 +180,7 @@ public sealed class PaymentTests
 
         var view = (await ctx.Payments().GetForStaffAsync(contract.ContractId, CancellationToken.None)).Value!;
         Assert.Single(view.Attempts, a => a.Status == PaymentStatuses.Paid);
-        Assert.Equal(PaymentStatuses.RefundRequired, view.Attempts.Single(a => a.PaymentAttemptId == first.PaymentAttemptId).Status);
+        Assert.Equal(PaymentStatuses.ReviewRequired, view.Attempts.Single(a => a.PaymentAttemptId == first.PaymentAttemptId).Status);   // unapplied, never refunded in the app
         Assert.Equal(ContractStatuses.Paid, view.ContractStatus);
     }
 

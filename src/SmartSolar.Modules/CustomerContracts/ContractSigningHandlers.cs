@@ -590,6 +590,7 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
         // Revalidated at each signature (moved from the former Manager approval): the survey and the warranty coverage of every line.
         var survey = await contracts.GetSurveyConclusionAsync(c.SurveyRequestId, token);
         if (survey is null || survey.MissingAssessment() is { Count: > 0 } || survey.Blocks) blockers.Add("SURVEY_NOT_FEASIBLE");
+        else if (!survey.ConditionsConfirmed) blockers.Add("SURVEY_CONDITIONS_NOT_CONFIRMED");
         if (schedule.Count == 0 || schedule.Any(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing)) blockers.Add("WARRANTY_POLICY_MISSING");
         // SmartSolar's legal identity is part of the signed content: never signed (nor shown) blank.
         if (documentOptions?.IsCompanyConfigured != true) blockers.Add("COMPANY_IDENTITY_NOT_CONFIGURED");

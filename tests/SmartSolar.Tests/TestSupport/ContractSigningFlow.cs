@@ -65,6 +65,7 @@ public static class ContractSigningFlow
             report.InstallationFeasibility = "FEASIBLE";
             report.StructuralSuitability = "SUITABLE";
             report.ElectricalSuitability = "SUITABLE";
+            report.FireSafetySuitability ??= "SUITABLE";
             report.UsableAreaM2 ??= 40m;
         }
         await ctx.Db.SaveChangesAsync();

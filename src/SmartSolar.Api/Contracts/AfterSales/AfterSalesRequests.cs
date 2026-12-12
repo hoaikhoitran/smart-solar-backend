@@ -71,7 +71,7 @@ public sealed record DisputeReviewRequest(bool RequireRework, string? Note);
 public sealed record CancellationDecisionRequest(bool Approve, string? Note);
 public sealed record StopWorkRequest(string? Reason);
 public sealed record AssetCorrectionRequest(string? Manufacturer, string? Model, string? SerialNumber, string? PositionCode, string? Specifications, string? Reason);
-/// <summary>Only a rejection is possible: a paid package cannot be cancelled without a refund decision (409 AFTER_SALES_PAID_CANCELLATION_UNSUPPORTED).</summary>
+/// <summary>Only a rejection is possible: a paid package cannot be cancelled: SmartSolar does not refund in the application (409 AFTER_SALES_PAID_CANCELLATION_UNSUPPORTED).</summary>
 public sealed record PackageCancellationDecisionRequest(bool Approve, string? Note);
 public sealed record AssignTaskRequest(Guid SalesUserId, string? Reason);
 

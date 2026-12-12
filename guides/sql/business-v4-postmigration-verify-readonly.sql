@@ -3,8 +3,8 @@
 
 BEGIN TRANSACTION READ ONLY;
 
--- 1. The V4 migration is recorded and is the latest.
-SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" DESC LIMIT 1;   -- expected: 20261211155912_ContractSignBeforeDepositAndDirectCash
+-- 1. The latest applied migration: 20261211155912_ContractSignBeforeDepositAndDirectCash, or a later one (e.g. 20261212060559_SimplifiedInstallationStartAndNoRefund).
+SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" DESC LIMIT 1;   -- expected: V4 (20261211155912_…) or later
 
 -- 2. Deposit timestamp backfill: every paid deposit has its contract's deposit_paid_at — expected 0 rows.
 --    Non-zero after the rollout → re-run the idempotent backfill statement (step 1 of the migration SQL) during a quiet period.

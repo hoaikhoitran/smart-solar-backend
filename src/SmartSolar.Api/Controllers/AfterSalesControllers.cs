@@ -856,16 +856,17 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
         => CurrentUserId() is { } user ? Respond(await packages.DecideCancellationAsync(user, subscriptionId, body.Approve, body.Note, cancellationToken))
             : UnauthorizedFailure();
 
-    /// <summary>Read-only, paged ledger of unapplied money (status optional: PENDING_APPROVAL, APPROVED, REJECTED, REFUNDED). Nothing is resolved here.</summary>
+    /// <summary>
+    /// Read-only, paged ledger of money received but not applied (newest first). A record only: nothing is refunded or resolved here (SmartSolar does not support
+    /// refunds in the application).
+    /// </summary>
     [HttpGet("unapplied-money")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> UnappliedMoney([FromQuery] string? status, [FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken cancellationToken)
+    public async Task<IActionResult> UnappliedMoney([FromQuery] int? page, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var paging = SmartSolar.Modules.Common.Paging.PageRequest.Parse(page ?? 1, pageSize);
         if (!paging.Succeeded) return Respond(paging);
-        var s = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
-        if (s is not null && !RefundStatuses.All.Contains(s)) return Invalid("status", $"'status' must be one of {string.Join(", ", RefundStatuses.All)}.");
-        return Ok(Contracts.ApiResponse<object>.Success(await requests.PageUnappliedMoneyAsync(s, paging.Value!, cancellationToken), HttpContext.GetTraceId()));
+        return Ok(Contracts.ApiResponse<object>.Success(await requests.PageUnappliedMoneyAsync(paging.Value!, cancellationToken), HttpContext.GetTraceId()));
     }
 
     [HttpGet("tasks")]

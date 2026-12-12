@@ -58,7 +58,7 @@ public sealed class AdminOverviewTests
         Assert.Equal((2, 1), (Bucket(view.ContractsByStatus, ContractStatuses.Paid)!.Count, Bucket(view.ContractsByStatus, ContractStatuses.Signed)!.Count));
         Assert.Equal((3, 3, 0), (view.ContractsWithOfficialPdf, view.ContractsWithSignedScan, view.SignedScansUploadedByStaff));
         Assert.Equal(3, Bucket(view.InstallationQuotationsByStatus, "ACCEPTED")!.Count);
-        // Collected money: two confirmed cash payments; the duplicate online payment (REFUND_REQUIRED) is not collected; pending cash is separate.
+        // Collected money: two confirmed cash payments; the duplicate online payment (REVIEW_REQUIRED, unapplied) is not collected; pending cash is separate.
         var cash = Bucket(view.CollectedByMethod, PaymentMethods.Cash)!;
         Assert.Equal((2, bundle.Amount + b.Contract.TotalAmount), (cash.Count, cash.Amount));
         Assert.Null(Bucket(view.CollectedByMethod, PaymentMethods.Online));
@@ -71,11 +71,11 @@ public sealed class AdminOverviewTests
         // Offers are offers: three issued installation quotations, whatever was paid.
         var offered = await ctx.Db.Quotations.AsNoTracking().Select(q => q.TotalAmount).ToListAsync();
         Assert.Equal((3, offered.Sum()), (view.InstallationQuotationValueIssued.Count, view.InstallationQuotationValueIssued.Amount));
-        Assert.Equal((1, (decimal?)b.Contract.TotalAmount), (Bucket(view.RefundRecordsByStatus, RefundStatuses.PendingApproval)!.Count,
-            Bucket(view.RefundRecordsByStatus, RefundStatuses.PendingApproval)!.Amount));
+        // The duplicate is unapplied money (a record, not a refund).
+        Assert.Equal((1, (decimal?)b.Contract.TotalAmount), (view.UnappliedPayments.Count, view.UnappliedPayments.Amount));
         // Attempts created in the period by method and status (reconciles with the rows).
         Assert.Equal(await ctx.Db.PaymentAttempts.CountAsync(), view.PaymentAttemptsCreatedByMethodAndStatus.Sum(x => x.Count));
-        Assert.Equal(1, Bucket(view.PaymentAttemptsCreatedByMethodAndStatus, $"{PaymentMethods.Online}:{PaymentStatuses.RefundRequired}")!.Count);
+        Assert.Equal(1, Bucket(view.PaymentAttemptsCreatedByMethodAndStatus, $"{PaymentMethods.Online}:{PaymentStatuses.ReviewRequired}")!.Count);
         Assert.NotEmpty(view.Accounts);
     }
 
