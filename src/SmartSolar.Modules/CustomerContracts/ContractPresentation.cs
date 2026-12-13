@@ -25,11 +25,22 @@ public static class ContractPresentation
 
     public static string StartRule(string? value) => Map(value, new()
     {
-        ["INSTALLATION_ACCEPTANCE"] = "Kể từ ngày nghiệm thu lắp đặt",
+        ["INSTALLATION_ACCEPTANCE"] = "Kể từ ngày nghiệm thu công trình",
         ["MANUFACTURER_ACTIVATION"] = "Kể từ ngày kích hoạt bảo hành của nhà sản xuất",
         ["HANDOVER"] = "Kể từ ngày bàn giao công trình",
         ["REPAIR_COMPLETION"] = "Kể từ ngày hoàn thành sửa chữa",
     });
+
+    /// <summary>
+    /// A period stated from its start rule, e.g. "02 tháng kể từ ngày nghiệm thu công trình". The free-replacement period runs from the device's warranty start
+    /// (<c>ContractWarrantySchedule.ReplacementEndsAt</c>), so it uses the warranty start rule; an unknown rule says so plainly.
+    /// </summary>
+    public static string PeriodFrom(int months, string? startRule)
+    {
+        var start = StartRule(startRule);
+        var from = start == UnknownCode ? "kể từ thời điểm bắt đầu bảo hành của thiết bị" : char.ToLowerInvariant(start[0]) + start[1..];
+        return $"{months:00} tháng {from}";
+    }
 
     public static string Remedy(string? value) => Map(value, new()
     {
@@ -141,6 +152,27 @@ public static class ContractPresentation
     /// identity document, tax code…). Keys are matched without case, '_' or '-'. A key nobody defined gets the truthful label "Thông tin bổ sung khác"
     /// (the value is shown as entered; its meaning is not guessed).
     /// </summary>
+    /// <summary>
+    /// Customer-facing wording of SmartSolar's authorized signatory title (stored as entered by the Admin, often an English job title): known English titles
+    /// are shown in Vietnamese ("Technical Manager" → "Quản lý kỹ thuật"); any other title is shown as entered; none → "Đại diện SmartSolar". Display only: the
+    /// stored title, the roles and the signed records are never changed.
+    /// </summary>
+    public static string SignatoryTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return "Đại diện SmartSolar";
+        var key = string.Join(' ', title.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return SignatoryTitles.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)) is { Value: { } vi } ? vi : title.Trim();
+    }
+
+    private static readonly Dictionary<string, string> SignatoryTitles = new()
+    {
+        ["Technical Manager"] = "Quản lý kỹ thuật",
+        ["Manager"] = "Quản lý",
+        ["Director"] = "Giám đốc",
+        ["General Director"] = "Tổng giám đốc",
+        ["Administrator"] = "Quản trị viên",
+    };
+
     public static string SupplementLabel(string key)
         => SupplementLabels.TryGetValue(Normalize(key), out var label) ? label : UnknownSupplementLabel;
 

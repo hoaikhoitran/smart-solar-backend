@@ -127,7 +127,7 @@ public sealed class ZoneCoverageService(ISchedulingUnitOfWork unitOfWork, Techni
         var found = new HashSet<Guid>();
         var now = time.GetUtcNow();
         var calendar = eligibility.Calendar;
-        var booking = (await eligibility.PolicyAsync(cancellationToken)).Booking;
+        var booking = (await eligibility.PolicyAsync(cancellationToken)).OpenJobBooking;   // the slots a customer is offered
         var (first, last) = calendar.BookingRange(now, booking);
         var byDate = await eligibility.LoadDaysRangeAsync(first, last, new TechnicianScope(technicianIds, zoneIds), cancellationToken);
         foreach (var (date, days) in byDate.OrderBy(p => p.Key))

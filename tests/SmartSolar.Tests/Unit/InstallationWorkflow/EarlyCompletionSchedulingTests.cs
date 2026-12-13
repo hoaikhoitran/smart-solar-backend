@@ -53,8 +53,20 @@ public sealed class EarlyCompletionSchedulingTests
         Assert.True(completed.Succeeded, completed.Message);
     }
 
+    /// <summary>
+    /// These scenarios book an hour or less ahead to probe released intervals and buffers. An open job needs its acceptance deadline after the booking
+    /// (start − scheduling.acceptanceMinimumLeadMinutes > now, CustomerBookingTests), so the Admin setting is 0 here: every refusal comes from the rule under test.
+    /// </summary>
+    internal static async Task ShortNoticeAsync(InstallationWorkflowTestContext ctx)
+    {
+        if ((await ctx.Scheduling.Policies.GetAsync(None)).AcceptanceMinimumLeadMinutes != 0)
+            await ctx.Scheduling.UpdateSettingsAsync((await ctx.Scheduling.SeedStaffAsync("Settings admin", SmartSolar.Modules.Identity.Constants.RoleCodes.Admin)).Id,
+                (SmartSolar.Modules.SystemSettings.SchedulingPolicyKeys.AcceptanceMinimumLeadMinutes, 0));
+    }
+
     internal static async Task<SchedulingResult<BookingConfirmation>> BookAsync(InstallationWorkflowTestContext ctx, string customer, DateTimeOffset at)
     {
+        await ShortNoticeAsync(ctx);
         var request = await ctx.Scheduling.SeedSurveyRequestAsync(BinhTan, customer);
         return await ctx.Scheduling.Book().HandleAsync(new BookSurveyAppointmentCommand(request.Customer.Id, request.Request.Id, at, null), None);
     }

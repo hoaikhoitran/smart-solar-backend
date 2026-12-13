@@ -240,3 +240,33 @@ Not covered by a dedicated Unit test: the disaster renewal attempted exactly at 
 1. N/A/B counts per module (§3) are approximate and automated; §5, §7 and §8 are the hand-verified tables.
 2. The full Integration / E2E / PostgreSQL suites were **not** rerun, only the related subsets above.
 3. The local realtime-container test and the two V4 migration tests noted in the earlier cleanup reports are outside this scope.
+
+## 9. Addendum: final contract, warranty data and scheduling refinement (after `1f6e019`)
+
+**Result (`guides/unit-test-results/unit-final-refinement.trx` / `.csv`, one full Unit run after all changes):**
+- **1,680 / 1,680 passed, 0 failed, 0 skipped.** The count is unchanged: no test was added or removed; existing tests were extended or renamed.
+
+**Changed tests:**
+- `CustomerBookingTests.The_deadline_is_capped_by_the_minimum_lead_and_slots_never_produce_a_due_deadline` (was `The_deadline_is_capped_by_the_minimum_lead_before_the_start`): production settings (acceptance lead 121, window 240, 08–12 / 13–17, 90-minute slots every 30 min, one custom-period technician), deterministic clock in Asia/Ho_Chi_Minh.
+- `PaymentPlanCalculatorTests.LEGAL_generated_clauses_state_amounts_timing_and_legal_basis_without_internal_notes_or_new_obligations` (renamed from `…amounts_deadline…`): the balance wording; the operational 72 h is still `EffectiveBalanceDueHours`.
+- `ContractRefinementTests` (V4 clauses assertion and the sample-PDF test): the INDEPENDENT policy is created and activated through the Admin/Manager handlers (no row edits); the snapshot, period text, due text and signatory title are checked.
+- `PerPanelServicePackageTests.A_renewal_of_per_panel_coverage_starts_when_the_current_term_ends_without_a_new_waiting_period`: disaster renewal at and after expiration.
+- `EarlyCompletionSchedulingTests` helper `ShortNoticeAsync` (used by `BookAsync` and the Postgres TC17): these scenarios book within the acceptance lead to probe released intervals and buffers. The Admin setting `acceptanceMinimumLeadMinutes` is set to 0 there, so each refusal still comes from the rule under test and not from the new lead check.
+
+**N/A/B traceability (hand-verified, all Passed):**
+
+| Rule | Test | N | A | B |
+|---|---|---|---|---|
+| Survey slots and booking never produce an acceptance deadline at or before creation | `CustomerBookingTests.The_deadline_is_capped_…` | Same day after the cut-off (10:30 at 07:59, deadline 08:29), custom evening period (17:30), next day (08:00): each with a deadline after `createdAt` and the right holder | 09:30 (future but inside the 121-min lead) refused `INVALID_BOOKING_TIME`, nothing stored | 10:00 = exactly now + 121 → not listed and refused; the list starts at 10:30 |
+| Balance clause and due text | `PaymentPlanCalculatorTests.LEGAL_…`, `ContractRefinementTests.New_contracts_state_the_V4_payment_clauses_…` | New clauses: "thanh toán sau khi khách hàng nghiệm thu công trình." | No "giờ kể từ", "trễ hạn"; legacy drafts (72 h wording) corrected at finalization; idempotent | Operational 72 h kept (`EffectiveBalanceDueHours`) |
+| Independent replacement from an Admin-created, Manager-activated version | `ContractRefinementTests.Sample_PDFs_render_…` | Snapshot: INDEPENDENT, 2 months, manufacturer 120 months kept; "02 tháng kể từ ngày nghiệm thu công trình" | COVERED-but-not-eligible fault stays not eligible; EXCLUDED fault never eligible | Installation workmanship line: no replacement; no-replacement and legacy PDFs rendered |
+| Disaster renewal at expiration | `PerPanelServicePackageTests.A_renewal_…` | Paid exactly at `endsAt`: continuous, no waiting period | Renewal at `endsAt` and one day after → `AFTER_SALES_INVALID_STATE` | Paid one minute after `endsAt`: starts at payment, waiting period, no link, same allocations |
+
+**Other verification:**
+- **Integration / E2E (targeted, `integration-e2e-final-refinement.trx`):** 66 / 66 passed. Contract document / signing V4 / paper contract / per-panel package / rework schedule / pre-survey customer / survey requests / dispatch / scheduling / system settings endpoints, warranty, E2E.
+- **PostgreSQL (targeted, local throwaway `pgvector/pgvector:pg17`):**
+  - early completion, FE flow fixes, scheduling worker and scheduling/dispatch concurrency, signing V4, per-panel packages and system settings all passed after the TC17 helper change.
+  - `PostgresContractSigningAndCashV4Tests.The_v4_migration_*` (2) fail **identically on the untouched `1f6e019`** (`CONTRACT_NOT_FINALIZED` / `CONTRACT_SIGNING_NOT_READY`). They are pre-existing, not caused by this change, and left as noted in §8.
+- **Not covered by a Unit test:**
+  - the visual PDF layout, inspected by rendering the 3 samples;
+  - the TEST data script, which was syntax-checked, guard-checked and had its body transform checked on a sample policy, but was not run against any server.

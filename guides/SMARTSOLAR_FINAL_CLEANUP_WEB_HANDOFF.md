@@ -66,3 +66,16 @@ Regenerate only the touched types from the new Swagger (443 operations, was 501)
 
 - **Warranty-extension renewal** (`renewsSubscriptionId`) is supported since the release after `deb4f30`: see [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §9.
 - **Disaster protection covers every eligible panel** (no selection, no partial quantity; owner decision 2026-12-13): see [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §10.
+
+## Final refinement (backend 2026-12-13, after `1f6e019`)
+
+See `SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md` §11:
+- contract balance wording without the 72-hour text (the operational deadline is unchanged);
+- no "Thông tin bổ sung" or signing-method paragraph in the PDF;
+- Vietnamese signatory title;
+- warranty / free-replacement layout ("02 tháng kể từ ngày nghiệm thu công trình");
+- TEST replacement-policy script;
+- survey slots respecting the acceptance lead (400 `INVALID_BOOKING_TIME` for too-soon starts);
+- disaster renewal at expiration.
+
+No route, request or response shape changed.

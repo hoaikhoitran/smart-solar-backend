@@ -110,6 +110,7 @@ public sealed class PostgresEarlyCompletionSchedulingTests
             await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
             var (_, a) = await EarlyCompletionSchedulingTests.SurveyAsync(ctx);
             var view = await EarlyCompletionSchedulingTests.StartAsync(ctx, a, At(8));
+            await EarlyCompletionSchedulingTests.ShortNoticeAsync(ctx);   // 10:00 booked at 09:00: only the completion race is under test
             var request = await ctx.Scheduling.SeedSurveyRequestAsync(BinhTan, "Customer B");
 
             await using var completer = InstallationWorkflowTestContext.CreateOn(database.NewContext());
@@ -138,6 +139,7 @@ public sealed class PostgresEarlyCompletionSchedulingTests
         await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
         var (_, a) = await EarlyCompletionSchedulingTests.SurveyAsync(ctx);
         await EarlyCompletionSchedulingTests.CompleteAsync(ctx, a, At(8), At(9));
+        await EarlyCompletionSchedulingTests.ShortNoticeAsync(ctx);   // 10:00 booked at 09:00: only the double-booking rule is under test
         var requests = new List<SeededSurveyRequest>();
         for (var i = 0; i < 4; i++) requests.Add(await ctx.Scheduling.SeedSurveyRequestAsync(BinhTan, $"Racer {i}"));
 

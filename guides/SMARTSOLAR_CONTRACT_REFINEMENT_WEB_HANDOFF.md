@@ -81,7 +81,7 @@ Show "Hợp đồng chưa được phê duyệt" with the reason. No payment is 
 | Field | How to show it |
 |---|---|
 | `durationMonths`, `startRule`, `coveredFaults`, `remedyScope`, `conditions`, `excludedFaults` + `exclusions`, `requiredEvidence` | "Chính sách bảo hành" |
-| `replacementTermsModel = INDEPENDENT` with `replacementDurationMonths` | "Chính sách đổi mới miễn phí": **N tháng tính từ thời điểm bắt đầu bảo hành**, with `replacementEligibleFaults`, `replacementConditions`, `replacementExclusions` |
+| `replacementTermsModel = INDEPENDENT` with `replacementDurationMonths` | "Chính sách đổi mới miễn phí": **"02 tháng kể từ ngày nghiệm thu công trình"** (period + start rule, §11.2), with `replacementEligibleFaults`, `replacementConditions`, `replacementExclusions` |
 | `INDEPENDENT` with `replacementDurationMonths = null` | "Không áp dụng" (no free replacement agreed) |
 | `LEGACY_REMEDY_SCOPE` | No replacement period. Replacement only through the remedy scope ("Thay thế") of the warranty. Never invent a period |
 
@@ -98,7 +98,7 @@ Unchanged routes: `GET/POST/PUT /api/admin/warranty/policies…` and `POST /api/
 - **Deposit (30 %):** after the customer signs and the authorized Manager countersigns.
 - **Cash:** PayOS QR, or cash confirmed on SmartSolar by the assigned technician.
 - **Installation:** starts after the deposit is confirmed and the survey is FEASIBLE.
-- **Balance (70 %):** due within 72 h after the customer's acceptance; a later payment is recorded as late.
+- **Balance (70 %):** contract text "thanh toán sau khi khách hàng nghiệm thu công trình" (no hour count, no late-payment sentence; §11.1). Operationally the installment is still due 72 h after acceptance.
 
 ## 9. Warranty extension: single panel and renewal (backend 2026-12-13, after `deb4f30`)
 
@@ -217,3 +217,101 @@ Customer endpoints: `GET /api/customers/me/after-sales/contracts/{contractId}/pa
 - Offer "Gia hạn" only for `renewableSubscriptionIds`.
 - The warranty-extension single-panel selection and renewal UI (§9) is unchanged.
 - No technician screens on Web.
+
+## 11. Final contract, warranty data and scheduling refinement (backend 2026-12-13, after `1f6e019`)
+
+### 11.1 Contract wording (new and unsigned contracts only)
+
+- Balance clause: **"Đợt 2 – 70% còn lại: [số tiền] VND, thanh toán sau khi khách hàng nghiệm thu công trình."**
+  - No hour count and no late-payment sentence anywhere in the contract.
+  - Signing content `paymentObligations[BALANCE].dueText` is now **"Sau khi khách hàng nghiệm thu công trình"**.
+  - `dueRule` is unchanged (`WITHIN_HOURS_AFTER_ACCEPTANCE`): it names the operational rule, not contract text.
+- Unsigned drafts carrying any older balance wording are corrected when the technician finalizes them. Signed and frozen content is never rewritten: those PDFs keep what was signed (including "Trong vòng 72 giờ…").
+- **Unchanged operationally:**
+  - the balance installment `dueAt` is still acceptance + 72 h;
+  - overdue notices, payment records and the ledger are untouched.
+  - Contract screens must not print "72 giờ" or "trễ hạn" as contract terms. Operational screens may keep showing the due date (pending owner confirmation, see §11.6).
+- PDF:
+  - the **"Thông tin bổ sung"** section is gone. It held the supplement rows, including the redundant "Người đại diện" table. The supplement stays in the signed content.
+  - The parties (section 1), the authorized signatory (section 7) and both signature blocks are kept.
+  - The signing-method paragraph ("chữ ký tay … không phải chữ ký số …") is no longer printed. Evidence, consent, document hash, revision checks and audit are unchanged and internal.
+- Signatory title:
+  - The PDF and the **customer** signing package (`signatures[].signatoryTitle`) show known English titles in Vietnamese: "Technical Manager" → **"Quản lý kỹ thuật"** (also Manager → Quản lý, Director → Giám đốc). Other titles are shown as entered.
+  - Staff responses keep the stored title. Roles are not renamed.
+- The signing package still returns `disclaimer` (and the consent `statement`, version `CONTRACT-SIGNING-V3-2026-12-11`, which the sign request must echo). Do not render `disclaimer` as a paragraph of the contract preview. Changing the consent text needs a new statement version coordinated with the apps: owner decision, not done.
+
+### 11.2 Warranty and free replacement (same layout in the PDF and the screens)
+
+Start-rule label `INSTALLATION_ACCEPTANCE` is now **"Kể từ ngày nghiệm thu công trình"**.
+
+"Chính sách bảo hành" rows, in this order (names only, never codes, IDs, policy keys/versions or source references):
+1. Thời hạn bảo hành: `durationMonths`, two digits (e.g. "120 tháng", "24 tháng").
+2. Thời điểm bắt đầu: `startRule` label.
+3. Hạng mục bảo hành: `coveredFaults[].name` joined by "; ", then "Phương thức khắc phục: …".
+4. Điều kiện bảo hành: `conditions`, then "Hồ sơ cần có: `requiredEvidence`".
+5. Trường hợp loại trừ: `excludedFaults[].name` and `exclusions`.
+
+"Chính sách đổi mới miễn phí" (manufacturer lines only):
+
+| Snapshot | Rows |
+|---|---|
+| `replacementTermsModel = INDEPENDENT`, `replacementDurationMonths = n` | Thời hạn đổi mới: **"{n:00} tháng " + start-rule label in lower case**, e.g. "02 tháng kể từ ngày nghiệm thu công trình". Hạng mục đổi mới: `replacementEligibleFaults[].name`. Điều kiện đổi mới: `replacementConditions`. Trường hợp loại trừ: `replacementExclusions` |
+| `INDEPENDENT`, `replacementDurationMonths = null` | "Đổi mới miễn phí: Không áp dụng" |
+| `LEGACY_REMEDY_SCOPE` | No period, ever. Replacement only through the remedy "Thay thế" of the warranty (historical meaning) |
+
+Every value comes from the contract snapshot: never hard-code 2 months. The installation workmanship line has no free replacement.
+
+### 11.3 Why TEST contracts show no free replacement, and how to prepare TEST data
+
+- **Root cause: data, not code.** The TEST/production policies of TEST-PANEL-5K, TEST-INVERTER-5K and TEST-BATTERY-5K are versions created before 2026-12-12:
+  - `replacementTermsModel = LEGACY_REMEDY_SCOPE`;
+  - no replacement period;
+  - zero replacement-eligible faults.
+- A contract copies the ACTIVE version when its warranty schedule is built (draft/finalization). So contracts built from them correctly show no independent period.
+- Verified path (unit test `ContractRefinementTests.Sample_PDFs_…`, through the production handlers):
+  1. Admin creates a new version with `replacementDurationMonths: 2` and eligible faults;
+  2. Manager activates it;
+  3. a new unsigned contract is finalized;
+  4. its snapshot carries 2 months, only the named faults are eligible, and the manufacturer duration is kept;
+  5. it is signed and rendered.
+- TEST procedure (API only; no SQL; activation needs owner approval): `scripts/test-data/warranty-replacement-test-policies.sh`.
+  - Dry run by default; `--apply` creates DRAFT versions; `--activate` with a MANAGER token activates them.
+  - It refuses to run unless `SMARTSOLAR_TARGET_ENV=TEST`.
+  - Idempotent: reuses a matching draft and skips a matching active version.
+  - Stops without changes if a product, active policy or fault code is missing, or if a named fault is not already COVERED.
+  - Terms:
+    - replacement period 2 months from the version's start rule (INSTALLATION_ACCEPTANCE);
+    - eligible faults: PANEL_CELL_HOTSPOT | INVERTER_HARDWARE_ALARM, INVERTER_NO_OUTPUT | BATTERY_BMS_FAULT. Every other COVERED fault stays repair-only;
+    - conditions: manufacturing defect confirmed, valid serial, sufficient evidence, replacement conditions satisfied;
+    - exclusions: physical impact, natural disaster, flooding, lightning, unauthorized repair;
+    - manufacturer durations and all other warranty terms are copied unchanged;
+    - the installation workmanship policy is not touched.
+- After activation, only contracts whose warranty schedule is built afterwards (new or returned-to-draft unsigned contracts) get the new terms. Signed contracts keep their snapshot.
+
+### 11.4 Survey booking: no slot whose acceptance deadline has already passed
+
+- **Root cause.** The acceptance deadline of a new open job is LEAST(booked + `acceptanceWindowMinutes`, start − `acceptanceMinimumLeadMinutes`). But availability and booking only applied `minimumBookingLeadMinutes`.
+  - Example with the production settings (lead 121, window 240): at 07:59 the slots 08:00–10:00 were offered and accepted with deadlines already in the past. The job went straight to "needs staff" and could not be accepted.
+  - The next day always worked because start − 121 min lay in the future.
+- **Now:**
+  - `GET …/survey-slots` lists only starts **strictly after now + max(minimumBookingLeadMinutes, acceptanceMinimumLeadMinutes)**;
+  - booking and customer reschedule refuse other starts with **400 `INVALID_BOOKING_TIME`** ("…it must be more than N minutes from now…");
+  - a Sales reschedule that names a technician keeps the booking lead only;
+  - the deadline is re-checked at the moment of the reservation.
+  - Example at 07:59 with lead 121: 10:00 (exactly now + 121) is not offered; 10:30 is offered with deadline 08:29.
+  - Custom technician periods and next-day slots follow the same rule.
+- Working hours, zones, leave, buffers, horizon and capacity checks are unchanged.
+- **Screens:** show the returned slots as they are. On `INVALID_BOOKING_TIME`, reload the slots ("Khung giờ này không còn khả dụng, vui lòng chọn giờ khác"). Do not compute your own lead time.
+
+### 11.5 Disaster protection renewal at expiration (1f6e019 kept)
+
+- A per-panel term can be renewed only while it is in force: `renewsSubscriptionId` of a term at or after its `endsAt` → 409 `AFTER_SALES_INVALID_STATE`. Buy new coverage instead.
+- A renewal bought in force and paid exactly at `endsAt` continues the term: same start, no waiting period, `renewsSubscriptionId` kept.
+- If it is paid after `endsAt`, it starts at payment with the waiting period again and no renewal link.
+- The full-contract rule is unchanged.
+
+### 11.6 Decisions waiting for the owner
+
+1. **Contract text vs operational deadline:** the contract says the balance is due "sau khi khách hàng nghiệm thu công trình", while the ledger still sets `dueAt` = acceptance + 72 h and sends overdue notices. Choose to keep the operational 72 h, or state it in the contract again.
+2. **Consent statement / `disclaimer`:** the in-app consent statement still contains the handwritten-signature sentence (versioned and echoed by the apps). Removing it needs a new statement version released together with the apps.
+3. **TEST policy activation:** run the script with `--apply --activate` only after approval.

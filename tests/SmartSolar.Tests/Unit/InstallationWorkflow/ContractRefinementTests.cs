@@ -129,8 +129,9 @@ public sealed class ContractRefinementTests
         Assert.Contains("ĐIỀU KHOẢN THANH TOÁN\n", terms.Replace("\r\n", "\n"));
         Assert.Contains("thanh toán sau khi khách hàng ký hợp đồng và đại diện có thẩm quyền của SmartSolar ký xác nhận trên hệ thống.", terms);
         Assert.Contains("Khoản thanh toán tiền mặt được nhân viên kỹ thuật được phân công xác nhận trên hệ thống SmartSolar", terms);
-        Assert.Contains("vẫn được ghi nhận là thanh toán trễ hạn", terms);
-        foreach (var obsolete in new[] { "PAYMENT_30_70", "pháp chế", "hợp đồng giấy", "phiếu thu", "không được nhận xác nhận thanh toán", "hoàn tiền", "thu hồi nợ" })
+        Assert.Matches(@"Đợt 2 – 70% còn lại: [\d.,]+ VND, thanh toán sau khi khách hàng nghiệm thu công trình\.\r?\n", terms);
+        foreach (var obsolete in new[] { "PAYMENT_30_70", "pháp chế", "hợp đồng giấy", "phiếu thu", "không được nhận xác nhận thanh toán", "hoàn tiền", "thu hồi nợ",
+                     "giờ kể từ", "trễ hạn" })
             Assert.DoesNotContain(obsolete, terms);
     }
 
@@ -142,24 +143,39 @@ public sealed class ContractRefinementTests
         var (ctx, flow) = await PreparedAsync();
         await using var _ = ctx;
         var admin = await ctx.Db.UserRoles.AsNoTracking().Where(r => r.Role.Code == SmartSolar.Modules.Identity.Constants.RoleCodes.Admin).Select(r => r.UserId).FirstAsync();
-        var now = ctx.Clock.GetUtcNow();
-        var covered = new DiagnosticFault { Id = Guid.NewGuid(), Code = "PNL-CELL-01", Name = "Hỏng cell pin do lỗi sản xuất", AppliesTo = FaultScopes.Panel, IsActive = true,
-            CreatedByUserId = admin, CreatedAt = now, UpdatedAt = now, Revision = 1 };
-        var excluded = new DiagnosticFault { Id = Guid.NewGuid(), Code = "PNL-IMPACT-01", Name = "Nứt kính do va đập", AppliesTo = FaultScopes.Panel, IsActive = true,
-            CreatedByUserId = admin, CreatedAt = now, UpdatedAt = now, Revision = 1 };
-        ctx.Db.DiagnosticFaults.AddRange(covered, excluded);
-        foreach (var policy in await ctx.Db.WarrantyPolicies.Where(p => p.Category == WarrantyCategories.Manufacturer).ToListAsync())
+        // The owner's TEST replacement terms, set up exactly as an Admin and a Manager do it (no direct row edits): faults registered, a NEW version of every
+        // active manufacturer policy (same warranty terms) with a 2-month replacement period and only the named faults replacement-eligible, then activated.
+        var data = new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(ctx.Db);
+        var catalog = new WarrantyCatalogHandlers(data, new SmartSolar.Modules.Scheduling.Domain.WorkingCalendar(new SmartSolar.Modules.Scheduling.Options.SchedulingOptions()), ctx.Clock);
+        var eligible = new Dictionary<string, string[]>
         {
-            policy.ReplacementTermsModel = ReplacementTermsModels.Independent;
-            policy.ReplacementDurationMonths = 24;
-            policy.ReplacementConditions = "Lỗi do nhà sản xuất được kỹ thuật viên xác nhận, có ảnh và số serial; được SmartSolar phê duyệt.";
-            policy.ReplacementExclusions = "Thiết bị bị tác động vật lý, tự ý tháo lắp hoặc sửa chữa.";
-            policy.Exclusions = "Thiên tai, sét đánh, sử dụng sai hướng dẫn.";
-            policy.RequiredEvidence = "Ảnh thiết bị, ảnh tem serial, mô tả lỗi.";
-            ctx.Db.WarrantyPolicyFaults.Add(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = covered.Id, Treatment = FaultTreatments.Covered, ReplacementEligible = true });
-            ctx.Db.WarrantyPolicyFaults.Add(new WarrantyPolicyFault { Id = Guid.NewGuid(), PolicyId = policy.Id, FaultId = excluded.Id, Treatment = FaultTreatments.Excluded });
+            [FaultScopes.Panel] = ["PANEL_CELL_HOTSPOT"], [FaultScopes.Inverter] = ["INVERTER_HARDWARE_ALARM", "INVERTER_NO_OUTPUT"], [FaultScopes.Battery] = ["BATTERY_BMS_FAULT"],
+        };
+        var names = new Dictionary<string, string>
+        {
+            ["PANEL_CELL_HOTSPOT"] = "Điểm nóng trên cell pin", ["INVERTER_HARDWARE_ALARM"] = "Biến tần báo lỗi phần cứng", ["INVERTER_NO_OUTPUT"] = "Biến tần không phát điện",
+            ["BATTERY_BMS_FAULT"] = "Lỗi hệ thống quản lý pin (BMS)",
+        };
+        foreach (var (scope, codes) in eligible)
+            foreach (var code in codes.Append($"{scope}_CONNECTOR_WEAR").Append($"{scope}_PHYSICAL_IMPACT"))
+                Assert.True((await catalog.CreateFaultAsync(admin, new FaultInput(code, names.GetValueOrDefault(code, code.EndsWith("_IMPACT") ? "Hư hỏng do va đập" : "Đầu nối xuống cấp"),
+                    null, [scope], null, true, null), CancellationToken.None)).Succeeded);
+        var manufacturer = await ctx.Db.WarrantyPolicies.AsNoTracking().Where(p => p.Category == WarrantyCategories.Manufacturer && p.Status == WarrantyPolicyStatuses.Active).ToListAsync();
+        foreach (var active in manufacturer)
+        {
+            var scope = WarrantyCatalogHandlers.AssetScopeOf(await data.GetProductTypeAsync(active.ProductId!.Value, CancellationToken.None))!;
+            var faults = eligible[scope].Select(code => new PolicyFaultInput(code, FaultTreatments.Covered, true))
+                .Append(new PolicyFaultInput($"{scope}_CONNECTOR_WEAR", FaultTreatments.Covered, false))   // covered, repaired, never replaced for free
+                .Append(new PolicyFaultInput($"{scope}_PHYSICAL_IMPACT", FaultTreatments.Excluded)).ToList();
+            var created = await catalog.CreatePolicyAsync(admin, new PolicyInput(active.Category, active.ProductId, active.Provider, active.ProviderName, active.DurationMonths,
+                active.StartRule, active.Conditions, "Thiên tai, sét đánh, sử dụng sai hướng dẫn.", "Ảnh thiết bị, ảnh tem serial, mô tả lỗi.", active.RemedyScope.Split(','),
+                "Chính sách bảo hành của nhà sản xuất (TEST)", faults, null, 2,
+                "Lỗi sản xuất được xác nhận; số serial hợp lệ; có đủ bằng chứng; đáp ứng điều kiện đổi mới.",
+                "Tác động vật lý; thiên tai; ngập nước; sét đánh; tự ý sửa chữa."), CancellationToken.None);
+            Assert.True(created.Succeeded, created.Message);
+            Assert.Equal((active.Version + 1, WarrantyPolicyStatuses.Draft), (created.Value!.Version, created.Value.Status));
+            Assert.True((await catalog.ActivatePolicyAsync(flow.Manager.Id, created.Value.PolicyId, created.Value.Revision, CancellationToken.None)).Succeeded);
         }
-        await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
         await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
 
@@ -169,8 +185,16 @@ public sealed class ContractRefinementTests
         Assert.Equal(ContractSigningFlow.SyntheticIdentityNumber, ContractCustomerIdentity.IdentityNumber(c.Supplement));
         AssertV4(c.Terms!);
         var panel = c.WarrantySchedule.First(w => w.Category == WarrantyCategories.Manufacturer);
-        Assert.Equal((ReplacementTermsModels.Independent, 24), (panel.ReplacementTermsModel, panel.ReplacementDurationMonths!.Value));
-        Assert.Equal("PNL-CELL-01", Assert.Single(panel.ReplacementEligibleFaults!).Code);
+        // The snapshot carries the new version: manufacturer duration kept, 2-month replacement, only the named faults eligible; the workmanship line has none.
+        Assert.Equal((ReplacementTermsModels.Independent, 2, 120), (panel.ReplacementTermsModel, panel.ReplacementDurationMonths!.Value, panel.DurationMonths!.Value));
+        Assert.Equal("PANEL_CELL_HOTSPOT", Assert.Single(panel.ReplacementEligibleFaults!).Code);
+        Assert.Contains(panel.CoveredFaults, f => f.Code == "PANEL_CONNECTOR_WEAR");
+        Assert.All(c.WarrantySchedule.Where(w => w.Category == WarrantyCategories.Manufacturer), w => Assert.Equal(2, w.ReplacementDurationMonths));
+        Assert.Null(c.WarrantySchedule.Single(w => w.Category == WarrantyCategories.InstallationWorkmanship).ReplacementDurationMonths);
+        Assert.Equal("02 tháng kể từ ngày nghiệm thu công trình", ContractPresentation.PeriodFrom(panel.ReplacementDurationMonths!.Value, panel.StartRule));
+        Assert.Contains(c.PaymentObligations, o => o.DueText == "Sau khi khách hàng nghiệm thu công trình");
+        // The authorized signatory's English title is shown in Vietnamese to the customer (display only).
+        Assert.Equal("Quản lý kỹ thuật", ContractPresentation.SignatoryTitle(" technical  manager "));
         Assert.Contains(c.PaymentObligations, o => o.DueText == "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng");
 
         var renderer = new MigraDocContractPdfRenderer();

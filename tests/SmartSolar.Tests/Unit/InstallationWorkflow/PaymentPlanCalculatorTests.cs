@@ -104,12 +104,16 @@ public sealed class PaymentPlanCalculatorTests
     }
 
     [Fact]
-    public void LEGAL_generated_clauses_state_amounts_deadline_and_legal_basis_without_internal_notes_or_new_obligations()
+    public void LEGAL_generated_clauses_state_amounts_timing_and_legal_basis_without_internal_notes_or_new_obligations()
     {
         var clauses = PaymentPlanCalculator.Clauses(PaymentPlanCalculator.Split(18_500_000)!, new PaymentPlanOptions());
         Assert.Contains("5,550,000", clauses.Replace('.', ','));
         Assert.Contains("12,950,000", clauses.Replace('.', ','));
-        Assert.Contains("72 giờ", clauses);
+        // 2026-12-13 (owner): the balance is "after the customer's acceptance" — no hour count, no late-payment sentence (the operational deadline is unchanged).
+        Assert.Contains("VND, thanh toán sau khi khách hàng nghiệm thu công trình.", clauses);
+        Assert.DoesNotContain("giờ", clauses);
+        Assert.DoesNotContain("trễ hạn", clauses);
+        Assert.Equal(72, new PaymentPlanOptions().EffectiveBalanceDueHours);
         // 2026-12-13: the terms version stays internal metadata (it still flags the pending legal review on the contract, for audit) and is never printed;
         // the customer-facing clauses carry no internal legal-review note, start with the legal basis (laws by number, no legal approval claimed) and decide
         // nothing new (no penalty, refund or repossession).
@@ -120,6 +124,5 @@ public sealed class PaymentPlanCalculatorTests
         Assert.DoesNotContain("PENDING_LEGAL_REVIEW", clauses);
         Assert.DoesNotContain("pháp chế", clauses);
         Assert.Contains("không tự động thu hồi", clauses);
-        Assert.Contains("vẫn được ghi nhận là thanh toán trễ hạn", clauses);
     }
 }

@@ -204,7 +204,7 @@ public sealed class WorkingCalendar
 
         if (!Bookable([match], date, nowUtc, limits).Contains(match))
         {
-            reason = "The start time is in the past or outside the booking horizon.";
+            reason = $"The start time is in the past, too soon (it must be more than {Math.Max(0, limits.MinimumLeadMinutes)} minutes from now) or outside the booking horizon.";
             return false;
         }
 

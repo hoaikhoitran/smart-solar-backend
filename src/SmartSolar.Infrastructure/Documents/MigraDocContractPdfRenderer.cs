@@ -156,18 +156,21 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 KeepHead(g);
                 continue;
             }
-            Row(g, "Thời hạn bảo hành", w.DurationMonths is { } d ? $"{d} tháng" : "-");
-            Row(g, "Thời điểm bắt đầu bảo hành", ContractPresentation.StartRule(w.StartRule));
+            // Owner layout 2026-12-13: duration, start, items, conditions, exclusions — fault names only (never codes, IDs or source references).
+            Row(g, "Thời hạn bảo hành", w.DurationMonths is { } d ? $"{d:00} tháng" : "-");
+            Row(g, "Thời điểm bắt đầu", ContractPresentation.StartRule(w.StartRule));
             var scope = new List<string>();
-            if (w.CoveredFaults.Count > 0) scope.Add("Lỗi được bảo hành: " + string.Join("; ", w.CoveredFaults.Select(f => f.Name)));
+            if (w.CoveredFaults.Count > 0) scope.Add(string.Join("; ", w.CoveredFaults.Select(f => f.Name)));
             if (w.RemedyScope.Count > 0) scope.Add("Phương thức khắc phục: " + string.Join(", ", w.RemedyScope.Select(ContractPresentation.Remedy)));
-            Row(g, "Phạm vi bảo hành", scope.Count == 0 ? "-" : string.Join("\n", scope));
-            if (w.Conditions is { } cond) Row(g, "Điều kiện bảo hành", cond);
+            Row(g, "Hạng mục bảo hành", scope.Count == 0 ? "-" : string.Join("\n", scope));
+            var conditions = new List<string>();
+            if (w.Conditions is { } cond) conditions.Add(cond);
+            if (w.RequiredEvidence is { } ev) conditions.Add("Hồ sơ cần có: " + ev);
+            if (conditions.Count > 0) Row(g, "Điều kiện bảo hành", string.Join("\n", conditions));
             var excluded = new List<string>();
             if (w.ExcludedFaults.Count > 0) excluded.Add(string.Join("; ", w.ExcludedFaults.Select(f => f.Name)));
             if (w.Exclusions is { } x) excluded.Add(x);
-            if (excluded.Count > 0) Row(g, "Trường hợp không được bảo hành", string.Join("\n", excluded));
-            if (w.RequiredEvidence is { } ev) Row(g, "Hồ sơ và bằng chứng cần thiết", ev);
+            if (excluded.Count > 0) Row(g, "Trường hợp loại trừ", string.Join("\n", excluded));
             KeepHead(g);
             if (workmanship || w.Category != "MANUFACTURER") continue;
 
@@ -176,13 +179,14 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             var free = Grid(section, 4.6, 12.4);
             if (w.ReplacementTermsModel == "INDEPENDENT" && w.ReplacementDurationMonths is { } replacement)
             {
-                Row(free, "Thời hạn đổi mới miễn phí", $"{replacement} tháng, tính từ thời điểm bắt đầu bảo hành của thiết bị (độc lập với thời hạn bảo hành)");
-                Row(free, "Các lỗi được đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
+                // Every value from the frozen snapshot: the period and its start rule, the eligible fault names, the policy's conditions and exclusions.
+                Row(free, "Thời hạn đổi mới", ContractPresentation.PeriodFrom(replacement, w.StartRule));
+                Row(free, "Hạng mục đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
                 Row(free, "Điều kiện đổi mới", w.ReplacementConditions ?? "Lỗi do nhà sản xuất được xác nhận, có đủ bằng chứng và được SmartSolar phê duyệt.");
-                if (w.ReplacementExclusions is { } rx) Row(free, "Trường hợp không được đổi mới", rx);
+                Row(free, "Trường hợp loại trừ", w.ReplacementExclusions ?? "-");
             }
             else if (w.ReplacementTermsModel == "INDEPENDENT")
-                Row(free, "Đổi mới miễn phí", "Không áp dụng: hợp đồng không có thỏa thuận đổi mới miễn phí cho thiết bị này.");
+                Row(free, "Đổi mới miễn phí", "Không áp dụng");
             else
                 Row(free, "Đổi mới miễn phí", w.RemedyScope.Contains("REPLACEMENT")
                     ? "Không có thời hạn đổi mới riêng. Việc thay thế thiết bị được thực hiện theo phương thức khắc phục \"Thay thế\" của chính sách bảo hành nêu trên."
@@ -199,19 +203,8 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 // Clause titles (upper case lines) are kept with the clause that follows.
                 if (text == text.ToUpper(Vi) && text.Any(char.IsLetter)) { clause.Format.Font.Bold = true; clause.Format.SpaceBefore = Unit.FromPoint(4); clause.Format.KeepWithNext = true; }
             }
-        // Other supplemented particulars; the identity number is printed with the parties (section 1) and a name never comes from the supplement.
-        var particulars = c.Supplement is { ValueKind: JsonValueKind.Object } supplement
-            ? supplement.EnumerateObject().Where(x => !ContractCustomerIdentity.IsIdentityKey(x.Name) && !ContractCustomerIdentity.IsNameKey(x.Name)).ToList()
-            : [];
-        if (particulars.Count > 0)
-        {
-            var label = section.AddParagraph("Thông tin bổ sung");
-            label.Format.Font.Bold = true;
-            label.Format.SpaceBefore = Unit.FromPoint(4);
-            label.Format.KeepWithNext = true;
-            var sup = Grid(section, 5.2, 11.8);
-            foreach (var property in particulars) Row(sup, ContractPresentation.SupplementLabel(property.Name), property.Value.ToString());
-        }
+        // 2026-12-13 (owner): no "Thông tin bổ sung" section. The supplement stays in the signed content; the identity number is printed with the parties
+        // (section 1) and the authorized signatory with the signatures (section 7), so a separate representative table would only repeat them.
 
         Signatures(section, m, signatureImages);
 
@@ -223,8 +216,9 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     }
 
     /// <summary>
-    /// Two columns — SmartSolar's representative (name, title, signature, date) and the customer (name, signature, date) — kept together on one page. A party
-    /// without a signature record shows an empty block (never a signature it did not give). One plain sentence states the signing method.
+    /// Two columns — SmartSolar's authorized signatory (name, Vietnamese title, signature, date) and the customer (name, signature, date) — kept together on one
+    /// page. A party without a signature record shows an empty block (never a signature it did not give). The signing method, consent, hashes and revision checks
+    /// stay in the signing records and the audit trail; the document states no signing-method paragraph (owner decision 2026-12-13).
     /// </summary>
     private static void Signatures(Section section, FinalContractModel m, IReadOnlyDictionary<Guid, byte[]> signatureImages)
     {
@@ -241,9 +235,8 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         table.AddColumn(Unit.FromCentimeter(8.5));
         var head = table.AddRow();
         var body = table.AddRow();
-        var method = table.AddRow();
-        // The heading row, the signatures and the signing-method sentence stay on one page.
-        head.KeepWith = 2;
+        // The heading row and the signatures stay on one page.
+        head.KeepWith = 1;
         var company = m.Signatures.FirstOrDefault(x => x.Party == "COMPANY");
         var customer = m.Signatures.FirstOrDefault(x => x.Party == "CUSTOMER");
         foreach (var (signature, index, title) in new[] { (company, 0, "ĐẠI DIỆN SMARTSOLAR"), (customer, 1, "KHÁCH HÀNG") })
@@ -261,7 +254,7 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             var name = cell.AddParagraph($"Họ và tên: {signature.SignerName}");
             name.Format.SpaceBefore = Unit.FromPoint(2);
             // The customer column keeps an empty title line so both signature images start at the same height.
-            cell.AddParagraph(index == 0 ? $"Chức vụ: {signature.SignatoryTitle ?? "Đại diện SmartSolar"}" : " ");
+            cell.AddParagraph(index == 0 ? $"Chức vụ: {ContractPresentation.SignatoryTitle(signature.SignatoryTitle)}" : " ");
             if (signatureImages.TryGetValue(signature.SignatureFileId, out var bytes))
             {
                 var holder = cell.AddParagraph();
@@ -277,13 +270,6 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             cell.AddParagraph($"Ngày ký: {signature.SignedAtLocal:dd/MM/yyyy} lúc {signature.SignedAtLocal:HH:mm}");
         }
 
-        method.Cells[0].MergeRight = 1;
-        var note = method.Cells[0].AddParagraph();
-        note.Format.SpaceBefore = Unit.FromPoint(6);
-        note.Format.Font.Size = 8;
-        // Plain statement of the signing method (same meaning as the signed disclaimer: not a certified digital signature).
-        note.AddText("Hợp đồng được hai bên ký bằng chữ ký tay trên ứng dụng SmartSolar, gắn với tài khoản đã xác thực của từng bên; đây không phải chữ ký số "
-            + "có chứng thư số. Nội dung đã ký được SmartSolar lưu trữ để đối chiếu khi cần.");
     }
 
     private const double MaxSignatureWidthCm = 7.8;

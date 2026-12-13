@@ -122,16 +122,54 @@ public sealed class CustomerBookingTests
     }
 
     [Fact]
-    public async Task The_deadline_is_capped_by_the_minimum_lead_before_the_start()
+    public async Task The_deadline_is_capped_by_the_minimum_lead_and_slots_never_produce_a_due_deadline()
     {
+        // Production settings: acceptance lead 121 min, acceptance window 240 min; default periods 08–12 and 13–17, 90-minute slots
+        // every 30 min; one technician with a custom evening period. Clock in Asia/Ho_Chi_Minh, deterministic.
         await using var ctx = Create();
-        await ctx.SeedTechnicianAsync("Tech", BinhTan);
-        var request = await ctx.SeedSurveyRequestAsync(BinhTan);
-        ctx.Clock.Now = At(6).ToUniversalTime();                          // 06:00 on the day itself
+        var admin = (await ctx.SeedStaffAsync("Admin", SmartSolar.Modules.Identity.Constants.RoleCodes.Admin)).Id;
+        await ctx.UpdateSettingsAsync(admin, (SmartSolar.Modules.SystemSettings.SchedulingPolicyKeys.AcceptanceMinimumLeadMinutes, 121),
+            (SmartSolar.Modules.SystemSettings.SchedulingPolicyKeys.AcceptanceWindowMinutes, 240));
+        var day = await ctx.SeedTechnicianAsync("Tech", BinhTan);
+        var evening = await ctx.SeedTechnicianAsync("Evening", BinhTan);
+        Assert.True((await ctx.Admin().SetWorkingScheduleAsync(new SetWorkingScheduleCommand(evening.Id, false,
+            [new WorkingPeriodInput(DayOfWeek.Tuesday, new TimeOnly(17, 0), new TimeOnly(20, 0))]), CancellationToken.None)).Succeeded);
+        var sameDay = await ctx.SeedSurveyRequestAsync(BinhTan, "Same day");
+        var custom = await ctx.SeedSurveyRequestAsync(BinhTan, "Custom period");
+        var nextDay = await ctx.SeedSurveyRequestAsync(BinhTan, "Next day");
+        var now = At(7, 59);
+        ctx.Clock.Now = now.ToUniversalTime();                            // 07:59 on the day itself: 10:00 is exactly now + 121 min
 
-        await ctx.Book().HandleAsync(Book(request, 9), CancellationToken.None);
+        // Availability offers only starts strictly after now + 121 min (B: 10:00 gives a deadline equal to now and is not offered).
+        var offered = (await ctx.Slots().HandleAsync(new GetSurveySlotsQuery(sameDay.Customer.Id, sameDay.Site.Id, Day), CancellationToken.None)).Value!;
+        Assert.Equal([At(10, 30), At(13), At(13, 30), At(14), At(14, 30), At(15), At(15, 30), At(17), At(17, 30), At(18), At(18, 30)],
+            offered.Slots.Select(x => x.StartsAt));
 
-        Assert.Equal(At(7).ToUniversalTime(), (await ctx.ActiveAppointmentAsync(request.Request.Id)).AcceptanceDeadlineAt);   // 09:00 − 120 min
+        // A: insufficient lead (09:30, still in the future: its deadline 07:29 is already due) and the exact cut-off (10:00) are refused.
+        foreach (var (hour, minute) in new[] { (9, 30), (10, 0) })
+        {
+            var refused = await ctx.Book().HandleAsync(Book(sameDay, hour, minute), CancellationToken.None);
+            Assert.Equal(SchedulingErrorCodes.InvalidBookingTime, refused.ErrorCode);
+            Assert.Contains("121 minutes", refused.Message);
+        }
+        Assert.False(await ctx.Db.TechnicianAppointments.AnyAsync());
+
+        // N: same day after the cut-off, a custom period and the next day all book with a deadline after their creation.
+        var booked = new[]
+        {
+            (await ctx.Book().HandleAsync(Book(sameDay, 10, 30), CancellationToken.None), sameDay, day.Id, At(8, 29)),        // 10:30 − 121 min
+            (await ctx.Book().HandleAsync(Book(custom, 17, 30), CancellationToken.None), custom, evening.Id, now.AddMinutes(240)),
+            (await ctx.Book().HandleAsync(new BookSurveyAppointmentCommand(nextDay.Customer.Id, nextDay.Request.Id, At(8).AddDays(1), null),
+                CancellationToken.None), nextDay, day.Id, now.AddMinutes(240)),
+        };
+        foreach (var (result, request, holder, deadline) in booked)
+        {
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal(AcceptanceStatuses.WaitingForTechnician, result.Value!.AcceptanceStatus);
+            var stored = await ctx.ActiveAppointmentAsync(request.Request.Id);
+            Assert.Equal((holder, deadline.ToUniversalTime()), (stored.ReservedTechnicianUserId!.Value, stored.AcceptanceDeadlineAt!.Value));
+            Assert.True(stored.AcceptanceDeadlineAt > stored.CreatedAt);
+        }
     }
 
     [Fact]

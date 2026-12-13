@@ -236,7 +236,7 @@ public sealed class SalesRescheduleHandler(
         var crossZoneTechnician = await AppointmentMover.AuthorizedCrossZoneTechnicianAsync(unitOfWork, current, cancellationToken);
         if (command.TechnicianUserId is { } chosen && chosen != crossZoneTechnician) crossZoneTechnician = null;
         var (window, code, reason) = await SlotGrid.ResolveAsync(unitOfWork, eligibility, calendar, context.PropertySiteId, command.StartsAt, now, cancellationToken,
-            crossZoneTechnician);
+            crossZoneTechnician, opensJob: command.TechnicianUserId is null);
         if (window is null) return SchedulingResult<SalesRescheduleView>.Fail(code!, reason!);
 
         // The audit reason of the RESCHEDULED event; an overdue recovery is marked so it can be found in the history.

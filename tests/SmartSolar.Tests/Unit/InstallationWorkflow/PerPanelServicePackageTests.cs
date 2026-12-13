@@ -725,6 +725,32 @@ public sealed class PerPanelServicePackageTests
         await w.After.PayAsync(renewal.Value.Checkout);
         var renewed = await w.Ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == renewal.Value.SubscriptionIds[0]);
         Assert.Equal((bundled.EndsAt, bundled.EndsAt, (Guid?)bundled.Id, SubscriptionStatuses.Paid), (renewed.StartsAt, renewed.CoverageStartsAt, renewed.RenewsSubscriptionId, renewed.Status));
+
+        // Disaster renewal at and after expiration (1f6e019 full-contract rule kept): bought while the term is in force, a renewal paid EXACTLY when it ends
+        // continues it (no gap, no waiting period); one paid a minute after it ended starts at payment with a new waiting period and no renewal link.
+        async Task<ServiceSubscription> RenewAndPayAsync(ServiceSubscription current, TimeSpan paidAfterEnd)
+        {
+            w.After.Clock.Now = current.EndsAt!.Value.AddMinutes(-1);
+            var order = await w.After.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, w.Disaster.Id, false, null, null, null, current.Id), None);
+            Assert.True(order.Succeeded, order.Message);
+            w.After.Clock.Now = current.EndsAt.Value + paidAfterEnd;
+            await w.After.PayAsync(order.Value!.Checkout);
+            return await w.Ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == order.Value.SubscriptionIds[0]);
+        }
+        var atEnd = await RenewAndPayAsync(renewed, TimeSpan.Zero);
+        Assert.Equal((renewed.EndsAt, renewed.EndsAt, (Guid?)renewed.Id), (atEnd.StartsAt, atEnd.CoverageStartsAt, atEnd.RenewsSubscriptionId));
+        // B: a term is renewable only while in force — at the instant it ends (and after) a renewal is refused; new coverage is bought instead.
+        foreach (var at in new[] { atEnd.EndsAt!.Value, atEnd.EndsAt.Value.AddDays(1) })
+        {
+            w.After.Clock.Now = at;
+            Assert.Equal(AfterSalesErrorCodes.InvalidState, (await w.After.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, w.Disaster.Id, false,
+                null, null, null, atEnd.Id), None)).ErrorCode);
+        }
+        var late = await RenewAndPayAsync(atEnd, TimeSpan.FromMinutes(1));
+        var paidAt = atEnd.EndsAt.Value.AddMinutes(1);
+        Assert.Equal((paidAt, (Guid?)null), (late.StartsAt!.Value, late.RenewsSubscriptionId));
+        Assert.True(late.CoverageStartsAt > late.StartsAt, "a renewal paid after the term ended gets the waiting period again");
+        Assert.Equal(await w.Ctx.Db.ServiceCoverageAllocations.CountAsync(a => a.SubscriptionId == atEnd.Id), await w.Ctx.Db.ServiceCoverageAllocations.CountAsync(a => a.SubscriptionId == late.Id));
     }
 
     [Fact]

@@ -647,7 +647,9 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
             frozen?.ApprovedRevision ?? (contentJson is null ? null : c.TechnicalApprovedRevision),
             Statement(c.ContractNumber), blockers,
             all.Select(s => new InAppSignatureView(s.Id, s.Party, s.SignerRole, forStaff || s.Party == SigningParties.Customer ? s.SignerUserId : null,
-                s.SignatoryId is { } id && signatories.TryGetValue(id, out var signatory) ? signatory.Title : null, s.Method, s.DocumentHash, s.ApprovedRevision,
+                s.SignatoryId is { } id && signatories.TryGetValue(id, out var signatory)
+                    ? forStaff ? signatory.Title : ContractPresentation.SignatoryTitle(signatory.Title)   // the customer sees Vietnamese wording
+                    : null, s.Method, s.DocumentHash, s.ApprovedRevision,
                 s.SignatureFileSha256, s.AcceptanceStatementVersion, TimeZoneInfo.ConvertTime(s.SignedAt, calendar.TimeZone), s.SigningSession, s.Status,
                 s.WithdrawnAt is { } w ? TimeZoneInfo.ConvertTime(w, calendar.TimeZone) : null, s.WithdrawalReason)).ToList(),
             view, Disclaimer, c.SigningSession,

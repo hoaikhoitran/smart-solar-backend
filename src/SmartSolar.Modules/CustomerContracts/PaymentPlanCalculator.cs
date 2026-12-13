@@ -127,8 +127,9 @@ public static class PaymentPlanCalculator
     /// <summary>
     /// Payment and ownership clauses generated into the contract text (business wording; the terms version stays on the contract for audit, it is never
     /// printed). They state facts of this contract only: no forfeiture, penalty, refund right or repossession is stated. Template 2026-12-13 (V4): legal basis
-    /// by law number and title (no legal approval is claimed), the deposit after BOTH signatures, cash confirmed by the assigned technician, the 70 % within the
-    /// balance window after the customer's acceptance with late payment recorded as late, no internal legal-review notes. Amounts come from the installment split.
+    /// by law number and title (no legal approval is claimed), the deposit after BOTH signatures, cash confirmed by the assigned technician, the 70 % after the
+    /// customer's acceptance (no hour count and no late-payment sentence in the text: the operational balance deadline of <paramref name="options"/> still applies
+    /// to the ledger and its overdue notices), no internal legal-review notes. Amounts come from the installment split.
     /// </summary>
     public static string Clauses(InstallmentSplit split, PaymentPlanOptions options) =>
         $"""
@@ -136,7 +137,7 @@ public static class PaymentPlanCalculator
         ĐIỀU KHOẢN THANH TOÁN
         1. Tổng giá trị hợp đồng: {split.Total.ToString("N0", Vi)} VND, thanh toán 2 đợt.
         2. Đợt 1 – đặt cọc {split.DepositPercent:0}%: {split.Deposit.ToString("N0", Vi)} VND{DepositTiming} Khoản này là khoản thanh toán trước một phần giá trị hợp đồng.
-        3. Đợt 2 – {100m - split.DepositPercent:0}% còn lại: {split.Balance.ToString("N0", Vi)} VND, thanh toán trong vòng {options.EffectiveBalanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình trên hệ thống.{LatePayment}
+        3. Đợt 2 – {100m - split.DepositPercent:0}% còn lại: {split.Balance.ToString("N0", Vi)} VND, {BalanceTiming}
         {PaymentMethod}
         {Procedure}
         BẢO LƯU QUYỀN SỞ HỮU
@@ -150,7 +151,7 @@ public static class PaymentPlanCalculator
         + "Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15; và thỏa thuận của các bên.";
 
     private const string DepositTiming = ", thanh toán sau khi khách hàng ký hợp đồng và đại diện có thẩm quyền của SmartSolar ký xác nhận trên hệ thống.";
-    private const string LatePayment = " Khoản thanh toán sau thời hạn này vẫn được ghi nhận là thanh toán trễ hạn.";
+    private const string BalanceTiming = "thanh toán sau khi khách hàng nghiệm thu công trình.";
     private const string PaymentMethod = "4. Hình thức: Khách hàng thanh toán bằng hình thức chuyển khoản thông qua mã QR PayOS hoặc tiền mặt. Khoản thanh toán tiền mặt được "
         + "nhân viên kỹ thuật được phân công xác nhận trên hệ thống SmartSolar theo quy trình thanh toán của công ty.";
     private const string Procedure = "TRÌNH TỰ THỰC HIỆN VÀ NGHIỆM THU\n"
@@ -161,7 +162,8 @@ public static class PaymentPlanCalculator
     /// <summary>
     /// Brings the generated payment clauses of an UNSIGNED draft that is being finalized to the current template wording (2026-12-13), whichever earlier
     /// template generated them: the technical terms version leaves the heading, the deposit is due after both signatures, cash is confirmed by the assigned
-    /// technician, late payment is stated as recorded late, internal legal-review notes are removed and the legal basis is added. Amounts, the package
+    /// technician, the balance is due after the customer's acceptance (the hour count and the late-payment sentence are removed), internal legal-review notes are
+    /// removed and the legal basis is added. Amounts, the package
     /// breakdown and every clause the technician wrote stay exactly as they are. Idempotent. Signed or frozen content is never passed here.
     /// </summary>
     public static string ModernizeLegacyClauses(string terms)
@@ -171,8 +173,12 @@ public static class PaymentPlanCalculator
         foreach (var old in new[] { ", thanh toán trước khi ký hợp đồng giấy.", ", thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng." })
             text = text.Replace(old, DepositTiming, StringComparison.Ordinal);
         text = text.Replace("; tính chất pháp lý (có hay không phải là đặt cọc theo Điều 328 BLDS 2015) theo kết luận của bộ phận pháp chế.", ".", StringComparison.Ordinal);
+        // Every earlier balance wording ("(70%): … trong vòng N giờ kể từ (thời điểm|khi) … trên hệ thống." with or without the late-payment sentence).
         text = System.Text.RegularExpressions.Regex.Replace(text,
-            @"(trong vòng \d+ giờ kể từ (?:thời điểm |khi )khách hàng nghiệm thu công trình trên hệ thống\.)(?! Khoản thanh toán sau thời hạn)", "$1" + LatePayment);
+            @"(\d+\. Đợt 2) \((\d+)%\): ", "$1 – $2% còn lại: ");
+        text = System.Text.RegularExpressions.Regex.Replace(text,
+            @"thanh toán trong vòng \d+ giờ kể từ (?:thời điểm |khi )khách hàng nghiệm thu công trình trên hệ thống\.(?: Khoản thanh toán sau thời hạn này vẫn được ghi nhận là thanh toán trễ hạn\.)?",
+            BalanceTiming);
         foreach (var old in new[]
                  {
                      "4. Hình thức: chuyển khoản qua mã QR PayOS hoặc tiền mặt có phiếu thu của SmartSolar. Nhân viên kỹ thuật không được nhận xác nhận thanh toán thay công ty.",

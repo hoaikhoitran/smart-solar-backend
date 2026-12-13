@@ -18,12 +18,16 @@ public static class PaymentDueRules
     public const string AfterBothSignatures = "AFTER_BOTH_SIGNATURES";
     public const string WithinHoursAfterAcceptance = "WITHIN_HOURS_AFTER_ACCEPTANCE";
 
+    /// <remarks>
+    /// Since 2026-12-13 the balance text states only "after the customer's acceptance" (owner decision: no hour count in the contract). The rule code and
+    /// <paramref name="balanceDueHours"/> still describe the OPERATIONAL deadline the ledger applies (acceptance + configured hours); the text does not repeat it.
+    /// </remarks>
     public static PaymentObligation For(ContractInstallment i, int balanceDueHours) => i.Kind switch
     {
         InstallmentKinds.Deposit => new(i.Sequence, i.Kind, i.Amount, AfterBothSignatures,
             "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng"),
         InstallmentKinds.Balance => new(i.Sequence, i.Kind, i.Amount, WithinHoursAfterAcceptance,
-            $"Trong vòng {balanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình"),
+            "Sau khi khách hàng nghiệm thu công trình"),
         _ => new(i.Sequence, i.Kind, i.Amount),
     };
 }
