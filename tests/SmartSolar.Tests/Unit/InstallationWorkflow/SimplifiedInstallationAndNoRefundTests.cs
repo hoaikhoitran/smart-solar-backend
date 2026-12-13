@@ -97,8 +97,7 @@ public sealed class SimplifiedInstallationAndNoRefundTests
         await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
 
         var project = await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId);
-        Assert.Null(project.ReadinessStatus);
-        Assert.Empty(await ctx.Db.InstallationChecklistItems.AsNoTracking().Where(i => i.ProjectId == projectId).ToListAsync());
+        Assert.Equal(InstallationStatuses.Scheduled, project.Status);
         var view = (await ctx.Installations().GetForTechnicianAsync(flow.TechnicianId, projectId, None)).Value!;
         Assert.Equal((true, (string?)null), (view.CanStart, view.StartBlockedReason));
         Assert.Equal((true, true, (string?)null), (view.StartConditions!.ContractReady, view.StartConditions.SurveyFeasible, view.StartConditions.BlockedReason));
@@ -106,7 +105,6 @@ public sealed class SimplifiedInstallationAndNoRefundTests
         var started = await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None);
         Assert.True(started.Succeeded, started.ErrorCode + " " + started.Message);
         Assert.Equal(InstallationStatuses.InProgress, started.Value!.Status);
-        Assert.Null((await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).SafetyCheckStatus);   // never written
         var events = await ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == projectId).Select(e => e.EventType).ToListAsync();
         Assert.DoesNotContain(events, e => e.StartsWith("READINESS_", StringComparison.Ordinal) || e.StartsWith("SITE_SAFETY", StringComparison.Ordinal));
         // Idempotent: a repeated start changes nothing.
@@ -147,26 +145,6 @@ public sealed class SimplifiedInstallationAndNoRefundTests
         Assert.Equal(InstallationStatuses.Scheduled, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Status);
     }
 
-    [Fact]
-    public async Task S18_a_project_left_with_an_old_readiness_decision_checklist_or_safety_issue_is_not_stuck()
-    {
-        await using var ctx = InstallationWorkflowTestContext.Create();
-        var (flow, projectId) = await ScheduledAsync(ctx);
-        await InstallationTests.SatisfyPrerequisitesAsync(ctx, projectId, flow.Manager.Id);
-        // As stored by earlier versions: a REJECTED readiness decision, checklist rows still PENDING and required.
-        var old = await ctx.Db.InstallationProjects.SingleAsync(p => p.Id == projectId);
-        (old.ReadinessStatus, old.ReadinessReason, old.ReadinessDecidedByUserId, old.ReadinessDecidedAt) =
-            (ReadinessStatuses.Rejected, "old decision", flow.Manager.Id, DateTimeOffset.UtcNow);
-        foreach (var code in new[] { "GRID_CONNECTION_APPROVAL", "FIRE_SAFETY_APPROVAL", "INSTALLATION_CONFIGURATION_VERIFIED" })
-            ctx.Db.InstallationChecklistItems.Add(new InstallationChecklistItem { Id = Guid.NewGuid(), ProjectId = projectId, Code = code, Title = code, IsRequired = true,
-                Status = ChecklistStatuses.Pending });
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-        var started = await ctx.Installations().StartProjectAsync(flow.TechnicianId, projectId, None);
-        Assert.True(started.Succeeded, started.ErrorCode + " " + started.Message);
-        Assert.Equal(ReadinessStatuses.Rejected, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).ReadinessStatus);   // history kept
-    }
-
     // ---------------------------------------------------------------- payments (scenarios 3, 4, 10, 11)
 
     [Fact]
@@ -191,7 +169,6 @@ public sealed class SimplifiedInstallationAndNoRefundTests
         Assert.True(cancelled.Succeeded, cancelled.ErrorCode + " " + cancelled.Message);
         Assert.Equal(PaymentStatuses.Cancelled, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == opened.Value!.Current!.PaymentAttemptId)).Status);
         Assert.True((await payments.StartAsync(InstallmentPayer.Customer, flow.CustomerId, flow.ContractId, 1, "ONLINE", None)).Succeeded);
-        Assert.Equal(0, await ctx.Db.UnappliedPayments.CountAsync() + await ctx.Db.RefundRecords.CountAsync());
     }
 
     // ---------------------------------------------------------------- no refund (scenarios 12, 13, 15, 17)
@@ -210,7 +187,6 @@ public sealed class SimplifiedInstallationAndNoRefundTests
             (await ctx.Db.PaymentAttempts.AsNoTracking().Where(a => a.Status == PaymentStatuses.Paid).Select(a => new { a.Id, a.Amount, a.PaidAt }).ToListAsync())
             .Select(p => (p.Id, p.Amount, p.PaidAt)));
         Assert.Equal(InstallmentStatuses.Paid, (await ctx.Db.ContractInstallments.AsNoTracking().SingleAsync(i => i.ContractId == flow.ContractId && i.Sequence == 1)).Status);
-        Assert.Equal(0, await ctx.Db.UnappliedPayments.CountAsync() + await ctx.Db.RefundRecords.CountAsync());
         Assert.DoesNotContain(await ctx.Db.AfterSalesNotifications.AsNoTracking().Select(n => n.Type).ToListAsync(), t => t.Contains("REFUND", StringComparison.Ordinal));
     }
 
@@ -222,28 +198,20 @@ public sealed class SimplifiedInstallationAndNoRefundTests
         var draft = await ContractTests.DraftAsync(ctx, ready, "Terms");
         Assert.True((await ctx.Contracts().DiscardAsync(ready.Survey.Sales.Id, draft.ContractId, draft.Revision, "Customer withdrew", None)).Succeeded);
         Assert.Equal(ContractStatuses.Discarded, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == draft.ContractId)).Status);
-        Assert.Equal(0, await ctx.Db.UnappliedPayments.CountAsync() + await ctx.Db.RefundRecords.CountAsync());
     }
 
     [Fact]
     public void S15_no_component_executes_refunds_any_more()
     {
-        // Every type whose name mentions a refund is either the history mapping of refund_record or the retired (410) route.
-        var allowed = new HashSet<string>
-        {
-            nameof(RefundRecord), nameof(RefundStatuses), "RefundRecordConfiguration", "AfterSalesRefundsController",
-        };
-        var assemblies = new[] { typeof(RefundRecord).Assembly, typeof(SmartSolar.Api.Controllers.OperationResultControllerBase).Assembly,
+        // 2026-12-13: refund_record, its mapping and the retired refund routes are gone; no type outside the migrations mentions a refund.
+        var assemblies = new[] { typeof(UnappliedPayment).Assembly, typeof(SmartSolar.Api.Controllers.OperationResultControllerBase).Assembly,
             typeof(SmartSolar.Infrastructure.Persistence.AppDbContext).Assembly };
         var refundTypes = assemblies.SelectMany(a => a.GetTypes()).Where(t => t.Namespace?.Contains("Migrations", StringComparison.Ordinal) != true)
             .Where(t => t.Name.Contains("Refund", StringComparison.OrdinalIgnoreCase) && !t.Name.Contains('<')).Select(t => t.Name).Distinct().ToList();
-        Assert.All(refundTypes, name => Assert.Contains(name, allowed));
-        // No background worker, consumer or hosted service handles refunds; the retired controller only answers 410.
+        Assert.Empty(refundTypes);
+        // No background worker, consumer or hosted service handles refunds.
         Assert.DoesNotContain(assemblies.SelectMany(a => a.GetTypes()), t => typeof(Microsoft.Extensions.Hosting.IHostedService).IsAssignableFrom(t)
                                                                            && t.Name.Contains("Refund", StringComparison.OrdinalIgnoreCase));
-        var retired = typeof(SmartSolar.Api.Controllers.AfterSalesRefundsController);
-        Assert.Empty(retired.GetConstructors().SelectMany(c => c.GetParameters()));
-        Assert.All(retired.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly), m => Assert.Equal(typeof(Microsoft.AspNetCore.Mvc.IActionResult), m.ReturnType));
         // The duplicate-payment state is never written: the constant only names the stored history.
         Assert.Equal("REFUND_REQUIRED", PaymentStatuses.LegacyRefundRequired);
         Assert.DoesNotContain(FinancialResolutionStatuses.UnresolvedPaidRepair, new[] { "REFUND_PENDING", "REFUNDED" });

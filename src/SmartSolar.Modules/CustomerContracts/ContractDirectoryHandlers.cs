@@ -42,7 +42,7 @@ public sealed class ContractDirectoryHandlers(IContractUnitOfWork contracts, Tim
         }
         var s = PaymentPlanCalculator.Summarize(r.TotalAmount, installments, now);
         var probe = new CustomerContract { Status = r.Status, PaymentPlan = r.PaymentPlan, TotalAmount = r.TotalAmount };
-        var stage = PaymentPlanViews.Build(probe, installments, [], [], null, now)!.Stage;
+        var stage = PaymentPlanViews.Build(probe, installments, [], [], now)!.Stage;
         var discarded = r.Status == ContractStatuses.Discarded;
         return new ContractDirectoryItem(r.ContractId, r.ContractNumber, r.Version, r.Status, r.PaymentPlan, stage, r.CustomerUserId, r.CustomerName, r.CustomerPhone,
             r.SurveyRequestId, r.PropertySiteId, r.PropertyName, r.QuotationId, r.ProjectId, r.ProjectStatus, r.TotalAmount, s.Paid, discarded ? 0m : s.Outstanding,

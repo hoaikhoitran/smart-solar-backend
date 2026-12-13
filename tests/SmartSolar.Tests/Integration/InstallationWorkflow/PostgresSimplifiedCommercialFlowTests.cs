@@ -162,7 +162,6 @@ public sealed class PostgresSimplifiedCommercialFlowTests
         Assert.Equal(PaymentStatuses.ReviewRequired, (await check.PaymentAttempts.SingleAsync(a => a.Id == online.PaymentAttemptId)).Status);
         Assert.Equal(1, await check.PaymentAttempts.CountAsync(a => a.ContractId == contractId && a.Status == PaymentStatuses.Paid));
         Assert.Equal(1, await check.UnappliedPayments.CountAsync(r => r.PaymentAttemptId == online.PaymentAttemptId));
-        Assert.Equal(0, await check.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync()).Status);
     }
 

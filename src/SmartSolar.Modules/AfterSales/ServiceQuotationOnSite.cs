@@ -15,18 +15,15 @@ public static class ServiceOnSiteDecisions
 /// <summary>Payment of an after-sales quotation as the technician sees it on site.</summary>
 /// <param name="Current">The live or verified attempt (null = nothing opened; also when nothing is due).</param>
 /// <param name="NothingToPay">Fully covered (customer amount 0): the work is authorized without any checkout.</param>
-/// <param name="CurrentCashReceipt">The latest technician cash receipt of the current CASH payment (SUBMITTED first, else ACCEPTED, else the latest — e.g.
-/// REJECTED with its reviewReason). Null when none was sent.</param>
-/// <param name="CashReceipts">Every receipt sent for this quotation (oldest first): the review history.</param>
 public sealed record ServiceQuotationPaymentView(Guid QuotationId, int Version, string QuotationStatus, decimal CustomerAmount, bool NothingToPay,
-    PaymentAttemptView? Current, CashReceiptView? CurrentCashReceipt = null, IReadOnlyList<CashReceiptView>? CashReceipts = null);
+    PaymentAttemptView? Current);
 
 /// <summary>
 /// Technician-led after-sales quotations (2026-11-18). The technician who inspected the equipment prices the chargeable items
 /// (<see cref="IssueByTechnicianAsync"/>; coverage stays the Manager's decision), shows the quotation on their device, asks the customer in person and
 /// records the answer with their own account — the customer does not open the app to approve. AGREED: nothing due (fully covered) → the work is
-/// authorized at once, never a 0 VND checkout; otherwise the technician opens the payment (PayOS QR on the device, or cash confirmed by a
-/// Manager/Admin) and paid work is authorized only after the payment is verified. DECLINED: the quotation's items are declined, nothing is charged,
+/// authorized at once, never a 0 VND checkout; otherwise the technician opens the payment (PayOS QR on the device, or cash the technician
+/// confirms directly) and paid work is authorized only after the payment is verified. DECLINED: the quotation's items are declined, nothing is charged,
 /// free items continue. Only a technician with a live (not declined / cancelled) visit on the request may act; anyone else gets 404.
 /// </summary>
 public sealed partial class ServiceQuotationHandlers
@@ -96,12 +93,7 @@ public sealed partial class ServiceQuotationHandlers
     private async Task<ServiceQuotationPaymentView> PaymentViewAsync(Guid quotationId, PaymentAttemptView? current, CancellationToken cancellationToken)
     {
         var quotation = (await data.FindQuotationAsync(quotationId, false, cancellationToken))!;
-        var receipts = (await payments.ListCashReceiptsForQuotationAsync(quotationId, cancellationToken)).Select(CashReceiptView.From).ToList();
-        var ofCurrent = current is null ? [] : receipts.Where(r => r.PaymentAttemptId == current.PaymentAttemptId).ToList();
-        var currentReceipt = ofCurrent.LastOrDefault(r => r.Status == CashReceiptStatuses.Submitted) ?? ofCurrent.LastOrDefault(r => r.Status == CashReceiptStatuses.Accepted)
-            ?? ofCurrent.LastOrDefault();
-        return new ServiceQuotationPaymentView(quotation.Id, quotation.Version, quotation.Status, quotation.CustomerAmount, quotation.CustomerAmount == 0, current,
-            currentReceipt, receipts);
+        return new ServiceQuotationPaymentView(quotation.Id, quotation.Version, quotation.Status, quotation.CustomerAmount, quotation.CustomerAmount == 0, current);
     }
 
     /// <summary>
@@ -117,23 +109,11 @@ public sealed partial class ServiceQuotationHandlers
             return OperationResult<ServiceQuotationPaymentView>.Fail(AfterSalesErrorCodes.QuotationNotFound, "Quotation was not found.");
         if (quotation.CustomerAmount == 0)
             return OperationResult<ServiceQuotationPaymentView>.Fail(AfterSalesErrorCodes.InvalidState, "Nothing is due for this quotation: there is no payment to confirm.");
-        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForServiceQuotation(quotation.Id, request.Id), paymentAttemptId,
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashPaymentContext.ForServiceQuotation(quotation.Id, request.Id), paymentAttemptId,
             input, cancellationToken);
         if (!confirmed.Succeeded) return confirmed.As<ServiceQuotationPaymentView>();
         var current = await payments.GetAttemptForCustomerAsync(request.CustomerUserId, paymentAttemptId, reconcile: false, cancellationToken);
         return OperationResult<ServiceQuotationPaymentView>.Ok(await PaymentViewAsync(quotationId, current, cancellationToken));
-    }
-
-    /// <summary>The receipt <paramref name="receiptId"/> of this quotation as the assigned technician sees it (for the photo URL); otherwise 404.</summary>
-    public async Task<OperationResult<CashReceiptSubmission>> FindCashReceiptForTechnicianAsync(Guid technicianUserId, Guid quotationId, Guid receiptId,
-        CancellationToken cancellationToken)
-    {
-        var (quotation, _) = await OwnedForTechnicianAsync(technicianUserId, quotationId, cancellationToken);
-        if (quotation is null) return OperationResult<CashReceiptSubmission>.Fail(AfterSalesErrorCodes.QuotationNotFound, "Quotation was not found.");
-        var receipt = await payments.FindCashReceiptAsync(receiptId, cancellationToken);
-        return receipt is null || receipt.ServiceQuotationId != quotation.Id
-            ? OperationResult<CashReceiptSubmission>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found.")
-            : OperationResult<CashReceiptSubmission>.Ok(receipt);
     }
 
     /// <summary>Cancels the open payment of the quotation on site (switch method, or the customer stopped). One the provider reports paid stays paid.</summary>
@@ -145,17 +125,16 @@ public sealed partial class ServiceQuotationHandlers
             || await payments.GetAttemptForCustomerAsync(request.CustomerUserId, current, reconcile: false, cancellationToken) is not { } live
             || !PaymentStatuses.Payable.Contains(live.Status))
             return OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.AttemptNotFound, "There is no open payment for this quotation.");
-        if (await payments.HasCashReceiptUnderReviewAsync(current, cancellationToken)) return UnderReview<PaymentAttemptView>();
         var ended = await payments.CancelAttemptAsync(current, "cancelled on site by the technician", cancellationToken);
-        if (ended is not null && ended.Provider == PaymentProviders.Cash && PaymentStatuses.Payable.Contains(ended.Status)) return UnderReview<PaymentAttemptView>();
+        if (ended is not null && ended.Provider == PaymentProviders.Cash && PaymentStatuses.Payable.Contains(ended.Status)) return CashChoiceChanged<PaymentAttemptView>();
         return ended?.Status == PaymentStatuses.Paid
             ? OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.AlreadyPaid, "The payment was completed meanwhile; it cannot be cancelled.")
             : OperationResult<PaymentAttemptView>.Ok((await payments.GetAttemptForCustomerAsync(request.CustomerUserId, current, reconcile: false, cancellationToken))!);
     }
 
-    /// <summary>A technician cash receipt waits for review: cancelling, switching method, declining or replacing would lose track of collected cash.</summary>
-    private static OperationResult<T> UnderReview<T>() => OperationResult<T>.Fail(CashReceiptErrorCodes.UnderReview,
-        "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
+    /// <summary>The cash choice could not be withdrawn (a concurrent confirmation or cancellation changed it meanwhile).</summary>
+    private static OperationResult<T> CashChoiceChanged<T>() => OperationResult<T>.Fail(PaymentErrorCodes.CashSelected,
+        "The cash choice changed meanwhile. Reload and try again.");
 
     private async Task<bool> AssignedAsync(Guid technicianUserId, Guid requestId, CancellationToken cancellationToken)
         => (await data.ListVisitsAsync(requestId, false, cancellationToken))

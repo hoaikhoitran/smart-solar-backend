@@ -24,7 +24,6 @@ public sealed record PolicyRequest(string? Category, Guid? ProductId, string? Pr
     IReadOnlyList<PolicyFaultRequest>? Faults, int? ExpectedRevision, int? ReplacementDurationMonths = null, string? ReplacementConditions = null,
     string? ReplacementExclusions = null);
 public sealed record ExpectedRevisionRequest(int ExpectedRevision);
-public sealed record ReviewDecisionRequest(int ExpectedRevision, string? Reason);
 public sealed record SupplementRequest(int ExpectedRevision, JsonElement? Supplement);
 public sealed record WarrantyEvaluationRequest(Guid? AssetId, string? FaultCode);
 public sealed record DiagnosisCorrectionRequest(string? FaultCode, bool Unresolved, string? ObservedCondition, string? Cause, string? Diagnosis, string? RepairMethod);
@@ -106,7 +105,7 @@ public sealed class AdminWarrantyController(WarrantyCatalogHandlers catalog) : O
         => CurrentUserId() is { } user ? Respond(await catalog.RetirePolicyAsync(user, policyId, body.ExpectedRevision, cancellationToken)) : UnauthorizedFailure();
 }
 
-/// <summary>Manager: technical validation of warranty policies, contract technical review and diagnosis review (installation readiness routes retired).</summary>
+/// <summary>Manager: technical validation of warranty policies, contract technical review and diagnosis review .</summary>
 [ApiController]
 [Route("api/manager")]
 [Authorize(Roles = RoleCodes.Manager)]
@@ -114,18 +113,6 @@ public sealed class AdminWarrantyController(WarrantyCatalogHandlers catalog) : O
 public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, ContractTechnicalReviewHandlers reviews,
     WarrantyDiagnosisService diagnosis, EquipmentPickupHandlers pickups) : OperationResultControllerBase
 {
-    /// <summary>
-    /// Retired (2026-12-13): a replacement the customer buys is a new contract opened by the technician during the return visit (Flow 2, 30/70). Proposals
-    /// created before keep their quotation, payment and approval (POST /api/manager/after-sales/pickup-items/{id}/replacement).
-    /// </summary>
-    [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/chargeable-replacement")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult ProposeReplacement(Guid pickupItemId)
-        => RetiredV4("A replacement the customer buys is a new installation contract (2026-12-13): quotation, contract, signatures and the 30/70 payments of "
-            + "the installation flow, opened from the equipment-return visit. Proposals created before remain payable and approvable.",
-            "Technician: POST /api/technicians/me/after-sales/visits/{visitId}/pickup-items/{pickupItemId}/replacement-purchase");
-
     /// <summary>The device to return (repaired, approved replacement or unrepaired) is at SmartSolar: the customer may book the return.</summary>
     [HttpPost("after-sales/pickup-items/{pickupItemId:guid}/ready-for-return")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
@@ -187,37 +174,6 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
         => CurrentUserId() is { } user ? Respond(await reviews.GetAsync(ContractReviewer.Manager, user, contractId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Retired (Business V4, 2026-12-12): there is no separate technical approval. The customer signs the finalized contract, then the Manager reviews and
-    /// countersigns it (<c>POST /api/contracts/{contractId}/signing/company-sign</c>) or rejects it (<c>…/signing/reject</c>).
-    /// </summary>
-    [HttpPost("contracts/{contractId:guid}/technical-review/approve")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult Approve(Guid contractId)
-        => RetiredV4("The separate Manager technical approval was retired (Business V4, 2026-12-12): the Manager reviews and countersigns after the customer's signature.",
-            "Manager: POST /api/contracts/{contractId}/signing/company-sign");
-
-    /// <summary>Retired (Business V4): the Manager rejects the finalized contract with a reason (<c>POST /api/contracts/{contractId}/signing/reject</c>).</summary>
-    [HttpPost("contracts/{contractId:guid}/technical-review/return")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult Return(Guid contractId)
-        => RetiredV4("The separate Manager technical review was retired (Business V4, 2026-12-12): the Manager rejects the finalized contract with a reason.",
-            "Manager: POST /api/contracts/{contractId}/signing/reject");
-
-    /// <summary>Retired (2026-12-12): there is no Manager readiness decision; the start conditions are in the project view (<c>startConditions</c>).</summary>
-    [HttpGet("installation-projects/{projectId:guid}/readiness")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult Readiness(Guid projectId) => RetiredReadiness();
-
-    /// <summary>Retired (2026-12-12): the Manager no longer approves the installation readiness; the technician confirms the site safety and starts.</summary>
-    [HttpPost("installation-projects/{projectId:guid}/readiness")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult DecideReadiness(Guid projectId) => RetiredReadiness();
-
-    /// <summary>
     /// Confirms one policy fact (CONDITIONS: SATISFIED|NOT_SATISFIED, EXCLUSIONS: NOT_APPLICABLE|APPLIES, EVIDENCE: SUFFICIENT|INSUFFICIENT) of the item's evaluated
     /// warranty type, with evidence rows and a reason; the item is re-evaluated (returns the request's structured diagnosis).
     /// </summary>
@@ -244,7 +200,7 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
     }
 }
 
-/// <summary>Staff reads (Manager and Admin): structured diagnosis of a request (the project readiness route is retired).</summary>
+/// <summary>Staff reads (Manager and Admin): structured diagnosis of a request.</summary>
 [ApiController]
 [Route("api/staff")]
 [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
@@ -260,12 +216,6 @@ public sealed class StaffTechnicalReadController(WarrantyDiagnosisService diagno
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> RepairWarranties(Guid requestId, CancellationToken cancellationToken)
         => Ok(ApiResponse<object>.Success(await diagnosis.RepairWarrantiesAsync(requestId, cancellationToken), HttpContext.GetTraceId()));
-
-    /// <summary>Retired (2026-12-12): read <c>startConditions</c> of the staff project view instead.</summary>
-    [HttpGet("installation-projects/{projectId:guid}/readiness")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult Readiness(Guid projectId) => RetiredReadiness();
 }
 
 /// <summary>Customer: repair warranties of a request and acknowledgment of a returned device.</summary>
@@ -383,30 +333,4 @@ public sealed class TechnicianWarrantyController(WarrantyCatalogHandlers catalog
             ? Respond(await diagnosis.CorrectAsync(user, visitId, itemId,
                 new DiagnosisCorrectionInput(body.FaultCode, body.Unresolved, body.ObservedCondition, body.Cause, body.Diagnosis, body.RepairMethod), cancellationToken))
             : UnauthorizedFailure();
-}
-
-/// <summary>
-/// RETIRED refund routes (2026-12-12): SmartSolar does not support refunds, so nothing is listed, settled or decided here any more (410). Clients that still call
-/// them get the replacement: the read-only unapplied-payment ledger. Routes and roles are kept so old clients get a clear answer instead of 404.
-/// </summary>
-[ApiController]
-[Route("api/sales/after-sales")]
-[Authorize(Roles = $"{RoleCodes.Sales},{RoleCodes.Admin}")]
-[RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class AfterSalesRefundsController : OperationResultControllerBase
-{
-    [HttpGet("refunds")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult List() => RetiredRefund();
-
-    [HttpPost("refunds/{refundId:guid}/settle")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult Settle(Guid refundId) => RetiredRefund();
-
-    [HttpPost("pickup-items/{pickupItemId:guid}/financial-review")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult FinancialReview(Guid pickupItemId) => RetiredRefund();
 }

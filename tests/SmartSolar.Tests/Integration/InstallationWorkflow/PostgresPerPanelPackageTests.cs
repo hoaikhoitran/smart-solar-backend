@@ -112,17 +112,8 @@ public sealed class PostgresPerPanelPackageTests
         Assert.Equal(PostgresErrorCodes.CheckViolation, await SqlStateAsync(database,
             $"UPDATE contract_service_package SET status = 'COMMITTED' WHERE id = '{commitmentId}'"));   // a provisioned commitment keeps its subscription
 
-        // Per-panel terms of one kind on different panels may overlap in time (the installation-wide exclusion does not apply to PANEL scope).
-        var panels = await w.Ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel).ToListAsync();
-        foreach (var panel in panels.Take(2))
-        {
-            var bought = await w.After.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, w.Maintenance.Id, null, false, null, 1,
-                [new AssetUnitsInput(panel.Id, 1)]), None);
-            Assert.True(bought.Succeeded, bought.Message);
-            await w.After.PayAsync(bought.Value!.Checkout);
-        }
-        Assert.Equal(2, await ScalarAsync<int>(db,
-            "SELECT count(*)::int AS \"Value\" FROM service_subscription WHERE kind = 'MAINTENANCE' AND coverage_scope = 'PANEL' AND status = 'ACTIVE'"));
+        // (Per-panel maintenance terms on different panels were bought here before FinalSchemaCleanup, 2026-12-12: periodic maintenance is no longer
+        // sold. The bundled per-panel disaster term above is the per-panel data the Down guard protects.)
 
         // Down is refused while per-panel data exists; the schema stays. The data is rewound to the last reversible schema first (the Down must not
         // cross the irreversible LegacySchemaCleanup). The in-app signature images (a file purpose added by Business V3) and cash confirmed by the technician
@@ -134,51 +125,30 @@ public sealed class PostgresPerPanelPackageTests
     }
 
     [PostgresFact]
-    public async Task TC18_TC22_concurrent_purchases_of_the_same_panel_unit_sell_it_once()
+    public async Task TC18_TC22_concurrent_purchases_of_the_same_panel_units_sell_them_once()
     {
+        // Disaster protection for the whole contract (every panel), bought after handover; 4 concurrent purchases per round, 3 rounds. (Per-panel
+        // maintenance was raced here before FinalSchemaCleanup, 2026-12-12: periodic maintenance is no longer sold.)
         await using var database = await PostgresTestDatabase.CreateAsync();
         await using var after = AfterSalesTestContext.CreateOn(database.NewContext());
-        var (w, flow, projectId, _) = await PerPanelServicePackageTests.ProvisionedAsync(after);
-        var panel = await w.Ctx.Db.InstalledAssets.AsNoTracking().FirstAsync(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel);
+        var h = await after.HandedOverAsync();
+        var shield = await PerPanelServicePackageTests.PerPanelPackageAsync(after, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
 
         for (var round = 0; round < 3; round++)
         {
             var contexts = Enumerable.Range(0, 4).Select(_ => database.NewContext()).ToList();
-            var attempts = await Task.WhenAll(contexts.Select(c => Task.Run(() => w.After.Packages(c).PurchaseAsync(flow.CustomerId,
-                new PurchaseInput(flow.ContractId, w.Maintenance.Id, null, false, null, 1, [new AssetUnitsInput(panel.Id, 1)]), None))));
+            var attempts = await Task.WhenAll(contexts.Select(c => Task.Run(() => after.Packages(c).PurchaseAsync(h.CustomerId,
+                new PurchaseInput(h.ContractId, shield.Id, false), None))));
             foreach (var c in contexts) await c.DisposeAsync();
             if (round == 0) Assert.Single(attempts, a => a.Succeeded);
-            Assert.All(attempts.Where(a => !a.Succeeded), a => Assert.Contains(a.ErrorCode, new[] { AfterSalesErrorCodes.TermOverlap, "PAYMENT_CHECKOUT_IN_PROGRESS" }));
+            Assert.All(attempts.Where(a => !a.Succeeded), a => Assert.Contains(a.ErrorCode,
+                new[] { AfterSalesErrorCodes.TermOverlap, AfterSalesErrorCodes.PanelSelectionInvalid, "PAYMENT_CHECKOUT_IN_PROGRESS" }));
         }
         await using var check = database.NewContext();
-        Assert.Equal(1, await check.ServiceCoverageAllocations.CountAsync(a => a.InstalledAssetId == panel.Id && a.Kind == ServicePackageKinds.Maintenance));
-        Assert.Equal(1, await check.ServiceSubscriptions.CountAsync(s => s.Kind == ServicePackageKinds.Maintenance && s.Status == SubscriptionStatuses.AwaitingPayment));
-    }
-
-    [PostgresFact]
-    public async Task Concurrent_installation_wide_and_per_panel_purchases_of_one_kind_never_both_cover_the_panels()
-    {
-        await using var database = await PostgresTestDatabase.CreateAsync();
-        await using var after = AfterSalesTestContext.CreateOn(database.NewContext());
-        var (w, flow, projectId, _) = await PerPanelServicePackageTests.ProvisionedAsync(after);
-        var legacy = await after.PackageAsync(w.AdminId, ServicePackageKinds.Maintenance, 2_000_000m);
-        var panel = await w.Ctx.Db.InstalledAssets.AsNoTracking().FirstAsync(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel);
-
-        var contexts = Enumerable.Range(0, 4).Select(_ => database.NewContext()).ToList();
-        var attempts = await Task.WhenAll(contexts.Select((c, i) => Task.Run(() => w.After.Packages(c).PurchaseAsync(flow.CustomerId, i % 2 == 0
-            ? new PurchaseInput(flow.ContractId, legacy.Id, null, false)
-            : new PurchaseInput(flow.ContractId, w.Maintenance.Id, null, false, null, 1, [new AssetUnitsInput(panel.Id, 1)]), None))));
-        foreach (var c in contexts) await c.DisposeAsync();
-        Assert.Contains(attempts, a => a.Succeeded);
-        Assert.All(attempts.Where(a => !a.Succeeded), a => Assert.Contains(a.ErrorCode, new[] { AfterSalesErrorCodes.TermOverlap, "PAYMENT_CHECKOUT_IN_PROGRESS" }));
-        foreach (var bought in attempts.Where(a => a.Succeeded)) await w.After.PayAsync(bought.Value!.Checkout);
-
-        // Whatever won the race, the panels are never covered by both an installation-wide and a per-panel maintenance term.
-        await using var check = database.NewContext();
-        var scopes = await check.ServiceSubscriptions.AsNoTracking()
-            .Where(s => s.Kind == ServicePackageKinds.Maintenance && (s.Status == SubscriptionStatuses.Active || s.Status == SubscriptionStatuses.Paid))
-            .Select(s => s.CoverageScope).Distinct().ToListAsync();
-        Assert.Single(scopes);
+        var panels = await check.InstalledAssets.AsNoTracking().CountAsync(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel);
+        Assert.True(panels > 0);
+        Assert.Equal(panels, await check.ServiceCoverageAllocations.CountAsync(a => a.Kind == ServicePackageKinds.DisasterProtection));
+        Assert.Equal(1, await check.ServiceSubscriptions.CountAsync(s => s.Kind == ServicePackageKinds.DisasterProtection && s.Status == SubscriptionStatuses.AwaitingPayment));
     }
 
     [PostgresFact]

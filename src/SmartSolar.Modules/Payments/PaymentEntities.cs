@@ -236,6 +236,11 @@ public static class PaymentErrorCodes
     public const string CashAmountMismatch = "PAYMENT_CASH_AMOUNT_MISMATCH";
     /// <summary>The receipt reference was already used by another cash confirmation (409).</summary>
     public const string CashReceiptDuplicate = "PAYMENT_CASH_RECEIPT_DUPLICATE";
+    /// <summary>
+    /// The paymentAttemptId the technician confirms does not pay the installment / quotation / package order they are assigned to (409). The code keeps its
+    /// historical name (clients already handle it).
+    /// </summary>
+    public const string CashContextMismatch = "PAYMENT_CASH_RECEIPT_CONTEXT_MISMATCH";
     /// <summary>A line of the cash payment can no longer be applied (quotation expired, rejected or replaced; package order released): nothing recorded (409).</summary>
     public const string CashItemNotPayable = "PAYMENT_CASH_ITEM_NOT_PAYABLE";
     /// <summary>The contract is paid in installments (30/70 plan): use the installment payment endpoints, never a 100% contract payment (409).</summary>
@@ -261,6 +266,9 @@ public sealed class UnappliedPayment
     public decimal Amount { get; set; }
     public string Reason { get; set; } = null!;
     public DateTimeOffset RecordedAt { get; set; }
-    /// <summary>The historical refund_record row this one was carried over from by the 2026-12-12 migration (traceability; null for new rows).</summary>
+    /// <summary>
+    /// Id of the historical refund_record row this one was carried over from by the 2026-12-12 migration (traceability to the owner's export of that table,
+    /// dropped on 2026-12-13; null for new rows). No foreign key: the table no longer exists.
+    /// </summary>
     public Guid? LegacyRefundRecordId { get; set; }
 }

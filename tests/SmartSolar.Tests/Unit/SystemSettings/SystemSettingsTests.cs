@@ -80,8 +80,6 @@ public sealed class SystemSettingsTests : IAsyncDisposable
             (AfterSalesSettingKeys.MaintenanceBookingLeadDays, SystemSettingUnits.Days, 7, 0, 60),
             (AfterSalesSettingKeys.MaintenanceNoticeLeadDays, SystemSettingUnits.Days, 14, 1, 90),
             (AfterSalesSettingKeys.CustomerResponseHours, SystemSettingUnits.Hours, 24, 1, 336),
-            (AfterSalesSettingKeys.FollowUpMaxDays, SystemSettingUnits.Days, 7, 1, 60),
-            (AfterSalesSettingKeys.DelayedMaintenanceExtensionDays, SystemSettingUnits.Days, 30, 0, 180),
             (AfterSalesSettingKeys.AppointmentChangeLeadHours, SystemSettingUnits.Hours, 24, 0, 336),
             (AfterSalesSettingKeys.DisasterWaitingDays, SystemSettingUnits.Days, 7, 0, 60),
         };

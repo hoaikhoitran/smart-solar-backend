@@ -64,7 +64,8 @@ public sealed class PublicFileEndpointsTests
     }
 
     internal static object PackageBody(string name, Guid? imageFileId = null, string? imageUrl = null, int revision = 0)
-        => new { kind = "MAINTENANCE", name, description = "Two visits", price = 2_000_000m, durationMonths = 12, visitMonths = new[] { 6, 12 }, isActive = true, revision, imageFileId, imageUrl };
+        => new { kind = "DISASTER_PROTECTION", name, description = "Storm support", price = 2_000_000m, durationMonths = 12, coveredDisasterTypes = new[] { "STORM" },
+            coveragePercent = 70m, perIncidentLimit = 5_000_000m, termLimit = 8_000_000m, isActive = true, revision, imageFileId, imageUrl };
 
     [Fact]
     public async Task A_manager_uploads_a_product_picture_from_the_device_and_a_visitor_loads_it_through_the_public_redirect()
@@ -151,7 +152,7 @@ public sealed class PublicFileEndpointsTests
         var packageId = created.GetProperty("packageId").GetGuid();
         var expectedUrl = $"{PublicBase}/api/files/public/{cover:D}";
         Assert.Equal(expectedUrl, created.GetProperty("imageUrl").GetString());
-        var listed = await DataOf(await customer.GetAsync("/api/customers/me/after-sales/packages?kind=MAINTENANCE"));
+        var listed = await DataOf(await customer.GetAsync("/api/customers/me/after-sales/packages?kind=DISASTER_PROTECTION"));
         Assert.Equal(expectedUrl, listed.EnumerateArray().Single(p => p.GetProperty("packageId").GetGuid() == packageId).GetProperty("imageUrl").GetString());
         Assert.Equal(HttpStatusCode.Found, (await api.Visitor().GetAsync($"/api/files/public/{cover}")).StatusCode);
 

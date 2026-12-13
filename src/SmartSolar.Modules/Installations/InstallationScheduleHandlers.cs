@@ -141,8 +141,6 @@ public sealed partial class InstallationScheduleHandlers(
         if (ineligible is not null)
             return Fail(InstallationScheduleErrorCodes.TechnicianIneligible, $"{name} cannot take this interval: {ineligible}.", new { reason = ineligible });
 
-        // The date agreed in person replaces any OPEN offer of the retired customer-selection flow (kept as WITHDRAWN history).
-        IReadOnlyList<InstallationSlotOffer> openOffers = [];
         return await RecordPlanAsync(actorUserId, contract, technician, startsAt, endsAt, agreement, Trim(input.Reason), input.ExpectedRevision,
             guard: async (_, token) =>
             {
@@ -152,13 +150,9 @@ public sealed partial class InstallationScheduleHandlers(
                 if ((await unitOfWork.ListOverlappingLiveProposalsAsync(technician, contractId, startsAt, endsAt, token)).Count > 0)
                     return OperationResult<bool>.Fail(InstallationScheduleErrorCodes.TechnicianIneligible,
                         "The technician already has another installation agreed in this interval.", new { reason = "PLANNED_CONFLICT" });
-                openOffers = await unitOfWork.ListSlotOffersAsync(contractId, InstallationSlotOfferStatuses.Open, true, token);
                 return OperationResult<bool>.Ok(true);
             },
-            onRecorded: (_, now) =>
-            {
-                foreach (var offer in openOffers) Withdraw(offer, "REPLACED_BY_TECHNICIAN_SCHEDULE", now);
-            },
+            onRecorded: null,
             cancellationToken);
     }
 

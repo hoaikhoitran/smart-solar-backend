@@ -175,7 +175,10 @@ public sealed class ServiceCustomerHandlers(
         });
     }
 
-    /// <summary>The customer asks to handle a problem the technician noticed during maintenance: a separate FAULT request linked to that visit.</summary>
+    /// <summary>
+    /// The customer asks to handle a problem the technician noticed during a maintenance visit (one-time maintenance, or a historical periodic visit): a
+    /// separate FAULT request linked to that visit.
+    /// </summary>
     public async Task<OperationResult<ServiceRequestView>> ReportFaultFromMaintenanceAsync(Guid customerUserId, Guid maintenanceRequestId, string? description,
         CancellationToken cancellationToken)
     {
@@ -199,7 +202,7 @@ public sealed class ServiceCustomerHandlers(
     /// <summary>
     /// Free work not started yet (no visit in progress, nothing paid): cancelled at once with the reason (open visit, quotations and tasks are
     /// released). Paid work not started: a cancellation REQUEST that a Manager decides (paid work is never cancelled with a refund in the application). Started work: the
-    /// customer cannot cancel online. Maintenance appointments can be changed only until the configured lead time before their start.
+    /// customer cannot cancel online. One-time maintenance appointments can be changed only until the configured lead time before their start.
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> CancelAsync(Guid customerUserId, Guid requestId, string? reason, CancellationToken cancellationToken)
     {
@@ -217,9 +220,6 @@ public sealed class ServiceCustomerHandlers(
                 if (request.CancellationRequestedAt is not null) return (Bad("A cancellation request is already waiting for a Manager."), false);
                 if (await data.HasEquipmentOffSiteAsync(requestId, token))
                     return (OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "Your devices are with us for repair; please contact us to cancel."), false);
-                if (await data.HasCashReceiptUnderReviewAsync(requestId, token))
-                    return (OperationResult<bool>.Fail(Payments.CashReceiptErrorCodes.UnderReview,
-                        "The technician sent the receipt of the cash you paid; it is being checked. Please contact us to cancel."), false);
                 var visits = await data.ListVisitsAsync(requestId, false, token);
                 if (visits.Any(v => v.Status is VisitStatuses.InProgress) || request.Status is ServiceRequestStatuses.InProgress
                         or ServiceRequestStatuses.PendingCustomerAcceptance or ServiceRequestStatuses.Disputed or ServiceRequestStatuses.ReworkRequired)
@@ -247,7 +247,6 @@ public sealed class ServiceCustomerHandlers(
                     foreach (var quotation in (await data.ListQuotationsAsync(requestId, true, token)).Where(q => QuotationStatuses.IsOpen(q.Status)))
                         await AfterSalesWorkflow.CloseQuotationAsync(data, quotation, QuotationStatuses.Cancelled, ItemStatuses.Declined, customerUserId, now, token);
                     await AfterSalesWorkflow.CloseTasksAsync(data, requestId, now, token);
-                    await FreeEntitlementAsync(request, now, token);
                     request.CancellationReason = why;
                     request.CancelledAt = now;
                     AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.Cancelled, customerUserId, why, now);
@@ -434,17 +433,6 @@ public sealed class ServiceCustomerHandlers(
 
     private async Task FinalizeAcceptedAsync(ServiceRequest request, Guid customerUserId, DateTimeOffset now, CancellationToken token)
     {
-        // A maintenance visit counts as used only now (never on silence, absence or a rejected result).
-        if (request.MaintenanceEntitlementId is { } entitlementId)
-        {
-            var entitlement = (await data.FindEntitlementAsync(entitlementId, true, token))!;
-            entitlement.Status = EntitlementStatuses.Consumed;
-            entitlement.ConsumedAt = now;
-            entitlement.UpdatedAt = now;
-            entitlement.Revision++;
-            AfterSalesHistory.Record(data, EventSubjects.Subscription, entitlement.SubscriptionId, "VISIT_CONSUMED", customerUserId, $"plan month {entitlement.PlanMonth}", now);
-        }
-
         // Reserved disaster support of the paid work becomes consumed support of the term that covered the incident.
         var claim = await data.FindClaimForRequestAsync(request.Id, true, token);
         var term = claim?.SubscriptionId is { } termId ? await data.FindSubscriptionAsync(termId, true, token) : null;
@@ -544,78 +532,14 @@ public sealed class ServiceCustomerHandlers(
         return result.Succeeded ? await GetAsync(customerUserId, requestId, cancellationToken) : result.As<ServiceRequestView>();
     }
 
-    // ================================================================== maintenance bookings
+    // ================================================================== one-time maintenance
 
-    /// <summary>
-    /// Books one included maintenance visit for a preferred time (a request, not a confirmed appointment). The time must be at least the
-    /// booking lead (default 7 days) ahead, not before the visit's plan-month period, and before the term ends; a missed month may be
-    /// booked later while the term is active. Visits never move to another term.
-    /// </summary>
-    public async Task<OperationResult<ServiceRequestView>> BookMaintenanceAsync(Guid customerUserId, Guid entitlementId, DateTimeOffset preferredStartsAt,
-        string? note, CancellationToken cancellationToken)
-    {
-        var entitlement = await data.FindEntitlementAsync(entitlementId, false, cancellationToken);
-        var term = entitlement is null ? null : await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken);
-        if (entitlement is null || term is null || term.CustomerUserId != customerUserId)
-            return Fail(AfterSalesErrorCodes.EntitlementNotFound, "Maintenance visit was not found.");
-        if (term.Status != SubscriptionStatuses.Active || term.ProjectId is null) return Fail(AfterSalesErrorCodes.InvalidState, "The maintenance plan is not active.");
-        if (entitlement.Status is not (EntitlementStatuses.Available or EntitlementStatuses.NotCompleted))
-            return Fail(AfterSalesErrorCodes.InvalidState, $"This visit is {entitlement.Status}.");
-        var start = preferredStartsAt.ToUniversalTime();
-        var check = await BookingProblemAsync(entitlement, term, start, cancellationToken);
-        if (check is not null) return check;
-        var installation = (await data.GetInstallationAsync(term.ProjectId.Value, cancellationToken))!;
-
-        var now = time.GetUtcNow();
-        var request = new ServiceRequest
-        {
-            Id = Guid.NewGuid(), RequestNumber = AfterSalesWorkflow.NewRequestNumber(now), Kind = ServiceRequestKinds.Maintenance, Status = ServiceRequestStatuses.Submitted,
-            CustomerUserId = customerUserId, ProjectId = installation.ProjectId, PropertySiteId = installation.PropertySiteId,
-            Description = Text.Trim(note, 2000) ?? $"Maintenance visit (plan month {entitlement.PlanMonth})", PreferredStartsAt = start,
-            MaintenanceEntitlementId = entitlementId, CreatedAt = now, UpdatedAt = now,
-        };
-        bool booked;
-        try
-        {
-            booked = await data.ExecuteInTransactionAsync<bool>(async token =>
-            {
-                var tracked = (await data.FindEntitlementAsync(entitlementId, true, token))!;
-                if (tracked.Status is not (EntitlementStatuses.Available or EntitlementStatuses.NotCompleted)) return (false, false);
-                data.Add(request);
-                tracked.Status = EntitlementStatuses.Booked;
-                tracked.CurrentRequestId = request.Id;
-                tracked.UpdatedAt = now;
-                tracked.Revision++;
-                // A booking answers the Sales follow-up of this visit.
-                if (await data.FindOpenTaskAsync(null, entitlementId, SalesTaskTypes.MaintenanceFollowUp, true, token) is { } followUp)
-                {
-                    followUp.Status = SalesTaskStatuses.Done;
-                    followUp.Outcome = FollowUpOutcomes.Booked;
-                    followUp.CompletedAt = now;
-                    followUp.UpdatedAt = now;
-                    followUp.Revision++;
-                }
-                AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "MAINTENANCE_BOOKED", customerUserId, $"plan month {tracked.PlanMonth}, preferred {start:O}", now);
-                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "MAINTENANCE_BOOKED",
-                    $"Maintenance booking {request.RequestNumber} needs a technician.", now, request.Id);
-                await data.SaveChangesAsync(token);
-                return (true, true);
-            }, cancellationToken);
-        }
-        catch (PersistenceConflictException)
-        {
-            booked = false;   // the unique "one live booking per visit" index or the entitlement revision caught a parallel booking
-        }
-        if (!booked) return Fail(AfterSalesErrorCodes.InvalidState, "This visit was booked meanwhile.");
-        return OperationResult<ServiceRequestView>.Ok(await views.RequestAsync(request, forStaff: false, cancellationToken));
-    }
-
-    /// <summary>Changes the preferred time of a maintenance booking (same rules as booking; at least the change lead before a planned visit).</summary>
+    /// <summary>Changes the preferred time of a one-time maintenance (booking lead; at least the change lead before a planned visit).</summary>
     public async Task<OperationResult<ServiceRequestView>> RescheduleMaintenanceAsync(Guid customerUserId, Guid requestId, DateTimeOffset preferredStartsAt,
         CancellationToken cancellationToken)
     {
         var request = await OwnedAsync(customerUserId, requestId, cancellationToken);
-        if (request is null || request.Kind == ServiceRequestKinds.Fault) return NotFound();
+        if (request is null || request.Kind != ServiceRequestKinds.OneTimeMaintenance) return NotFound();
         if (request.Status is not (ServiceRequestStatuses.Submitted or ServiceRequestStatuses.Scheduled or ServiceRequestStatuses.ReadyForWork))
             return Fail(AfterSalesErrorCodes.InvalidState, "This appointment can no longer be changed online.");
         var start = preferredStartsAt.ToUniversalTime();
@@ -624,13 +548,7 @@ public sealed class ServiceCustomerHandlers(
         var scheduled = (await data.ListVisitsAsync(requestId, false, cancellationToken)).FirstOrDefault(v => v.Status == VisitStatuses.Scheduled);
         if (scheduled is not null && scheduled.StartsAt < now.AddHours(policy.Get(AfterSalesSettingKeys.AppointmentChangeLeadHours)))
             return Fail(AfterSalesErrorCodes.ChangeTooLate, $"Appointments can be changed online until {policy.Get(AfterSalesSettingKeys.AppointmentChangeLeadHours)} hours before the start.");
-        if (request.MaintenanceEntitlementId is { } entitlementId)
-        {
-            var entitlement = (await data.FindEntitlementAsync(entitlementId, false, cancellationToken))!;
-            var term = (await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken))!;
-            if (await BookingProblemAsync(entitlement, term, start, cancellationToken) is { } problem) return problem;
-        }
-        else if (!AfterSalesRules.RespectsLead(start, now, policy.Get(AfterSalesSettingKeys.MaintenanceBookingLeadDays)))
+        if (!AfterSalesRules.RespectsLead(start, now, policy.Get(AfterSalesSettingKeys.MaintenanceBookingLeadDays)))
         {
             return Fail(AfterSalesErrorCodes.BookingTooSoon, $"Book at least {policy.Get(AfterSalesSettingKeys.MaintenanceBookingLeadDays)} days ahead.");
         }
@@ -641,39 +559,13 @@ public sealed class ServiceCustomerHandlers(
             tracked.PreferredStartsAt = start;
             AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "APPOINTMENT_CHANGED", customerUserId, $"new preferred start {start:O}", now);
             // A planned visit is replanned by a Manager for the new time.
-            var back = tracked.Kind == ServiceRequestKinds.Maintenance ? ServiceRequestStatuses.Submitted
-                : tracked.Status == ServiceRequestStatuses.Scheduled ? ServiceRequestStatuses.ReadyForWork : tracked.Status;
+            var back = tracked.Status == ServiceRequestStatuses.Scheduled ? ServiceRequestStatuses.ReadyForWork : tracked.Status;
             AfterSalesWorkflow.Move(data, tracked, back, customerUserId, "rescheduled", now);
             await data.SaveChangesAsync(token);
             return (OperationResult<bool>.Ok(true), true);
         }, cancellationToken);
         return result.Succeeded ? await GetAsync(customerUserId, requestId, cancellationToken) : result.As<ServiceRequestView>();
     }
-
-    private async Task<OperationResult<ServiceRequestView>?> BookingProblemAsync(MaintenanceEntitlement entitlement, ServiceSubscription term, DateTimeOffset start,
-        CancellationToken token)
-    {
-        var policy = await policies.GetAsync(token);
-        var lead = policy.Get(AfterSalesSettingKeys.MaintenanceBookingLeadDays);
-        if (!AfterSalesRules.RespectsLead(start, time.GetUtcNow(), lead)) return Fail(AfterSalesErrorCodes.BookingTooSoon, $"Book at least {lead} days ahead.");
-        var latest = entitlement.ExtendedUntil ?? term.EndsAt!.Value;
-        if (start < entitlement.PeriodStartsAt || start >= latest)
-            return Fail(AfterSalesErrorCodes.OutsidePeriod, $"This visit can be booked from {entitlement.PeriodStartsAt:O} until the plan ends ({latest:O}).");
-        return null;
-    }
-
-    private async Task FreeEntitlementAsync(ServiceRequest request, DateTimeOffset now, CancellationToken token)
-    {
-        if (request.MaintenanceEntitlementId is not { } entitlementId) return;
-        var entitlement = (await data.FindEntitlementAsync(entitlementId, true, token))!;
-        if (entitlement.CurrentRequestId != request.Id) return;
-        entitlement.Status = EntitlementStatuses.Available;
-        entitlement.CurrentRequestId = null;
-        entitlement.UpdatedAt = now;
-        entitlement.Revision++;
-    }
-
-    // ================================================================== one-time maintenance
 
     /// <summary>
     /// Asks for a single paid maintenance (no subscription needed; never uses subscription visits).
@@ -711,7 +603,7 @@ public sealed class ServiceCustomerHandlers(
                 AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(Identity.Constants.RoleCodes.Admin, token), "INSPECTION_NEEDED",
                     $"{request.RequestNumber}: one-time maintenance requested; schedule an inspection.", now, request.Id);
             else
-                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceQuotation, customerUserId, request.Id, null, "Price the one-time maintenance.", now, token);
+                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceQuotation, customerUserId, request.Id, "Price the one-time maintenance.", now, token);
             await data.SaveChangesAsync(token);
             return (true, true);
         }, cancellationToken);

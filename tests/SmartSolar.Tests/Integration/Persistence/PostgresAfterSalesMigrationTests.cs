@@ -64,7 +64,27 @@ public sealed class PostgresAfterSalesMigrationTests
         await using var database = await PostgresTestDatabase.CreateAsync();
         await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
         var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));
+        // A historical installation-wide disaster term paid in a service-only checkout, seeded as the data it left (no installation-wide package, and no
+        // periodic maintenance since FinalSchemaCleanup 2026-12-12, can be bought any more; per-panel data would trip a later migration's Down guard first).
+        var term = await ctx.LegacyInstallationTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));
+        await using (var seed = database.NewContext())
+        {
+            var paid = await seed.PaymentAttempts.AsNoTracking().SingleAsync(a => a.ContractId == h.ContractId && a.Status == SmartSolar.Modules.Payments.PaymentStatuses.Paid);
+            paid.Id = Guid.NewGuid();
+            paid.ContractId = null;
+            paid.OrderCode += 1;
+            paid.ProviderReference = $"FT-SERVICE-{paid.OrderCode}";
+            paid.Amount = term.Price;
+            paid.AmountPaid = term.Price;
+            seed.PaymentAttempts.Add(paid);
+            seed.PaymentAttemptItems.Add(new SmartSolar.Modules.Payments.PaymentAttemptItem
+            {
+                Id = Guid.NewGuid(), PaymentAttemptId = paid.Id, ItemType = SmartSolar.Modules.Payments.PaymentItemTypes.DisasterPackage, SubscriptionId = term.Id,
+                Amount = term.Price, Status = SmartSolar.Modules.Payments.PaymentItemStatuses.Settled,
+            });
+            await seed.SaveChangesAsync();
+        }
+        Assert.Equal(SubscriptionStatuses.Active, term.Status);
         await database.RewindToSchemaAsync(PostgresTestDatabase.LastReversibleMigration);
         await using var db = database.NewContext();
         // Later migrations (commune reference points, quotation automation, M-1..M-4) are rolled back first, each in its own transaction;

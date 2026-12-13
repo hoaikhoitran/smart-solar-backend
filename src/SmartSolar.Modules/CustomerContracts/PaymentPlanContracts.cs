@@ -11,9 +11,6 @@ public sealed record ContractListRow(Guid ContractId, string ContractNumber, int
     string? CustomerPhone, Guid SurveyRequestId, Guid? PropertySiteId, string? PropertyName, Guid QuotationId, decimal TotalAmount, Guid? ProjectId,
     string? ProjectStatus, DateTimeOffset CreatedAt, DateTimeOffset? PaidAt);
 
-/// <summary>Filters of the collection case list.</summary>
-public sealed record CollectionCaseFilter(string? Status = null, bool OpenOnly = false, Guid? CustomerUserId = null, Guid? ContractId = null);
-
 /// <summary>Persistence of the 30/70 plan (installments, paper signature, collection, access audit) — part of <see cref="IContractUnitOfWork"/>.</summary>
 public interface IPaymentPlanStore
 {
@@ -64,15 +61,13 @@ public interface IPaymentPlanStore
     Task<(IReadOnlyList<CustomerContract> Rows, int Total)> PageByTechnicalReviewStatusAsync(string status, int skip, int take, CancellationToken cancellationToken,
         bool awaitingCountersignature = false);
 
-    Task<ContractCollectionCase?> FindCollectionCaseAsync(Guid caseId, bool track, CancellationToken cancellationToken);
-    Task<ContractCollectionCase?> FindOpenCollectionCaseAsync(Guid installmentId, bool track, CancellationToken cancellationToken);
-    Task<IReadOnlyList<ContractCollectionCase>> GetCollectionCasesAsync(Guid contractId, CancellationToken cancellationToken);
-    Task<IReadOnlyList<ContractCollectionActivity>> GetCollectionActivitiesAsync(Guid caseId, CancellationToken cancellationToken);
-    Task<(IReadOnlyList<ContractCollectionCase> Rows, int Total)> PageCollectionCasesAsync(CollectionCaseFilter filter, int skip, int take, CancellationToken cancellationToken);
-    /// <summary>DUE installments whose deadline passed (strictly before <paramref name="now"/>) and that have no open collection case.</summary>
-    Task<IReadOnlyList<Guid>> ListOverdueInstallmentsWithoutCaseAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken);
-    void AddCollectionCase(ContractCollectionCase collectionCase);
-    void AddCollectionActivity(ContractCollectionActivity activity);
+    /// <summary>DUE installments whose deadline passed (strictly before <paramref name="now"/>) and whose customer was not told yet (no overdue notice).</summary>
+    Task<IReadOnlyList<Guid>> ListOverdueInstallmentsNotNotifiedAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken);
+    /// <summary>
+    /// Atomically claims the once-only overdue notice of an installment: sets <c>overdue_notified_at</c> only while it is null and the installment is still
+    /// DUE and past its deadline (one conditional UPDATE). True when this call claimed it; false when another sweep did, or it was paid meanwhile.
+    /// </summary>
+    Task<bool> TryClaimOverdueNoticeAsync(Guid installmentId, DateTimeOffset now, CancellationToken cancellationToken);
 
     void AddAccessAudit(ContractAccessAudit audit);
     Task<(IReadOnlyList<ContractListRow> Rows, int Total)> PageContractsAsync(ContractListFilter filter, int skip, int take, CancellationToken cancellationToken);

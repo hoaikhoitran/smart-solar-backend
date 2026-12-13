@@ -145,8 +145,6 @@ public sealed class InstallationLifecycleE2ETests
         Assert.True(assigned.Succeeded, assigned.Message);
         Assert.True((await installs.AcceptAssignmentAsync(installer.Id, project.ProjectId, null, None)).Succeeded);
 
-        // No checklist / legal documents to record before the start (2026-12-12).
-        Assert.Empty((await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Checklist);
 
         await InstallationTests.StartAsync(ctx, project.ProjectId, installer.Id);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, project.ProjectId, installer.Id);

@@ -50,7 +50,6 @@ public static class InstallationWorkflowModuleExtensions
         services.AddScoped<SmartSolar.Modules.CustomerContracts.InstallmentPaymentHandlers>();
         services.AddScoped<SmartSolar.Modules.CustomerContracts.PaperSignatureHandlers>();
         services.AddScoped<SmartSolar.Modules.CustomerContracts.ContractDirectoryHandlers>();
-        services.AddScoped<SmartSolar.Modules.CustomerContracts.CollectionHandlers>();
         services.AddScoped<SmartSolar.Modules.CustomerContracts.IFinanceOverviewQueries, FinanceOverviewQueries>();
         services.AddScoped<SmartSolar.Modules.CustomerContracts.FinanceOverview>();
         // Technician-led on-site sales (2026-11-18): the technician opens the payment of the agreed quotation; the verified payment creates the contract.

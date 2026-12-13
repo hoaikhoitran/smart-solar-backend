@@ -36,7 +36,7 @@ public sealed record StaffSubscriptionView(
     string PaymentSource, bool PaymentVerified, StaffSubscriptionPaymentView? Payment,
     IReadOnlyList<int> VisitMonths, IReadOnlyList<string> CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit, decimal? TermLimit,
     decimal SupportReserved, decimal SupportConsumed, decimal? SupportAvailable,
-    IReadOnlyList<StaffCoveredPanelView> CoveredPanels, IReadOnlyList<EntitlementView>? Entitlements);
+    IReadOnlyList<StaffCoveredPanelView> CoveredPanels);
 
 /// <summary>
 /// Read-only customer subscription visibility for Manager/Admin (2026-12-10). Separate from the customer-scoped handlers (no ownership shortcut) and it
@@ -55,7 +55,7 @@ public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Schedu
         var (rows, total) = await data.PageStaffSubscriptionsAsync(new SubscriptionFilter(customerUserId, contractId, projectId, assetId, k, st),
             page.Skip, page.PageSize, cancellationToken);
         var panels = await PanelsAsync(rows.Select(r => r.Subscription).ToList(), cancellationToken);
-        var views = rows.Select(r => View(r, panels[r.Subscription.Id].ToList(), null)).ToList();
+        var views = rows.Select(r => View(r, panels[r.Subscription.Id].ToList())).ToList();
         return OperationResult<PagedResult<StaffSubscriptionView>>.Ok(page.Result(views, total));
     }
 
@@ -65,12 +65,7 @@ public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Schedu
         if (row is null)
             return OperationResult<StaffSubscriptionView>.Fail(AfterSalesErrorCodes.SubscriptionNotFound, "The service subscription was not found.");
         var panels = await PanelsAsync([row.Subscription], cancellationToken);
-        var entitlements = row.Subscription.Kind == ServicePackageKinds.Maintenance
-            ? (await data.ListEntitlementsAsync(row.Subscription.Id, false, cancellationToken))
-                .Select(e => new EntitlementView(e.Id, e.PlanMonth, L(e.PeriodStartsAt), L(e.PeriodEndsAt), e.Status, e.CurrentRequestId, L(e.ExtendedUntil),
-                    L(e.ConsumedAt))).ToList()
-            : null;
-        return OperationResult<StaffSubscriptionView>.Ok(View(row, panels[row.Subscription.Id].ToList(), entitlements));
+        return OperationResult<StaffSubscriptionView>.Ok(View(row, panels[row.Subscription.Id].ToList()));
     }
 
     /// <summary>Allocations and their assets for every subscription at once (two queries).</summary>
@@ -84,7 +79,7 @@ public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Schedu
             : new StaffCoveredPanelView(a.Id, a.InstalledAssetId, a.UnitCount, null, null, null, false, "UNKNOWN", null, null));
     }
 
-    private StaffSubscriptionView View(StaffSubscriptionRow r, IReadOnlyList<StaffCoveredPanelView> panels, IReadOnlyList<EntitlementView>? entitlements)
+    private StaffSubscriptionView View(StaffSubscriptionRow r, IReadOnlyList<StaffCoveredPanelView> panels)
     {
         var s = r.Subscription;
         var bundled = s.ContractServicePackageId is not null;
@@ -101,7 +96,7 @@ public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Schedu
             s.CustomerUserId, r.CustomerName, r.CustomerEmail, s.ContractId, r.ContractNumber, s.ProjectId,
             bundled ? SubscriptionPaymentSources.ContractBundle : SubscriptionPaymentSources.PackageCheckout, verified, bundled ? null : payment,
             AfterSalesRules.ParseMonths(s.VisitMonths), AfterSalesRules.ParseList(s.CoveredDisasterTypes), s.CoveragePercent, s.PerIncidentLimit, s.TermLimit,
-            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, panels, entitlements);
+            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, panels);
     }
 
     private DateTimeOffset L(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, calendar.TimeZone);

@@ -9,9 +9,6 @@ public sealed record OfficialDocumentRequest(int Revision, Guid FileId, string? 
 /// <summary>decision: APPROVE or REJECT (reason required).</summary>
 public sealed record ContractReviewRequest(int Revision, string? Decision, string? Reason);
 
-/// <summary>officialDocumentSha256 identifies which published PDF the customer printed and signed.</summary>
-public sealed record SignedDocumentRequest(Guid FileId, string? OfficialDocumentSha256);
-
 /// <summary>
 /// Staff upload of the scan of the physically signed paper contract: the VERIFIED <c>SIGNED_CONTRACT</c> PDF the caller registered, the SHA-256 of
 /// the official PDF that was printed and signed, and optionally the date written on the paper (<c>yyyy-MM-dd</c>) and a note (≤ 300).

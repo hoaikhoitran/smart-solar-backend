@@ -14,7 +14,9 @@ public sealed record MoneyBucket(string Key, int Count, decimal Amount);
 /// pending cash choices, REVIEW_REQUIRED money (and historical REFUND_REQUIRED rows) are never counted as collected; they appear as unapplied. There is
 /// no refund figure: SmartSolar does not refund in the application (2026-12-12).</item>
 /// <item>Period time of a payment: PayOS provider transaction time, CASH confirmation time.</item>
-/// <item>Outstanding = Σ installments not PAID of live 30/70 contracts (PENDING balance included); due now = DUE installments; overdue = DUE past due_at.</item>
+/// <item>Outstanding = Σ installments not PAID of live 30/70 contracts (PENDING balance included); due now = DUE installments; overdue = DUE past due_at.
+/// <see cref="OverdueInstallments"/> counts every overdue installment; <see cref="OverdueCustomersNotified"/> how many of them the customer was already
+/// told about (overdue_notified_at). Collection cases were retired on 2026-12-13: overdue balances are followed up outside the application.</item>
 /// <item>Zone filter: the installation project's operational zone (contracts without a project are excluded when a zone is given).</item>
 /// <item><see cref="CollectedByComponent"/> (period, 2026-11-25): every settled installment line split by the contract's frozen allocation into INSTALLATION,
 /// BUNDLED_MAINTENANCE_PACKAGES and BUNDLED_DISASTER_PROTECTION_PACKAGES (Σ = deposits + balances collected; a contract without packages is all
@@ -30,7 +32,7 @@ public sealed record FinanceOverviewView(
     MoneyBucket Outstanding, MoneyBucket OutstandingDueNow,
     MoneyBucket AwaitingAcceptance, MoneyBucket AcceptedUnpaid, MoneyBucket FullyPaid,
     IReadOnlyList<MoneyBucket> ContractsByStage,
-    IReadOnlyList<MoneyBucket> OpenCollectionCasesByStatus, MoneyBucket Negotiations, MoneyBucket Escalations,
+    MoneyBucket OverdueInstallments, int OverdueCustomersNotified,
     // ---- period
     MoneyBucket DepositsCollected, MoneyBucket BalancesCollected, IReadOnlyList<MoneyBucket> InstallmentsCollectedByMethod,
     MoneyBucket LegacyContractPaymentsCollected, MoneyBucket Unapplied,

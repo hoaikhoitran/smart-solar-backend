@@ -464,6 +464,5 @@ public sealed class InstallationMaterialConsumptionTests
         Assert.Equal(installmentsBefore, installments.Select(i => i.Amount).ToList());
         Assert.Equal(contract.TotalAmount, installments.Sum(i => i.Amount));                                           // deposit + balance = total
         Assert.All(installments, i => Assert.Equal(i.Amount, i.PaidAmount));
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
     }
 }

@@ -18,7 +18,7 @@ public static class InstallmentKinds
 }
 
 /// <summary>
-/// Installment lifecycle (separate from the contract, installation and collection lifecycles). Overdue is derived (<c>DUE</c> and now &gt; due_at),
+/// Installment lifecycle (separate from the contract and installation lifecycles). Overdue is derived (<c>DUE</c> and now &gt; due_at),
 /// never stored as a payment state.
 /// </summary>
 public static class InstallmentStatuses
@@ -56,6 +56,11 @@ public sealed class ContractInstallment
     public Guid? CurrentPaymentAttemptId { get; set; }
     /// <summary>The verified attempt that settled it.</summary>
     public Guid? SettledPaymentAttemptId { get; set; }
+    /// <summary>
+    /// When the customer was told that this installment is overdue (2026-12-13, replaces the retired collection case as the once-only guard): set by the
+    /// overdue sweep in the same transaction as the notification, only while it is still null, so one overdue installment is notified exactly once.
+    /// </summary>
+    public DateTimeOffset? OverdueNotifiedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public int Revision { get; set; }
@@ -109,81 +114,6 @@ public sealed class ContractSignedPage
     public DateTimeOffset? ReplacedAt { get; set; }
 }
 
-/// <summary>Collection follow-up of an overdue installment. Business workflow only: never extends the due date, never moves money or assets.</summary>
-public static class CollectionCaseStatuses
-{
-    /// <summary>Detected overdue; derived state of the installment (kept for reporting completeness).</summary>
-    public const string Overdue = "OVERDUE";
-    /// <summary>Opened by the overdue sweep: Sales must contact the customer.</summary>
-    public const string SalesContactRequired = "SALES_CONTACT_REQUIRED";
-    public const string Contacted = "CONTACTED";
-    public const string NegotiationInProgress = "NEGOTIATION_IN_PROGRESS";
-    /// <summary>A payment agreement was recorded (promised date). The contractual due date is NOT changed.</summary>
-    public const string AgreementRecorded = "AGREEMENT_RECORDED";
-    public const string EscalatedToManager = "ESCALATED_TO_MANAGER";
-    /// <summary>A Manager asked for legal review. The system never takes a legal decision.</summary>
-    public const string LegalReviewRequired = "LEGAL_REVIEW_REQUIRED";
-    public const string Resolved = "RESOLVED";
-    public static readonly IReadOnlyList<string> All =
-        [Overdue, SalesContactRequired, Contacted, NegotiationInProgress, AgreementRecorded, EscalatedToManager, LegalReviewRequired, Resolved];
-    public static bool IsOpen(string status) => status != Resolved;
-}
-
-public static class CollectionActivityKinds
-{
-    public const string Opened = "OPENED";
-    public const string Contact = "CONTACT";
-    public const string Negotiation = "NEGOTIATION";
-    public const string Agreement = "AGREEMENT";
-    public const string Note = "NOTE";
-    public const string Escalate = "ESCALATE";
-    public const string LegalReview = "LEGAL_REVIEW";
-    public const string Resolve = "RESOLVE";
-    /// <summary>The installment was paid: the case closes automatically.</summary>
-    public const string PaidResolved = "PAID";
-    /// <summary>Kinds Sales / Manager / Admin record with <c>POST /api/collections/{id}/activities</c>.</summary>
-    public static readonly IReadOnlyList<string> Recordable = [Contact, Negotiation, Agreement, Note];
-    public static readonly IReadOnlyList<string> All = [Opened, Contact, Negotiation, Agreement, Note, Escalate, LegalReview, Resolve, PaidResolved];
-}
-
-public sealed class ContractCollectionCase
-{
-    public Guid Id { get; set; }
-    public Guid ContractId { get; set; }
-    public Guid InstallmentId { get; set; }
-    public Guid CustomerUserId { get; set; }
-    public string Status { get; set; } = null!;
-    public DateTimeOffset OpenedAt { get; set; }
-    /// <summary>Snapshot of the contractual due date when the case was opened (never changed by the case).</summary>
-    public DateTimeOffset DueAt { get; set; }
-    public decimal AmountDue { get; set; }
-    /// <summary>The latest promised payment date recorded with an agreement (information only).</summary>
-    public DateOnly? PromisedPaymentDate { get; set; }
-    public DateTimeOffset? ResolvedAt { get; set; }
-    public Guid? ResolvedByUserId { get; set; }
-    public string? Resolution { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
-    public int Revision { get; set; }
-}
-
-public sealed class ContractCollectionActivity
-{
-    public Guid Id { get; set; }
-    public Guid CaseId { get; set; }
-    public string Kind { get; set; } = null!;
-    public string? FromStatus { get; set; }
-    public string? ToStatus { get; set; }
-    /// <summary>The acting user; null for the system (overdue sweep, automatic resolution on payment).</summary>
-    public Guid? ActorUserId { get; set; }
-    public string? ActorRole { get; set; }
-    public string? Channel { get; set; }
-    public string? Summary { get; set; }
-    public DateOnly? PromisedPaymentDate { get; set; }
-    /// <summary>JSON array of VERIFIED COLLECTION_EVIDENCE file ids.</summary>
-    public string? EvidenceFileIds { get; set; }
-    public DateTimeOffset OccurredAt { get; set; }
-}
-
 /// <summary>Read audit of contracts and their signed pages (who looked at what, when). Rows are never updated or deleted.</summary>
 public sealed class ContractAccessAudit
 {
@@ -202,7 +132,7 @@ public static class ContractAccessActions
     public const string Detail = "DETAIL";
     public const string PageUrl = "PAGE_URL";
     public const string DocumentUrl = "DOCUMENT_URL";
-    /// <summary>Photo of a technician cash receipt (2026-11-27).</summary>
+    /// <summary>HISTORY ONLY: photo of a technician cash receipt (2026-11-27; receipts removed 2026-12-13). Stored audit rows keep this value.</summary>
     public const string CashReceiptUrl = "CASH_RECEIPT_URL";
     /// <summary>Image of an in-app handwritten contract signature (Business V3).</summary>
     public const string SignatureUrl = "SIGNATURE_URL";
@@ -228,8 +158,5 @@ public static class PaymentPlanErrorCodes
     public const string PageOutOfRange = "CONTRACT_SIGNED_PAGE_OUT_OF_RANGE";
     public const string SignatureFinalized = "CONTRACT_SIGNATURE_ALREADY_FINALIZED";
     public const string AmountNotSupported = "CONTRACT_PAYMENT_PLAN_AMOUNT_NOT_SUPPORTED";
-    public const string CollectionNotFound = "COLLECTION_CASE_NOT_FOUND";
-    public const string CollectionClosed = "COLLECTION_CASE_CLOSED";
-    public const string CollectionInvalidTransition = "COLLECTION_INVALID_TRANSITION";
     public const string StaleRevision = "CONTRACT_STALE_REVISION";
 }

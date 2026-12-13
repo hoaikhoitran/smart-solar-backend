@@ -81,7 +81,6 @@ public sealed class PostgresAfterSalesRemediationTests
         Assert.Equal(1, await check.PaymentAttemptItems.CountAsync(i => i.QuotationId == q.QuotationId && i.Status == PaymentItemStatuses.Settled));
         Assert.Equal(QuotationStatuses.Paid, (await check.ServiceQuotations.SingleAsync(x => x.Id == q.QuotationId)).Status);
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await check.ServiceRequests.SingleAsync(r => r.Id == requestId)).Status);
-        Assert.Equal(0, await check.RefundRecords.CountAsync());
     }
 
     [PostgresFact]

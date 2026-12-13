@@ -197,41 +197,6 @@ public sealed class ServiceCoverageAllocationConfiguration : IEntityTypeConfigur
     }
 }
 
-public sealed class MaintenanceEntitlementConfiguration : IEntityTypeConfiguration<MaintenanceEntitlement>
-{
-    public void Configure(EntityTypeBuilder<MaintenanceEntitlement> builder)
-    {
-        builder.ToTable("maintenance_entitlement", t =>
-        {
-            t.HasCheckConstraint("ck_maintenance_entitlement_status", $"status IN ({AfterSalesSql.In(EntitlementStatuses.All)})");
-            t.HasCheckConstraint("ck_maintenance_entitlement_period", "plan_month >= 1 AND period_ends_at > period_starts_at");
-            t.HasCheckConstraint("ck_maintenance_entitlement_consumed", $"(status = '{EntitlementStatuses.Consumed}') = (consumed_at IS NOT NULL)");
-        });
-        builder.HasKey(x => x.Id);
-        builder.Property(x => x.Id).HasColumnName("id");
-        builder.Property(x => x.SubscriptionId).HasColumnName("subscription_id").IsRequired();
-        builder.Property(x => x.PlanMonth).HasColumnName("plan_month").IsRequired();
-        builder.Property(x => x.PeriodStartsAt).HasColumnName("period_starts_at").IsRequired();
-        builder.Property(x => x.PeriodEndsAt).HasColumnName("period_ends_at").IsRequired();
-        builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(30).IsRequired();
-        builder.Property(x => x.CurrentRequestId).HasColumnName("current_request_id");
-        builder.Property(x => x.ExtendedUntil).HasColumnName("extended_until");
-        builder.Property(x => x.NotifiedAt).HasColumnName("notified_at");
-        builder.Property(x => x.FollowUpCreatedAt).HasColumnName("follow_up_created_at");
-        builder.Property(x => x.ConsumedAt).HasColumnName("consumed_at");
-        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
-        builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
-        builder.HasIndex(x => new { x.SubscriptionId, x.PlanMonth }).IsUnique().HasDatabaseName("ux_maintenance_entitlement_subscription_month");
-        builder.HasIndex(x => new { x.Status, x.PeriodStartsAt }).HasDatabaseName("ix_maintenance_entitlement_status_period");
-        builder.HasOne<ServiceSubscription>().WithMany().HasForeignKey(x => x.SubscriptionId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_maintenance_entitlement_subscription");
-        // Cycle with service_request.maintenance_entitlement_id: the entitlement exists first, the request is added and linked in
-        // the same transaction; both columns are nullable, so neither row blocks the other.
-        builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.CurrentRequestId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_maintenance_entitlement_current_request");
-    }
-}
-
 public sealed class ServiceRequestConfiguration : IEntityTypeConfiguration<ServiceRequest>
 {
     public void Configure(EntityTypeBuilder<ServiceRequest> builder)
@@ -240,8 +205,6 @@ public sealed class ServiceRequestConfiguration : IEntityTypeConfiguration<Servi
         {
             t.HasCheckConstraint("ck_service_request_kind", $"kind IN ({AfterSalesSql.In(ServiceRequestKinds.All)})");
             t.HasCheckConstraint("ck_service_request_status", $"status IN ({AfterSalesSql.In(ServiceRequestStatuses.All)})");
-            t.HasCheckConstraint("ck_service_request_maintenance_link",
-                $"(kind = '{ServiceRequestKinds.Maintenance}') = (maintenance_entitlement_id IS NOT NULL)");
             t.HasCheckConstraint("ck_service_request_cancelled", $"status <> '{ServiceRequestStatuses.Cancelled}' OR cancelled_at IS NOT NULL");
             t.HasCheckConstraint("ck_service_request_repair_warranty",
                 "(repair_warranty_starts_at IS NULL) = (repair_warranty_ends_at IS NULL) AND (repair_warranty_ends_at IS NULL OR repair_warranty_ends_at > repair_warranty_starts_at)");
@@ -261,7 +224,6 @@ public sealed class ServiceRequestConfiguration : IEntityTypeConfiguration<Servi
         builder.Property(x => x.WithinInstallationWarranty).HasColumnName("within_installation_warranty").IsRequired();
         builder.Property(x => x.WarrantySourceRequestId).HasColumnName("warranty_source_request_id");
         builder.Property(x => x.WithinRepairWarranty).HasColumnName("within_repair_warranty").IsRequired();
-        builder.Property(x => x.MaintenanceEntitlementId).HasColumnName("maintenance_entitlement_id");
         builder.Property(x => x.OriginRequestId).HasColumnName("origin_request_id");
         builder.Property(x => x.DuplicateOfRequestId).HasColumnName("duplicate_of_request_id");
         builder.Property(x => x.Outcome).HasColumnName("outcome").HasMaxLength(30);
@@ -282,11 +244,6 @@ public sealed class ServiceRequestConfiguration : IEntityTypeConfiguration<Servi
         builder.HasIndex(x => new { x.ProjectId, x.Status }).HasDatabaseName("ix_service_request_project_status");
         builder.HasIndex(x => new { x.CustomerUserId, x.CreatedAt }).HasDatabaseName("ix_service_request_customer_created_at");
         builder.HasIndex(x => new { x.Status, x.UpdatedAt }).HasDatabaseName("ix_service_request_status_updated_at");
-        // One live booking per maintenance visit entitlement (no visit can be booked twice at the same time).
-        builder.HasIndex(x => x.MaintenanceEntitlementId).IsUnique()
-            .HasFilter($"maintenance_entitlement_id IS NOT NULL AND status NOT IN ('{ServiceRequestStatuses.Completed}', '{ServiceRequestStatuses.NotCompleted}', "
-                + $"'{ServiceRequestStatuses.Cancelled}', '{ServiceRequestStatuses.ClosedDuplicate}')")
-            .HasDatabaseName("ux_service_request_live_entitlement");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_request_customer");
         builder.HasOne<InstallationProject>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict)
@@ -295,8 +252,6 @@ public sealed class ServiceRequestConfiguration : IEntityTypeConfiguration<Servi
             .HasConstraintName("fk_service_request_property_site");
         builder.HasOne<InstalledAsset>().WithMany().HasForeignKey(x => x.SuspectedAssetId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_request_suspected_asset");
-        builder.HasOne<MaintenanceEntitlement>().WithMany().HasForeignKey(x => x.MaintenanceEntitlementId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_service_request_entitlement");
         builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.WarrantySourceRequestId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_service_request_warranty_source");
         builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.OriginRequestId).OnDelete(DeleteBehavior.Restrict)
@@ -579,7 +534,6 @@ public sealed class SalesTaskConfiguration : IEntityTypeConfiguration<SalesTask>
         builder.Property(x => x.TaskType).HasColumnName("task_type").HasMaxLength(30).IsRequired();
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
         builder.Property(x => x.RequestId).HasColumnName("request_id");
-        builder.Property(x => x.EntitlementId).HasColumnName("entitlement_id");
         builder.Property(x => x.CustomerUserId).HasColumnName("customer_user_id").IsRequired();
         builder.Property(x => x.AssignedSalesUserId).HasColumnName("assigned_sales_user_id");
         builder.Property(x => x.ClaimedAt).HasColumnName("claimed_at");
@@ -592,77 +546,16 @@ public sealed class SalesTaskConfiguration : IEntityTypeConfiguration<SalesTask>
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
         builder.HasIndex(x => new { x.Status, x.CreatedAt }).HasDatabaseName("ix_sales_task_status_created_at");
         builder.HasIndex(x => new { x.AssignedSalesUserId, x.Status }).HasDatabaseName("ix_sales_task_assignee_status");
-        // One open task of a type per request / per maintenance visit (the queue never shows the same work twice).
+        // One open task of a type per request (the queue never shows the same work twice).
         builder.HasIndex(x => new { x.RequestId, x.TaskType }).IsUnique()
             .HasFilter($"request_id IS NOT NULL AND status IN ('{SalesTaskStatuses.Open}', '{SalesTaskStatuses.Claimed}', '{SalesTaskStatuses.InProgress}')")
             .HasDatabaseName("ux_sales_task_open_request");
-        builder.HasIndex(x => new { x.EntitlementId, x.TaskType }).IsUnique()
-            .HasFilter($"entitlement_id IS NOT NULL AND status IN ('{SalesTaskStatuses.Open}', '{SalesTaskStatuses.Claimed}', '{SalesTaskStatuses.InProgress}')")
-            .HasDatabaseName("ux_sales_task_open_entitlement");
         builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.RequestId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_request");
-        builder.HasOne<MaintenanceEntitlement>().WithMany().HasForeignKey(x => x.EntitlementId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_sales_task_entitlement");
         builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_customer");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AssignedSalesUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_sales_task_assignee");
-    }
-}
-
-public sealed class RefundRecordConfiguration : IEntityTypeConfiguration<RefundRecord>
-{
-    public void Configure(EntityTypeBuilder<RefundRecord> builder)
-    {
-        builder.ToTable("refund_record", t =>
-        {
-            t.HasCheckConstraint("ck_refund_record_status", $"status IN ({AfterSalesSql.In(RefundStatuses.All)})");
-            t.HasCheckConstraint("ck_refund_record_amounts", "original_amount >= 0 AND (approved_amount IS NULL OR approved_amount BETWEEN 0 AND original_amount)");
-            t.HasCheckConstraint("ck_refund_record_refunded",
-                $"status <> '{RefundStatuses.Refunded}' OR (refunded_at IS NOT NULL AND recorded_by_user_id IS NOT NULL AND approved_amount IS NOT NULL AND approved_by_user_id IS NOT NULL)");
-        });
-        builder.HasKey(x => x.Id);
-        builder.Property(x => x.Id).HasColumnName("id");
-        builder.Property(x => x.CustomerUserId).HasColumnName("customer_user_id").IsRequired();
-        builder.Property(x => x.PaymentAttemptId).HasColumnName("payment_attempt_id");
-        builder.Property(x => x.SubscriptionId).HasColumnName("subscription_id");
-        builder.Property(x => x.QuotationId).HasColumnName("quotation_id");
-        builder.Property(x => x.RequestId).HasColumnName("request_id");
-        builder.Property(x => x.OriginalAmount).HasColumnName("original_amount").HasPrecision(18, 2).IsRequired();
-        builder.Property(x => x.ApprovedAmount).HasColumnName("approved_amount").HasPrecision(18, 2);
-        builder.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(1000).IsRequired();
-        builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
-        builder.Property(x => x.ApprovedByUserId).HasColumnName("approved_by_user_id");
-        builder.Property(x => x.ApprovedAt).HasColumnName("approved_at");
-        builder.Property(x => x.DecisionNote).HasColumnName("decision_note").HasMaxLength(1000);
-        builder.Property(x => x.RecordedByUserId).HasColumnName("recorded_by_user_id");
-        builder.Property(x => x.RefundedAt).HasColumnName("refunded_at");
-        builder.Property(x => x.RefundReference).HasColumnName("refund_reference").HasMaxLength(100);
-        builder.Property(x => x.ServiceItemId).HasColumnName("service_item_id");
-        builder.Property(x => x.EvidenceFileId).HasColumnName("evidence_file_id");
-        // One failed-repair refund per service item (Business V3).
-        builder.HasIndex(x => x.ServiceItemId).IsUnique().HasFilter("service_item_id IS NOT NULL").HasDatabaseName("ux_refund_record_service_item");
-        builder.HasOne<ServiceItem>().WithMany().HasForeignKey(x => x.ServiceItemId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_refund_record_service_item");
-        builder.HasOne<StoredFile>().WithMany().HasForeignKey(x => x.EvidenceFileId).OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_refund_record_evidence_file");
-        builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
-        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
-        builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
-        builder.HasIndex(x => new { x.Status, x.CreatedAt }).HasDatabaseName("ix_refund_record_status_created_at");
-        builder.HasIndex(x => x.RefundedAt).HasDatabaseName("ix_refund_record_refunded_at");
-        builder.HasOne<global::Customer>().WithMany().HasForeignKey(x => x.CustomerUserId).HasPrincipalKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_customer");
-        builder.HasOne<SmartSolar.Modules.Payments.PaymentAttempt>().WithMany().HasForeignKey(x => x.PaymentAttemptId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_payment_attempt");
-        builder.HasOne<ServiceSubscription>().WithMany().HasForeignKey(x => x.SubscriptionId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_subscription");
-        builder.HasOne<ServiceQuotation>().WithMany().HasForeignKey(x => x.QuotationId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_quotation");
-        builder.HasOne<ServiceRequest>().WithMany().HasForeignKey(x => x.RequestId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_request");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ApprovedByUserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_approved_by");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.RecordedByUserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_refund_record_recorded_by");
     }
 }
 

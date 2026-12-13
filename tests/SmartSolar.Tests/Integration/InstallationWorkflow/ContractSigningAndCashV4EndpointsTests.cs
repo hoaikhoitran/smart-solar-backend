@@ -37,7 +37,6 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         ["RateLimiting:ContractRead:PermitLimit"] = "1000", ["RateLimiting:ContractWrite:PermitLimit"] = "1000", ["RateLimiting:PaymentCreate:PermitLimit"] = "1000",
         ["RateLimiting:PaymentStatus:PermitLimit"] = "1000", ["RateLimiting:FilesWrite:PermitLimit"] = "1000", ["RateLimiting:InstallationRead:PermitLimit"] = "1000",
         ["RateLimiting:InstallationWrite:PermitLimit"] = "1000", ["RateLimiting:PortalRead:PermitLimit"] = "1000", ["RateLimiting:PortalWrite:PermitLimit"] = "1000",
-        ["RateLimiting:RetiredEndpoint:PermitLimit"] = "1000",
         ["Payments:ReconciliationWorkerEnabled"] = "false", ["Installation:ScheduleWorkerEnabled"] = "false", ["AfterSales:WorkerEnabled"] = "false",
         ["ContractDocument:Company:LegalName"] = "Công ty SmartSolar (test fixture)", ["ContractDocument:Company:Address"] = "1 Test Street, District 1",
     };
@@ -105,8 +104,7 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         // Payment desk reads: Sales / Manager / Admin (unchanged).
         foreach (var read in new[]
                  {
-                     new Call("GET", $"/api/contracts/{id}/payments"), new Call("GET", "/api/manager/payments"), new Call("GET", "/api/manager/payments/cash-receipts"),
-                     new Call("GET", $"/api/manager/payments/cash-receipts/{id}"),
+                     new Call("GET", $"/api/contracts/{id}/payments"), new Call("GET", "/api/manager/payments"),
                  })
             await AssertRolesAsync(factory, read, RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin);
         // Staff cash write: Admin only (legacy full-payment contracts); Sales lost its cash confirmation role.
@@ -127,20 +125,20 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         await AssertRolesAsync(factory, new Call("POST", $"/api/contracts/{id}/signing/reject", new { reason = "x" }), RoleCodes.Manager);
         await AssertRolesAsync(factory, new Call("POST", $"/api/customers/me/contracts/{id}/signing/sign", sign), RoleCodes.Customer);
 
-        // Retired: separate technical approval / return, receipt submissions and their review → 410 for the roles that could call them.
+        // Removed on 2026-12-13 (were 410): separate technical approval / return, receipt submissions and their review are no longer served (404).
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
         foreach (var path in new[] { $"/api/manager/contracts/{id}/technical-review/approve", $"/api/manager/contracts/{id}/technical-review/return" })
-            await AssertFailureAsync(await manager.PostAsJsonAsync(path, new { expectedRevision = 1, reason = "x" }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            await AssertFailureAsync(await manager.PostAsJsonAsync(path, new { expectedRevision = 1, reason = "x" }), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales);
         foreach (var action in new[] { "accept", "reject" })
-            await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{id}/{action}", new { revision = 1, reason = "x" }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{id}/{action}", new { revision = 1, reason = "x" }), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician);
         foreach (var path in new[]
                  {
                      $"/api/technician/contracts/{id}/installments/1/payment/cash-receipt", $"/api/technicians/me/after-sales/quotations/{id}/payment/cash-receipt",
                      $"/api/technicians/me/after-sales/projects/{id}/package-payments/{id}/cash-receipt",
                  })
-            await AssertFailureAsync(await technician.PostAsJsonAsync(path, new { paymentAttemptId = id, receiptNumber = "PT", evidenceFileId = id }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            await AssertFailureAsync(await technician.PostAsJsonAsync(path, new { paymentAttemptId = id, receiptNumber = "PT", evidenceFileId = id }), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
     [Fact]
@@ -148,31 +146,29 @@ public sealed class ContractSigningAndCashV4EndpointsTests
     {
         using var factory = Start(new FakeStorageObjectVerifier());
         var id = Guid.NewGuid();
-        // SmartSolar does not refund (2026-12-12): the former Sales refund routes answer 410 for the roles that could call them; nothing is written.
+        // SmartSolar does not refund (2026-12-12): the former Sales refund routes were removed on 2026-12-13 (404); nothing is written.
         foreach (var role in new[] { RoleCodes.Sales, RoleCodes.Admin })
         {
             var client = CatalogEndpointsTests.ClientFor(factory, role);
             var list = await client.GetAsync("/api/sales/after-sales/refunds");
-            await AssertFailureAsync(list, HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            Assert.Contains("unapplied-money", await list.Content.ReadAsStringAsync());
+            await AssertFailureAsync(list, HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
             await AssertFailureAsync(await client.PostAsJsonAsync($"/api/sales/after-sales/refunds/{id}/settle",
-                new { refundReference = "R-1", refundedAt = DateTimeOffset.UtcNow, evidenceFileId = id, expectedRevision = 0 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+                new { refundReference = "R-1", refundedAt = DateTimeOffset.UtcNow, evidenceFileId = id, expectedRevision = 0 }), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
             await AssertFailureAsync(await client.PostAsJsonAsync($"/api/sales/after-sales/pickup-items/{id}/financial-review", new { refundAmount = 1000m, reason = "x" }),
-                HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+                HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         }
         // The Manager installation readiness approval and its read model are retired (2026-12-12).
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
         await AssertFailureAsync(await manager.PostAsJsonAsync($"/api/manager/installation-projects/{id}/readiness", new { revision = 0, approve = true }),
-            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-        await AssertFailureAsync(await manager.GetAsync($"/api/manager/installation-projects/{id}/readiness"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
+        await AssertFailureAsync(await manager.GetAsync($"/api/manager/installation-projects/{id}/readiness"), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin).GetAsync($"/api/staff/installation-projects/{id}/readiness"),
-            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         // The unapplied-money ledger stays a read-only list (no status filter, nothing to resolve).
         var ledger = await manager.GetAsync("/api/manager/after-sales/unapplied-money?page=1&pageSize=5");
         Assert.Equal(HttpStatusCode.OK, ledger.StatusCode);
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SmartSolar.Infrastructure.Persistence.AppDbContext>();
-        Assert.Equal(0, await db.RefundRecords.CountAsync() + await db.UnappliedPayments.CountAsync());
         // Technicians can no longer upload payment evidence; Sales neither (no refund settlement any more).
         foreach (var role in new[] { RoleCodes.Technician, RoleCodes.Sales })
             await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync("/api/files/presigned-upload",
@@ -188,11 +184,9 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         foreach (var call in new[]
                  {
                      new Call("GET", "/api/manager/after-sales/unapplied-money"),
-                     new Call("POST", $"/api/collections/{id}/legal-review", new { reason = "x" }), new Call("POST", $"/api/collections/{id}/resolve", new { reason = "x" }),
                      new Call("GET", "/api/admin/finance/overview"),
                      new Call("POST", $"/api/contracts/{id}/signature-set", new { expectedPageCount = 2 }), new Call("POST", $"/api/contracts/{id}/signature-set/finalize"),
                      new Call("POST", $"/api/contracts/{id}/installation-project"),
-                     new Call("POST", $"/api/installation-projects/{id}/acceptance", new { expectedRevision = 0, note = "x" }),
                      new Call("POST", $"/api/manager/after-sales/bundled-packages/{id}/reconcile"),
                      new Call("GET", "/api/admin/after-sales/dashboard/overview"),
                      new Call("POST", $"/api/contracts/{id}/signing/company-sign", new { }), new Call("POST", $"/api/contracts/{id}/signing/reject", new { reason = "x" }),
@@ -355,7 +349,6 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         await using (var db = factory.CreateDbContext())
         {
             Assert.Equal(1, await db.PaymentEvents.CountAsync(e => e.PaymentAttemptId == attemptId && e.EventType == "CASH_CONFIRMED"));
-            Assert.Equal(0, await db.CashReceiptSubmissions.CountAsync());
         }
     }
 

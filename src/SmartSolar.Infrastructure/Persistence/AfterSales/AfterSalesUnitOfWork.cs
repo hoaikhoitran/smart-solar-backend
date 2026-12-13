@@ -425,19 +425,6 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         return await Db.ServiceSubscriptions.AsNoTracking().Where(s => list.Contains(s.Status)).ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<MaintenanceEntitlement>> ListEntitlementsAsync(Guid subscriptionId, bool track, CancellationToken cancellationToken)
-        => (await (track ? Db.MaintenanceEntitlements : Db.MaintenanceEntitlements.AsNoTracking()).Where(e => e.SubscriptionId == subscriptionId)
-            .ToListAsync(cancellationToken)).OrderBy(e => e.PlanMonth).ToList();
-
-    public Task<MaintenanceEntitlement?> FindEntitlementAsync(Guid entitlementId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.MaintenanceEntitlements : Db.MaintenanceEntitlements.AsNoTracking()).FirstOrDefaultAsync(e => e.Id == entitlementId, cancellationToken);
-
-    public async Task<IReadOnlyList<MaintenanceEntitlement>> ListEntitlementsByStatusAsync(IReadOnlyCollection<string> statuses, CancellationToken cancellationToken)
-    {
-        var list = statuses.ToList();
-        return await Db.MaintenanceEntitlements.AsNoTracking().Where(e => list.Contains(e.Status)).ToListAsync(cancellationToken);
-    }
-
     // ------------------------------------------------------------------ sales queue, unapplied money, history
 
     public async Task<IReadOnlyList<SalesTask>> ListTasksAsync(string? status, Guid? assignedSalesUserId, CancellationToken cancellationToken)
@@ -471,9 +458,9 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     public Task<SalesTask?> FindTaskAsync(Guid taskId, bool track, CancellationToken cancellationToken)
         => (track ? Db.SalesTasks : Db.SalesTasks.AsNoTracking()).FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken);
 
-    public Task<SalesTask?> FindOpenTaskAsync(Guid? requestId, Guid? entitlementId, string taskType, bool track, CancellationToken cancellationToken)
+    public Task<SalesTask?> FindOpenTaskAsync(Guid? requestId, string taskType, bool track, CancellationToken cancellationToken)
         => (track ? Db.SalesTasks : Db.SalesTasks.AsNoTracking()).FirstOrDefaultAsync(t => t.TaskType == taskType
-            && (requestId == null || t.RequestId == requestId) && (entitlementId == null || t.EntitlementId == entitlementId)
+            && (requestId == null || t.RequestId == requestId)
             && (t.Status == SalesTaskStatuses.Open || t.Status == SalesTaskStatuses.Claimed || t.Status == SalesTaskStatuses.InProgress), cancellationToken);
 
     public async Task<IReadOnlyList<AfterSalesEvent>> ListEventsAsync(string subjectType, Guid subjectId, CancellationToken cancellationToken)
@@ -496,9 +483,6 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     public Task<AfterSalesNotification?> FindNotificationAsync(Guid notificationId, Guid recipientUserId, bool track, CancellationToken cancellationToken)
         => (track ? Db.AfterSalesNotifications : Db.AfterSalesNotifications.AsNoTracking())
             .FirstOrDefaultAsync(n => n.Id == notificationId && n.RecipientUserId == recipientUserId, cancellationToken);
-
-    public Task<bool> HasCashReceiptUnderReviewAsync(Guid requestId, CancellationToken cancellationToken)
-        => Db.CashReceiptSubmissions.AsNoTracking().AnyAsync(r => r.ServiceRequestId == requestId && r.Status == CashReceiptStatuses.Submitted, cancellationToken);
 
     public Task<PaymentAttempt?> FindPaymentAttemptAsync(Guid attemptId, CancellationToken cancellationToken)
         => Db.PaymentAttempts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == attemptId, cancellationToken);

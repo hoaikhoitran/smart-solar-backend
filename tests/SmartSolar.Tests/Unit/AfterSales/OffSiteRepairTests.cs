@@ -72,7 +72,16 @@ public sealed class OffSiteRepairTests
     }
 
     /// <summary>A second repair visit (day <paramref name="day"/>) for reinstallation, started on site.</summary>
-    internal static Task<Guid> ReinstallationVisitAsync(AfterSalesTestContext ctx, OffSite o, int day = 20) => ctx.VisitStartedAsync(o.H, o.RequestId, Later(day));
+    /// <summary>
+    /// The reinstallation visit. Since 2026-12-12 a visit whose only work is returning off-site devices is never scheduled automatically: the customer
+    /// first books the return of the ready devices (preferred time = the visit), then the dispatcher schedules it and the technician starts it.
+    /// </summary>
+    internal static async Task<Guid> ReinstallationVisitAsync(AfterSalesTestContext ctx, OffSite o, int day = 20)
+    {
+        var booked = await ctx.Pickups().BookReturnAsync(o.H.CustomerId, o.RequestId, new ReturnBookingInput(null, Later(day), null), None);
+        Assert.True(booked.Succeeded || booked.ErrorCode == AfterSalesErrorCodes.ReturnAlreadyBooked, booked.ErrorCode + " " + booked.Message);
+        return await ctx.VisitStartedAsync(o.H, o.RequestId, Later(day));
+    }
 
     internal static async Task<ReturnVerificationInput> ReturnAsync(AfterSalesTestContext ctx, OffSite o, string serial)
         => new(serial, await ctx.Installation.VerifiedFileAsync(o.H.TechnicianId, FilePurposes.ServiceEvidence),
@@ -248,8 +257,7 @@ public sealed class OffSiteRepairTests
         var o = await RepairVisitAsync(ctx, handedOver: h);
         var valid = await ItemAsync(ctx, o, 0);
         var foreignDevice = (await DevicesAsync(ctx, other)).First(a => a.AssetType == AssetTypes.Panel);
-        // Point the diagnosed item at nothing so only the asset decides.
-        await ctx.Db.ServiceItems.Where(i => i.Id == o.ItemIds[0]).ExecuteUpdateAsync(s => s.SetProperty(i => i.AssetId, (Guid?)null));
+        // (An item that names no device is refused before the asset is looked at, "workmanship work"; the diagnosed item keeps its device here.)
         Assert.Equal(AfterSalesErrorCodes.AssetNotFound,
             (await ctx.Pickups().CreateAsync(o.H.TechnicianId, o.VisitId, Pickup(valid with { AssetId = foreignDevice.Id }), None)).ErrorCode);
 
@@ -262,6 +270,8 @@ public sealed class OffSiteRepairTests
         ctx.Db.InstalledAssets.Add(lot);
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
+        // The diagnosed item names that lot (otherwise "not the device diagnosed in this item" is refused first).
+        await ctx.Db.ServiceItems.Where(i => i.Id == o.ItemIds[0]).ExecuteUpdateAsync(s => s.SetProperty(i => i.AssetId, (Guid?)lot.Id));
         Assert.Equal(AfterSalesErrorCodes.AssetNotSerialised,
             (await ctx.Pickups().CreateAsync(o.H.TechnicianId, o.VisitId, Pickup(valid with { AssetId = lot.Id }), None)).ErrorCode);
     }
@@ -358,17 +368,10 @@ public sealed class OffSiteRepairTests
 
         Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Manager().StopWorkAsync(o.H.ManagerId, o.RequestId, "customer moved", None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Customer().CancelAsync(o.H.CustomerId, o.RequestId, "changed my mind", None)).ErrorCode);
-        var visit = await ReinstallationVisitAsync(ctx, o);
-        Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "done?",
-            [new ItemResultInput(o.ItemIds[0], "done", null)], [], null, None)).ErrorCode);
-        // An on-site replacement of the device that is away is refused too: its replacement is verified at its return.
-        Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "swap",
-            [], [new ReplacementInput(o.Devices[0].Id, "Jinko", "Tiger", "NEW-1", "550 W")], null, None)).ErrorCode);
-        // A return before the Manager recorded that the device is back is refused.
-        var item = (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).Id;
-        Assert.Equal(AfterSalesErrorCodes.InvalidState,
-            (await ctx.Pickups().VerifyReturnAsync(o.H.TechnicianId, visit, item, await ReturnAsync(ctx, o, o.Devices[0].SerialNumber!), None)).ErrorCode);
-        Assert.Equal(ServiceRequestStatuses.InProgress, (await RequestAsync(ctx, o.RequestId)).Status);
+        // Before the Manager records that the device is back (2026-12-12): the customer cannot book its return, so no return visit exists either.
+        Assert.Equal(AfterSalesErrorCodes.ReturnNotReady,
+            (await ctx.Pickups().BookReturnAsync(o.H.CustomerId, o.RequestId, new ReturnBookingInput(null, Later(20), null), None)).ErrorCode);
+        Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await RequestAsync(ctx, o.RequestId)).Status);
     }
 
     // ================================================================== anti-substitution and replacement

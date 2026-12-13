@@ -35,7 +35,7 @@ public static class PaymentPlanStages
 /// breakdown only; the amount payable is <see cref="Amount"/>). Null for other contracts.</param>
 public sealed record InstallmentView(Guid InstallmentId, int Sequence, string Kind, decimal Percent, decimal Amount, string Status, DateTimeOffset? OpenedAt,
     DateTimeOffset? DueAt, bool Overdue, DateTimeOffset? PaidAt, decimal? PaidAmount, bool PaidLate, Guid? SettledPaymentAttemptId,
-    InstallmentAllocation? Allocation = null);
+    InstallmentAllocation? Allocation = null, DateTimeOffset? OverdueNotifiedAt = null);
 
 /// <summary>A bundled per-panel package of a contract: immutable snapshot, installment shares and provisioning state.</summary>
 public sealed record ContractServicePackageView(Guid CommitmentId, string Kind, Guid PackageId, string PackageName, string? Description, string? ImageUrl,
@@ -44,20 +44,15 @@ public sealed record ContractServicePackageView(Guid CommitmentId, string Kind, 
     DateTimeOffset SnapshotAt, decimal DepositAllocation, decimal BalanceAllocation, string Status, string? StatusReason, Guid? SubscriptionId,
     DateTimeOffset? StatusChangedAt);
 
-public sealed record CollectionCaseSummaryView(Guid CaseId, Guid InstallmentId, string Status, DateTimeOffset OpenedAt, DateTimeOffset DueAt, decimal AmountDue,
-    DateOnly? PromisedPaymentDate, DateTimeOffset? ResolvedAt, string? Resolution);
-
 /// <param name="TermsPendingLegalReview">The generated payment / ownership clauses carry a version still marked as pending legal approval.</param>
-/// <param name="LegalReviewRequired">An open collection case was sent to legal review.</param>
-/// <param name="Collection">Staff views only.</param>
 public sealed record ContractPaymentPlanView(string Plan, string? TermsVersion, string Stage, decimal Total, decimal Paid, decimal Outstanding, bool DepositPaid,
     bool PaperSigned, bool ReadyForInstallation, bool FullyPaid, bool Overdue, DateTimeOffset? NextDueAt, string OwnershipStatus, bool TermsPendingLegalReview,
-    bool LegalReviewRequired, IReadOnlyList<InstallmentView> Installments, SignatureSetView? Signature, IReadOnlyList<CollectionCaseSummaryView>? Collection);
+    IReadOnlyList<InstallmentView> Installments, SignatureSetView? Signature);
 
 public static class PaymentPlanViews
 {
     public static ContractPaymentPlanView? Build(CustomerContract c, IReadOnlyList<ContractInstallment> installments, IReadOnlyList<ContractSignatureSet> sets,
-        IReadOnlyList<ContractSignedPage> pages, IReadOnlyList<ContractCollectionCase>? cases, DateTimeOffset now,
+        IReadOnlyList<ContractSignedPage> pages, DateTimeOffset now,
         IReadOnlyList<ContractServicePackage>? packages = null)
     {
         if (c.PaymentPlan is null) return null;
@@ -78,16 +73,13 @@ public static class PaymentPlanViews
         return new ContractPaymentPlanView(c.PaymentPlan, c.TermsVersion, stage, summary.Total, summary.Paid, summary.Outstanding, summary.DepositPaid, paperSigned,
             ContractStatuses.IsReadyForInstallation(c), summary.FullyPaid, summary.Overdue, summary.NextDueAt, ownership,
             c.TermsVersion?.Contains("PENDING_LEGAL_REVIEW", StringComparison.Ordinal) ?? false,
-            cases?.Any(x => x.Status == CollectionCaseStatuses.LegalReviewRequired) ?? false,
             installments.OrderBy(i => i.Sequence).Select(i => View(i, now, packages)).ToList(),
-            current is null ? null : PaperSignatureHandlers.View(current, pages),
-            cases?.Select(x => new CollectionCaseSummaryView(x.Id, x.InstallmentId, x.Status, x.OpenedAt, x.DueAt, x.AmountDue, x.PromisedPaymentDate, x.ResolvedAt,
-                x.Resolution)).ToList());
+            current is null ? null : PaperSignatureHandlers.View(current, pages));
     }
 
     public static InstallmentView View(ContractInstallment i, DateTimeOffset now, IReadOnlyList<ContractServicePackage>? packages = null)
         => new(i.Id, i.Sequence, i.Kind, i.Percent, i.Amount, i.Status, i.OpenedAt, i.DueAt,
-            PaymentPlanCalculator.IsOverdue(i, now), i.PaidAt, i.PaidAmount, i.PaidLate, i.SettledPaymentAttemptId, Allocation(i, packages));
+            PaymentPlanCalculator.IsOverdue(i, now), i.PaidAt, i.PaidAmount, i.PaidLate, i.SettledPaymentAttemptId, Allocation(i, packages), i.OverdueNotifiedAt);
 
     /// <summary>Installation / package shares of one installment from the frozen commitment shares (installation = the remainder).</summary>
     public static InstallmentAllocation? Allocation(ContractInstallment i, IReadOnlyList<ContractServicePackage>? packages)

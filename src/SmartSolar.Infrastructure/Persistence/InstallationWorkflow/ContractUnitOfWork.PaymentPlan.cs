@@ -142,40 +142,16 @@ public sealed partial class ContractUnitOfWork
             .Where(r => r.SurveyRequestId == surveyRequestId && r.Status == SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed)
             .OrderByDescending(r => r.CompletedAt).Select(r => (Guid?)r.TechnicianUserId).FirstOrDefaultAsync(cancellationToken);
 
-    public Task<ContractCollectionCase?> FindCollectionCaseAsync(Guid caseId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.ContractCollectionCases : Db.ContractCollectionCases.AsNoTracking()).FirstOrDefaultAsync(c => c.Id == caseId, cancellationToken);
-
-    public Task<ContractCollectionCase?> FindOpenCollectionCaseAsync(Guid installmentId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.ContractCollectionCases : Db.ContractCollectionCases.AsNoTracking())
-            .FirstOrDefaultAsync(c => c.InstallmentId == installmentId && c.Status != CollectionCaseStatuses.Resolved, cancellationToken);
-
-    public async Task<IReadOnlyList<ContractCollectionCase>> GetCollectionCasesAsync(Guid contractId, CancellationToken cancellationToken)
-        => await Db.ContractCollectionCases.AsNoTracking().Where(c => c.ContractId == contractId).OrderByDescending(c => c.OpenedAt).ToListAsync(cancellationToken);
-
-    public async Task<IReadOnlyList<ContractCollectionActivity>> GetCollectionActivitiesAsync(Guid caseId, CancellationToken cancellationToken)
-        => await Db.ContractCollectionActivities.AsNoTracking().Where(a => a.CaseId == caseId).OrderBy(a => a.OccurredAt).ToListAsync(cancellationToken);
-
-    public async Task<(IReadOnlyList<ContractCollectionCase> Rows, int Total)> PageCollectionCasesAsync(CollectionCaseFilter filter, int skip, int take,
-        CancellationToken cancellationToken)
-    {
-        var query = Db.ContractCollectionCases.AsNoTracking().AsQueryable();
-        if (filter.Status is { } status) query = query.Where(c => c.Status == status);
-        if (filter.OpenOnly) query = query.Where(c => c.Status != CollectionCaseStatuses.Resolved);
-        if (filter.CustomerUserId is { } customer) query = query.Where(c => c.CustomerUserId == customer);
-        if (filter.ContractId is { } contract) query = query.Where(c => c.ContractId == contract);
-        var total = await query.CountAsync(cancellationToken);
-        var rows = await query.OrderBy(c => c.DueAt).ThenBy(c => c.Id).Skip(skip).Take(take).ToListAsync(cancellationToken);
-        return (rows, total);
-    }
-
-    public async Task<IReadOnlyList<Guid>> ListOverdueInstallmentsWithoutCaseAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Guid>> ListOverdueInstallmentsNotNotifiedAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken)
         => await Db.ContractInstallments.AsNoTracking()
-            .Where(i => i.Status == InstallmentStatuses.Due && i.DueAt != null && i.DueAt < now
-                        && !Db.ContractCollectionCases.Any(c => c.InstallmentId == i.Id && c.Status != CollectionCaseStatuses.Resolved))
+            .Where(i => i.Status == InstallmentStatuses.Due && i.DueAt != null && i.DueAt < now && i.OverdueNotifiedAt == null)
             .OrderBy(i => i.DueAt).Select(i => i.Id).Take(limit).ToListAsync(cancellationToken);
 
-    public void AddCollectionCase(ContractCollectionCase collectionCase) => Db.ContractCollectionCases.Add(collectionCase);
-    public void AddCollectionActivity(ContractCollectionActivity activity) => Db.ContractCollectionActivities.Add(activity);
+    public async Task<bool> TryClaimOverdueNoticeAsync(Guid installmentId, DateTimeOffset now, CancellationToken cancellationToken)
+        => await Db.ContractInstallments
+            .Where(i => i.Id == installmentId && i.OverdueNotifiedAt == null && i.Status == InstallmentStatuses.Due && i.DueAt != null && i.DueAt < now)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.OverdueNotifiedAt, now), cancellationToken) == 1;
+
     public void AddAccessAudit(ContractAccessAudit audit) => Db.ContractAccessAudits.Add(audit);
 
     public async Task<(IReadOnlyList<ContractListRow> Rows, int Total)> PageContractsAsync(ContractListFilter filter, int skip, int take,

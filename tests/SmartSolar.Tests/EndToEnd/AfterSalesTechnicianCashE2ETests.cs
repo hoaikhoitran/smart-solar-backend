@@ -36,7 +36,6 @@ public sealed class AfterSalesTechnicianCashE2ETests
         Assert.Equal((PaymentStatuses.Paid, 450_000m, "PT-E2E-R", (Guid?)t.H.TechnicianId), (paid.Status, paid.AmountPaid!.Value, paid.ProviderReference, paid.ConfirmedByUserId));
         Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.ContractId == null && a.Status == PaymentStatuses.Paid && a.CreatedAt >= t.Quotation.IssuedAt));
         Assert.Equal(450_000m, await ctx.Db.PaymentAttemptItems.Where(i => i.PaymentAttemptId == attemptId && i.Status == PaymentItemStatuses.Settled).SumAsync(i => i.Amount));
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
     }
 
     [Fact]
@@ -91,7 +90,7 @@ public sealed class AfterSalesTechnicianCashE2ETests
         var panels = await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == h.ProjectId && a.AssetType == SmartSolar.Modules.Installations.AssetTypes.Panel).ToListAsync();
         var units = panels.Sum(p => p.Quantity);
 
-        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, null, shield.Id, false, PaymentMethods.Cash), None);
+        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false, PaymentMethods.Cash), None);
         Assert.True(bought.Succeeded, bought.ErrorCode + " " + bought.Message);
         var checkout = bought.Value!.Checkout;
         Assert.Equal((PaymentMethods.Cash, PaymentStatuses.Pending, 700_000m * units), (checkout.Method, checkout.Status, checkout.Amount));
@@ -105,7 +104,6 @@ public sealed class AfterSalesTechnicianCashE2ETests
         Assert.Equal((SubscriptionStatuses.Active, CoverageScopes.Panel, units), (term.Status, term.CoverageScope, term.CoveredUnits!.Value));
         var attempt = await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == checkout.PaymentAttemptId);
         Assert.Equal(((Guid?)h.TechnicianId, "PT-SHIELD-1"), (attempt.ConfirmedByUserId, attempt.ProviderReference));
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
 
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var fault = await ctx.FaultAsync(h, "Storm broke a panel", panels[0].Id, DisasterTypes.Storm, ctx.Clock.GetUtcNow().AddHours(-2));

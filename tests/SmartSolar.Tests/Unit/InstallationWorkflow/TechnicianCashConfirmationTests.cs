@@ -34,23 +34,6 @@ public sealed class TechnicianCashConfirmationTests
 
     private static string Reference() => $"PT-{Guid.NewGuid():N}"[..20];
 
-    /// <summary>Legacy data from before Business V4: an installment receipt SUBMITTED for a Sales review (written directly; no API writes receipts any more).</summary>
-    internal static async Task<CashReceiptSubmission> LegacyReceiptAsync(InstallationWorkflowTestContext ctx, PaymentPlanFlow.Agreed flow, int sequence, Guid attemptId, string number)
-    {
-        var installment = await PaymentPlanFlow.InstallmentAsync(ctx, flow.ContractId, sequence);
-        var receipt = new CashReceiptSubmission
-        {
-            Id = Guid.NewGuid(), PaymentAttemptId = attemptId, Kind = CashReceiptKinds.Installment, ContractId = flow.ContractId, ContractInstallmentId = installment.Id,
-            Amount = installment.Amount, ReceiptNumber = number, CollectedByUserId = flow.TechnicianId, CollectedAt = ctx.Clock.GetUtcNow(),
-            EvidenceFileId = await ctx.VerifiedFileAsync(flow.TechnicianId, FilePurposes.PaymentEvidence), Status = CashReceiptStatuses.Submitted,
-            SubmittedAt = ctx.Clock.GetUtcNow(), Revision = 1,
-        };
-        ctx.Db.CashReceiptSubmissions.Add(receipt);
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-        return receipt;
-    }
-
     [Fact]
     public async Task CASH01_the_assigned_technician_confirms_the_30_percent_deposit_after_both_signatures_and_the_contract_becomes_installable()
     {
@@ -80,7 +63,6 @@ public sealed class TechnicianCashConfirmationTests
         var cashEvent = Assert.Single(events, e => e.EventType == "CASH_CONFIRMED");
         Assert.Equal(PaymentSources.Technician, cashEvent.Source);
         Assert.Contains(flow.TechnicianId.ToString(), cashEvent.Detail);
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());   // no receipt, no review queue
 
         deposit = await PaymentPlanFlow.InstallmentAsync(ctx, flow.ContractId, 1);
         Assert.Equal((InstallmentStatuses.Paid, (Guid?)attemptId), (deposit.Status, deposit.SettledPaymentAttemptId));
@@ -95,7 +77,6 @@ public sealed class TechnicianCashConfirmationTests
         // The customer sees the payment, never the confirming technician's internal data.
         var customerView = (await ctx.InstallmentPayments().GetAsync(InstallmentPayer.Customer, flow.CustomerId, flow.ContractId, 1, None)).Value!;
         Assert.Equal(InstallmentPaymentStates.Paid, customerView.PaymentState);
-        Assert.Null(customerView.CashReceipts);
     }
 
     [Fact]
@@ -146,7 +127,7 @@ public sealed class TechnicianCashConfirmationTests
         var other = await PaymentPlanFlow.AgreedAsync(ctx, "Other customer");
         await PaymentPlanFlow.SignedAsync(ctx, other);
         var otherAttempt = await CashChosenAsync(ctx, other, 1);
-        Assert.Equal(CashReceiptErrorCodes.ContextMismatch, (await ConfirmAsync(ctx, flow, 1, otherAttempt, amount)).ErrorCode);
+        Assert.Equal(PaymentErrorCodes.CashContextMismatch, (await ConfirmAsync(ctx, flow, 1, otherAttempt, amount)).ErrorCode);
         Assert.Equal(0, await ctx.Db.PaymentAttempts.CountAsync(a => a.Status == PaymentStatuses.Paid));
     }
 
@@ -171,7 +152,7 @@ public sealed class TechnicianCashConfirmationTests
         var second = await CashChosenAsync(ctx, flow, 1);
         Assert.NotEqual(first, second);
         // The balance has no payment before the customer's acceptance; an unknown installment is 404.
-        Assert.Equal(CashReceiptErrorCodes.ContextMismatch, (await ConfirmAsync(ctx, flow, 2, second, amount)).ErrorCode);
+        Assert.Equal(PaymentErrorCodes.CashContextMismatch, (await ConfirmAsync(ctx, flow, 2, second, amount)).ErrorCode);
         Assert.Equal(PaymentPlanErrorCodes.InstallmentNotFound, (await ConfirmAsync(ctx, flow, 3, second, amount)).ErrorCode);
         Assert.True((await ConfirmAsync(ctx, flow, 1, second, amount)).Succeeded);
         Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.Status == PaymentStatuses.Paid));
@@ -280,7 +261,7 @@ public sealed class TechnicianCashConfirmationTests
     [Fact]
     public async Task CASH10_a_bundled_contract_deposit_in_cash_keeps_the_package_allocation()
     {
-        var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync(withMaintenance: true);
+        var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync();
         await using var _ = w.After;
         var ctx = w.Ctx;
         await PaymentPlanFlow.SignedAsync(ctx, flow);
@@ -293,36 +274,5 @@ public sealed class TechnicianCashConfirmationTests
         Assert.True(view.PaymentPlan!.DepositPaid);
         Assert.Equal(view.TotalAmount, view.InstallationTotal + view.ServicePackagesTotal);
         Assert.Equal(before.Allocation, confirmed.Value!.Allocation);
-    }
-
-    [Fact]
-    public async Task CASH11_a_legacy_receipt_still_under_review_is_withdrawn_by_the_direct_confirmation_never_accepted()
-    {
-        await using var ctx = InstallationWorkflowTestContext.Create();
-        var flow = await PaymentPlanFlow.AgreedAsync(ctx);
-        await PaymentPlanFlow.SignedAsync(ctx, flow);
-        var attemptId = await CashChosenAsync(ctx, flow, 1);
-        var deposit = await PaymentPlanFlow.InstallmentAsync(ctx, flow.ContractId, 1);
-        // Legacy data from before Business V4: a receipt SUBMITTED for review (it can no longer be reviewed).
-        var photo = await ctx.VerifiedFileAsync(flow.TechnicianId, FilePurposes.PaymentEvidence);
-        var legacy = new CashReceiptSubmission
-        {
-            Id = Guid.NewGuid(), PaymentAttemptId = attemptId, Kind = CashReceiptKinds.Installment, ContractId = flow.ContractId, ContractInstallmentId = deposit.Id,
-            Amount = deposit.Amount, ReceiptNumber = "PT-LEGACY-1", CollectedByUserId = flow.TechnicianId, CollectedAt = ctx.Clock.GetUtcNow(), EvidenceFileId = photo,
-            Status = CashReceiptStatuses.Submitted, SubmittedAt = ctx.Clock.GetUtcNow(), Revision = 1,
-        };
-        ctx.Db.CashReceiptSubmissions.Add(legacy);
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-        Assert.Equal(PaymentStatuses.Pending, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == attemptId)).Status);   // never auto-paid
-
-        Assert.True((await ConfirmAsync(ctx, flow, 1, attemptId, deposit.Amount, Reference())).Succeeded);
-        var stored = await ctx.Db.CashReceiptSubmissions.AsNoTracking().SingleAsync(r => r.Id == legacy.Id);
-        Assert.Equal((CashReceiptStatuses.Withdrawn, (Guid?)flow.TechnicianId), (stored.Status, stored.ReviewedByUserId));
-        Assert.Equal(photo, stored.EvidenceFileId);   // evidence kept as history
-        Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.Status == PaymentStatuses.Paid));
-        var types = await ctx.Db.PaymentEvents.AsNoTracking().Where(e => e.PaymentAttemptId == attemptId).Select(e => e.EventType).ToListAsync();
-        Assert.Contains("CASH_RECEIPT_WITHDRAWN", types);
-        Assert.DoesNotContain("CASH_RECEIPT_ACCEPTED", types);
     }
 }

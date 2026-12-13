@@ -45,11 +45,15 @@ public static class AutomaticQuotationFixture
     }
 
     /// <summary>Full survey data (as the existing tests) with a feasibility and an optional bill of materials.</summary>
-    /// <remarks>Business V3: a NOT_FEASIBLE or FEASIBLE_WITH_CONDITIONS conclusion states its reasons (required at completion).</remarks>
+    /// <remarks>
+    /// A NOT_FEASIBLE conclusion states its reasons (required at completion). Since 2026-12-12 the conclusion is derived from the three criteria, so
+    /// NOT_FEASIBLE is sent together with a NOT_SUITABLE roof structure (FEASIBLE_WITH_CONDITIONS is history only and refused on input).
+    /// </remarks>
     public static OnSiteSurveyData Data(BillOfMaterialsInput? bom, string feasibility = "FEASIBLE")
         => Unit.InstallationWorkflow.OnSiteSurveyTests.FullData() with
         {
             InstallationFeasibility = feasibility, BillOfMaterials = bom,
+            StructuralSuitability = feasibility == "NOT_FEASIBLE" ? "NOT_SUITABLE" : "SUITABLE",
             FeasibilityReasons = feasibility is "NOT_FEASIBLE" or "FEASIBLE_WITH_CONDITIONS" ? "Roof truss needs reinforcement before mounting." : null,
         };
 

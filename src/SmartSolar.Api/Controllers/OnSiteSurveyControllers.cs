@@ -82,14 +82,6 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
                 request.AdditionalFileIds, request.Revision), cancellationToken))
             : UnauthorizedFailure();
 
-    /// <summary>Retired (2026-12-12): conditional conclusions no longer exist (each criterion is SUITABLE or NOT_SUITABLE).</summary>
-    [HttpPost("conditions/confirm")]
-    [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult ConfirmConditions(Guid appointmentId)
-        => RetiredV4("Conditional survey conclusions were retired (2026-12-12): the technician marks fire safety, roof structure and electrical connection "
-            + "SUITABLE or NOT_SUITABLE and the conclusion is derived.", "PUT / POST …/onsite-survey (fireSafetySuitability, structuralSuitability, electricalSuitability)");
-
     internal static OnSiteSurveyData ToData(OnSiteSurveyRequest r) => new(
         r.RoofType, r.RoofMaterial, r.RoofLengthM, r.RoofWidthM, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.RoofCondition,
         r.ElectricalCabinetNotes, r.ElectricalConnectionNotes, r.InstallationFeasibility, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes,

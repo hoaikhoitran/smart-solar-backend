@@ -96,14 +96,6 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
                         && !Db.CustomerContracts.Any(c => c.Id == p.ContractId && ((c.PaymentPlan == null && c.Status == ContractStatuses.Paid) || (c.PaymentPlan != null && (c.Status == ContractStatuses.Signed || c.Status == ContractStatuses.Paid)))))
             .OrderBy(p => p.StartsAt).Select(p => p.Id).Take(limit).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<InstallationSlotOffer>> ListSlotOffersAsync(Guid contractId, string? status, bool track, CancellationToken cancellationToken)
-        => await (track ? Db.InstallationSlotOffers : Db.InstallationSlotOffers.AsNoTracking())
-            .Where(o => o.ContractId == contractId && (status == null || o.Status == status))
-            .OrderBy(o => o.StartsAt).ThenBy(o => o.Id).ToListAsync(cancellationToken);
-
-    public Task<InstallationSlotOffer?> FindSlotOfferAsync(Guid offerId, bool track, CancellationToken cancellationToken)
-        => (track ? Db.InstallationSlotOffers : Db.InstallationSlotOffers.AsNoTracking()).FirstOrDefaultAsync(o => o.Id == offerId, cancellationToken);
-
     public async Task<IReadOnlyList<InstallationScheduleProposal>> ListOverlappingLiveProposalsAsync(Guid technicianUserId, Guid exceptContractId,
         DateTimeOffset startsAt, DateTimeOffset endsAt, CancellationToken cancellationToken)
         => (await Db.InstallationScheduleProposals.AsNoTracking()
@@ -199,9 +191,6 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
     public async Task<IReadOnlyList<InstalledAsset>> ListAssetsWithoutWarrantyStartAsync(Guid projectId, CancellationToken cancellationToken)
         => await Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.ServiceRequestId == null && a.WarrantyStartsAt == null && a.WarrantyMonths > 0
                                                && a.WarrantySource == EquipmentWarrantySources.CatalogProduct).ToListAsync(cancellationToken);
-
-    public async Task<IReadOnlyList<InstallationChecklistItem>> GetChecklistAsync(Guid projectId, bool track, CancellationToken cancellationToken)
-        => await (track ? Db.InstallationChecklistItems : Db.InstallationChecklistItems.AsNoTracking()).Where(i => i.ProjectId == projectId).OrderBy(i => i.Code).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<InstallationEvent>> GetEventsAsync(Guid projectId, CancellationToken cancellationToken)
         => (await Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == projectId).ToListAsync(cancellationToken)).OrderBy(e => e.CreatedAt).ToList();

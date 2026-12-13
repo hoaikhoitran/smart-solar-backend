@@ -18,11 +18,7 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<Role> Roles => Set<Role>();
 
-    public DbSet<Permission> Permissions => Set<Permission>();
-
     public DbSet<UserRole> UserRoles => Set<UserRole>();
-
-    public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
 
     public DbSet<AuthActionToken> AuthActionTokens => Set<AuthActionToken>();
 
@@ -111,10 +107,6 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.CustomerContracts.ContractSignedPage> ContractSignedPages => Set<SmartSolar.Modules.CustomerContracts.ContractSignedPage>();
 
-    public DbSet<SmartSolar.Modules.CustomerContracts.ContractCollectionCase> ContractCollectionCases => Set<SmartSolar.Modules.CustomerContracts.ContractCollectionCase>();
-
-    public DbSet<SmartSolar.Modules.CustomerContracts.ContractCollectionActivity> ContractCollectionActivities => Set<SmartSolar.Modules.CustomerContracts.ContractCollectionActivity>();
-
     public DbSet<SmartSolar.Modules.CustomerContracts.ContractAccessAudit> ContractAccessAudits => Set<SmartSolar.Modules.CustomerContracts.ContractAccessAudit>();
 
     public DbSet<SmartSolar.Modules.CustomerContracts.ContractServicePackage> ContractServicePackages => Set<SmartSolar.Modules.CustomerContracts.ContractServicePackage>();
@@ -126,12 +118,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<SmartSolar.Modules.Payments.PaymentWebhookEvent> PaymentWebhookEvents => Set<SmartSolar.Modules.Payments.PaymentWebhookEvent>();
 
     public DbSet<SmartSolar.Modules.Payments.PaymentEvent> PaymentEvents => Set<SmartSolar.Modules.Payments.PaymentEvent>();
-    public DbSet<SmartSolar.Modules.Payments.CashReceiptSubmission> CashReceiptSubmissions => Set<SmartSolar.Modules.Payments.CashReceiptSubmission>();
-
     public DbSet<SmartSolar.Modules.Installations.InstallationProject> InstallationProjects => Set<SmartSolar.Modules.Installations.InstallationProject>();
     public DbSet<SmartSolar.Modules.Installations.InstallationScheduleProposal> InstallationScheduleProposals => Set<SmartSolar.Modules.Installations.InstallationScheduleProposal>();
-    public DbSet<SmartSolar.Modules.Installations.InstallationSlotOffer> InstallationSlotOffers => Set<SmartSolar.Modules.Installations.InstallationSlotOffer>();
-
     public DbSet<SmartSolar.Modules.Installations.InstallationAssignment> InstallationAssignments => Set<SmartSolar.Modules.Installations.InstallationAssignment>();
 
     public DbSet<SmartSolar.Modules.Installations.InstallationEvidence> InstallationEvidence => Set<SmartSolar.Modules.Installations.InstallationEvidence>();
@@ -141,8 +129,6 @@ public sealed class AppDbContext : DbContext
     public DbSet<SmartSolar.Modules.Installations.InstalledAsset> InstalledAssets => Set<SmartSolar.Modules.Installations.InstalledAsset>();
     public DbSet<SmartSolar.Modules.Installations.InstallationMaterialUsage> InstallationMaterialUsages => Set<SmartSolar.Modules.Installations.InstallationMaterialUsage>();
     public DbSet<SmartSolar.Modules.Installations.InstallationRequestKey> InstallationRequestKeys => Set<SmartSolar.Modules.Installations.InstallationRequestKey>();
-
-    public DbSet<SmartSolar.Modules.Installations.InstallationChecklistItem> InstallationChecklistItems => Set<SmartSolar.Modules.Installations.InstallationChecklistItem>();
 
     public DbSet<SmartSolar.Modules.Installations.InstallationEvent> InstallationEvents => Set<SmartSolar.Modules.Installations.InstallationEvent>();
     public DbSet<SmartSolar.Modules.Installations.EquipmentSubstitution> EquipmentSubstitutions => Set<SmartSolar.Modules.Installations.EquipmentSubstitution>();
@@ -177,8 +163,6 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceCoverageAllocation> ServiceCoverageAllocations => Set<SmartSolar.Modules.AfterSales.ServiceCoverageAllocation>();
 
-    public DbSet<SmartSolar.Modules.AfterSales.MaintenanceEntitlement> MaintenanceEntitlements => Set<SmartSolar.Modules.AfterSales.MaintenanceEntitlement>();
-
     public DbSet<SmartSolar.Modules.AfterSales.ServiceRequest> ServiceRequests => Set<SmartSolar.Modules.AfterSales.ServiceRequest>();
 
     public DbSet<SmartSolar.Modules.AfterSales.ServiceItem> ServiceItems => Set<SmartSolar.Modules.AfterSales.ServiceItem>();
@@ -207,9 +191,6 @@ public sealed class AppDbContext : DbContext
     public DbSet<SmartSolar.Modules.AfterSales.DisasterClaim> DisasterClaims => Set<SmartSolar.Modules.AfterSales.DisasterClaim>();
 
     public DbSet<SmartSolar.Modules.AfterSales.SalesTask> SalesTasks => Set<SmartSolar.Modules.AfterSales.SalesTask>();
-
-    /// <summary>HISTORY ONLY (2026-12-12): refund_record rows written before SmartSolar stopped supporting refunds; no code writes them.</summary>
-    public DbSet<SmartSolar.Modules.AfterSales.RefundRecord> RefundRecords => Set<SmartSolar.Modules.AfterSales.RefundRecord>();
 
     /// <summary>Money received but not applied (record only, no refund workflow).</summary>
     public DbSet<SmartSolar.Modules.Payments.UnappliedPayment> UnappliedPayments => Set<SmartSolar.Modules.Payments.UnappliedPayment>();

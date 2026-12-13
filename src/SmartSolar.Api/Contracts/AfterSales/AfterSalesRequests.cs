@@ -21,7 +21,6 @@ public sealed record OneTimeMaintenanceRequest(Guid ProjectId, DateTimeOffset Pr
 
 public sealed record PurchaseRequest(
     Guid ContractId,
-    Guid? MaintenancePackageId,
     Guid? DisasterPackageId,
     bool IncludeContract,
     string? PaymentMethod = null,
@@ -96,7 +95,7 @@ public sealed record AssignTaskRequest(Guid SalesUserId, string? Reason);
 /// Cover picture: <c>imageUrl</c> (https link, or the stored address of an earlier upload) or <c>imageFileId</c> (a VERIFIED PACKAGE_IMAGE file the
 /// caller uploaded; the API stores its public address). Both empty = no picture.
 /// </summary>
-public sealed record PackageRequest(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths, IReadOnlyList<int>? VisitMonths,
+public sealed record PackageRequest(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths,
     IReadOnlyList<string>? CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit, decimal? TermLimit, bool IsActive, int Revision = 0,
     string? ImageUrl = null, Guid? ImageFileId = null, string? PricingUnit = null);
 public sealed record WarrantyOptionRequest(string? Kind, int Months, bool IsActive, bool IsDefault);

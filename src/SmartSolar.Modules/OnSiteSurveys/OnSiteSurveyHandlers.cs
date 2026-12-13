@@ -418,17 +418,26 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
     }
 
     /// <summary>Amendment fields: a non-null value replaces the current one; null keeps it.</summary>
-    private static OnSiteSurveyData Merge(OnSiteSurveyData current, OnSiteSurveyData changes) => new(
-        changes.RoofType ?? current.RoofType, changes.RoofMaterial ?? current.RoofMaterial, changes.RoofLengthM ?? current.RoofLengthM,
-        changes.RoofWidthM ?? current.RoofWidthM, changes.UsableAreaM2 ?? current.UsableAreaM2, changes.TiltDegree ?? current.TiltDegree,
-        changes.AzimuthDegree ?? current.AzimuthDegree, changes.RoofCondition ?? current.RoofCondition,
-        changes.ElectricalCabinetNotes ?? current.ElectricalCabinetNotes, changes.ElectricalConnectionNotes ?? current.ElectricalConnectionNotes,
-        changes.InstallationFeasibility /* derived again from the criteria, never carried over */, changes.ProposedInverterLocation ?? current.ProposedInverterLocation,
-        changes.ProposedPanelLayoutNotes ?? current.ProposedPanelLayoutNotes, changes.MeasuredLatitude ?? current.MeasuredLatitude,
-        changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
-        changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
-        changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
-        changes.FeasibilityReasons ?? current.FeasibilityReasons, changes.FireSafetySuitability ?? current.FireSafetySuitability);
+    private static OnSiteSurveyData Merge(OnSiteSurveyData current, OnSiteSurveyData changes)
+    {
+        var merged = new OnSiteSurveyData(
+            changes.RoofType ?? current.RoofType, changes.RoofMaterial ?? current.RoofMaterial, changes.RoofLengthM ?? current.RoofLengthM,
+            changes.RoofWidthM ?? current.RoofWidthM, changes.UsableAreaM2 ?? current.UsableAreaM2, changes.TiltDegree ?? current.TiltDegree,
+            changes.AzimuthDegree ?? current.AzimuthDegree, changes.RoofCondition ?? current.RoofCondition,
+            changes.ElectricalCabinetNotes ?? current.ElectricalCabinetNotes, changes.ElectricalConnectionNotes ?? current.ElectricalConnectionNotes,
+            null, changes.ProposedInverterLocation ?? current.ProposedInverterLocation,
+            changes.ProposedPanelLayoutNotes ?? current.ProposedPanelLayoutNotes, changes.MeasuredLatitude ?? current.MeasuredLatitude,
+            changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
+            changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
+            changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
+            changes.FeasibilityReasons ?? current.FeasibilityReasons, changes.FireSafetySuitability ?? current.FireSafetySuitability);
+        // The conclusion is never carried over: it is derived again from the merged criteria, exactly as ApplyData stores it. (Passing the
+        // amendment's own null through made every amendment look like a change "FEASIBLE -> null", so an empty amendment created a version.)
+        return merged with
+        {
+            InstallationFeasibility = OnSiteSurveyVocabulary.DeriveFeasibility(merged.FireSafetySuitability, merged.StructuralSuitability, merged.ElectricalSuitability),
+        };
+    }
 
     private static Dictionary<string, object?> Diff(OnSiteSurveyData before, OnSiteSurveyData after)
     {

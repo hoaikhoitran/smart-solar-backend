@@ -33,7 +33,7 @@ public sealed class PackageImageAcceptanceTests
 
         Assert.Equal(expected, created.GetProperty("imageUrl").GetString());
         Assert.Equal(expected, (await PackageOfAsync(admin, id)).GetProperty("imageUrl").GetString());
-        Assert.Equal(expected, (await PackageOfAsync(customer, id, "/api/customers/me/after-sales/packages?kind=MAINTENANCE")).GetProperty("imageUrl").GetString());
+        Assert.Equal(expected, (await PackageOfAsync(customer, id, "/api/customers/me/after-sales/packages?kind=DISASTER_PROTECTION")).GetProperty("imageUrl").GetString());
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class PackageImageAcceptanceTests
         var created = await DataOf(await admin.PostAsJsonAsync("/api/admin/after-sales/packages", PackageBody("Legacy care")), HttpStatusCode.Created);
         var id = created.GetProperty("packageId").GetGuid();
 
-        var seen = await PackageOfAsync(customer, id, "/api/customers/me/after-sales/packages?kind=MAINTENANCE");
+        var seen = await PackageOfAsync(customer, id, "/api/customers/me/after-sales/packages?kind=DISASTER_PROTECTION");
         Assert.Equal(JsonValueKind.Null, seen.GetProperty("imageUrl").ValueKind);
         Assert.Equal(("Legacy care", 2_000_000m), (seen.GetProperty("name").GetString(), seen.GetProperty("price").GetDecimal()));
     }

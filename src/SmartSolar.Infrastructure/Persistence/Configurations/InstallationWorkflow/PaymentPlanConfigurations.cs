@@ -47,6 +47,8 @@ public sealed class ContractInstallmentConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.PaidLate).HasColumnName("paid_late").IsRequired();
         builder.Property(x => x.CurrentPaymentAttemptId).HasColumnName("current_payment_attempt_id");
         builder.Property(x => x.SettledPaymentAttemptId).HasColumnName("settled_payment_attempt_id");
+        // Once-only overdue notice (2026-12-13; replaces the retired collection case as the guard).
+        builder.Property(x => x.OverdueNotifiedAt).HasColumnName("overdue_notified_at");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
@@ -124,75 +126,6 @@ public sealed class ContractSignedPageConfiguration : IEntityTypeConfiguration<C
             .HasConstraintName("fk_contract_signed_page_file");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.UploadedByUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_contract_signed_page_uploaded_by");
-    }
-}
-
-public sealed class ContractCollectionCaseConfiguration : IEntityTypeConfiguration<ContractCollectionCase>
-{
-    public void Configure(EntityTypeBuilder<ContractCollectionCase> builder)
-    {
-        builder.ToTable("contract_collection_case", t =>
-        {
-            t.HasCheckConstraint("ck_contract_collection_case_status", $"status IN ({PlanSql.In(CollectionCaseStatuses.All)})");
-            t.HasCheckConstraint("ck_contract_collection_case_resolved",
-                $"(status = '{CollectionCaseStatuses.Resolved}') = (resolved_at IS NOT NULL AND resolution IS NOT NULL)");
-            t.HasCheckConstraint("ck_contract_collection_case_amount", "amount_due > 0");
-        });
-        builder.HasKey(x => x.Id);
-        builder.Property(x => x.Id).HasColumnName("id");
-        builder.Property(x => x.ContractId).HasColumnName("contract_id").IsRequired();
-        builder.Property(x => x.InstallmentId).HasColumnName("installment_id").IsRequired();
-        builder.Property(x => x.CustomerUserId).HasColumnName("customer_user_id").IsRequired();
-        builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(30).IsRequired();
-        builder.Property(x => x.OpenedAt).HasColumnName("opened_at").IsRequired();
-        builder.Property(x => x.DueAt).HasColumnName("due_at").IsRequired();
-        builder.Property(x => x.AmountDue).HasColumnName("amount_due").HasPrecision(18, 2).IsRequired();
-        builder.Property(x => x.PromisedPaymentDate).HasColumnName("promised_payment_date");
-        builder.Property(x => x.ResolvedAt).HasColumnName("resolved_at");
-        builder.Property(x => x.ResolvedByUserId).HasColumnName("resolved_by_user_id");
-        builder.Property(x => x.Resolution).HasColumnName("resolution").HasMaxLength(1000);
-        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
-        builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
-        // One open case per installment (the overdue sweep and concurrent sweeps never open two).
-        builder.HasIndex(x => x.InstallmentId).IsUnique().HasFilter($"status <> '{CollectionCaseStatuses.Resolved}'")
-            .HasDatabaseName("ux_contract_collection_case_one_open");
-        builder.HasIndex(x => new { x.Status, x.OpenedAt }).HasDatabaseName("ix_contract_collection_case_status_opened");
-        builder.HasIndex(x => x.ContractId).HasDatabaseName("ix_contract_collection_case_contract");
-        builder.HasOne<CustomerContract>().WithMany().HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_case_contract");
-        builder.HasOne<ContractInstallment>().WithMany().HasForeignKey(x => x.InstallmentId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_case_installment");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CustomerUserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_case_customer");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ResolvedByUserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_case_resolved_by");
-    }
-}
-
-public sealed class ContractCollectionActivityConfiguration : IEntityTypeConfiguration<ContractCollectionActivity>
-{
-    public void Configure(EntityTypeBuilder<ContractCollectionActivity> builder)
-    {
-        builder.ToTable("contract_collection_activity", t => t.HasCheckConstraint("ck_contract_collection_activity_kind",
-            $"kind IN ({PlanSql.In(CollectionActivityKinds.All)})"));
-        builder.HasKey(x => x.Id);
-        builder.Property(x => x.Id).HasColumnName("id");
-        builder.Property(x => x.CaseId).HasColumnName("case_id").IsRequired();
-        builder.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(20).IsRequired();
-        builder.Property(x => x.FromStatus).HasColumnName("from_status").HasMaxLength(30);
-        builder.Property(x => x.ToStatus).HasColumnName("to_status").HasMaxLength(30);
-        builder.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
-        builder.Property(x => x.ActorRole).HasColumnName("actor_role").HasMaxLength(20);
-        builder.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(30);
-        builder.Property(x => x.Summary).HasColumnName("summary").HasMaxLength(2000);
-        builder.Property(x => x.PromisedPaymentDate).HasColumnName("promised_payment_date");
-        builder.Property(x => x.EvidenceFileIds).HasColumnName("evidence_file_ids").HasColumnType("jsonb");
-        builder.Property(x => x.OccurredAt).HasColumnName("occurred_at").IsRequired();
-        builder.HasIndex(x => new { x.CaseId, x.OccurredAt }).HasDatabaseName("ix_contract_collection_activity_case");
-        builder.HasOne<ContractCollectionCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_activity_case");
-        builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("fk_contract_collection_activity_actor");
     }
 }
 

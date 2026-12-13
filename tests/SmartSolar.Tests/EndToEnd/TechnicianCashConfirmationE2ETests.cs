@@ -59,7 +59,6 @@ public sealed class TechnicianCashConfirmationE2ETests
         Assert.All(paid, a => Assert.Equal((flow.TechnicianId, (Guid?)null), (a.ConfirmedByUserId!.Value, a.EvidenceFileId)));
         Assert.Equal(["PT-BAL-01", "PT-DEP-01"], paid.Select(a => a.ProviderReference!).Order());
         Assert.Equal(view.TotalAmount, await ctx.Db.PaymentAttemptItems.Where(i => i.Status == PaymentItemStatuses.Settled).SumAsync(i => i.Amount));
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
         // The finalized signed document comes from the frozen snapshot with both signatures.
         var final = await ctx.Db.ContractFinalDocuments.AsNoTracking().SingleAsync(d => d.ContractId == flow.ContractId);
         Assert.Equal((await ctx.Db.ContractSigningSnapshots.AsNoTracking().SingleAsync(s => s.ContractId == flow.ContractId)).ContentSha256, final.DocumentHash);

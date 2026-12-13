@@ -36,12 +36,14 @@ public sealed class DashboardReconciliationTests
         async Task<CashConfirmation> Receipt(decimal amount, string reference)
             => new(amount, reference, await installation.VerifiedFileAsync(manager.Id, FilePurposes.PaymentEvidence), null);
 
-        // A: one cash payment for the contract and its package (an installation-wide disaster package is not sold since 2026-12-10).
+        // A: the contract paid in cash. No package can be bundled with it any more (installation-wide disaster cover is not sold since 2026-12-10, periodic
+        // maintenance was discontinued on 2026-12-13).
         Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId,
-            new PurchaseInput(a.Contract.ContractId, care.Id, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);
-        var bundle = (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId,
-            new PurchaseInput(a.Contract.ContractId, care.Id, null, true, PaymentMethods.Cash), None)).Value!.Checkout;
-        Assert.True((await payments.ConfirmCashAsync(manager.Id, a.Contract.ContractId, await Receipt(bundle.Amount, "PT-A"), None)).Succeeded);
+            new PurchaseInput(a.Contract.ContractId, shield.Id, true, PaymentMethods.Cash), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.PackageNotFound, (await ctx.Packages().PurchaseAsync(a.Cart.CustomerId,
+            new PurchaseInput(a.Contract.ContractId, care.Id, true, PaymentMethods.Cash), None)).ErrorCode);
+        Assert.True((await payments.SelectCashAsync(a.Cart.CustomerId, a.Contract.ContractId, None)).Succeeded);
+        Assert.True((await payments.ConfirmCashAsync(manager.Id, a.Contract.ContractId, await Receipt(a.Contract.TotalAmount, "PT-A"), None)).Succeeded);
 
         // B: cash confirmed, then the old online link is paid too (duplicate: REVIEW_REQUIRED, unapplied — never refunded), and its webhook delivered twice.
         var online = (await payments.CreateOrGetAttemptAsync(b.Cart.CustomerId, b.Contract.ContractId, None)).Value!;
@@ -62,12 +64,12 @@ public sealed class DashboardReconciliationTests
 
         var contractRevenue = a.Contract.TotalAmount + b.Contract.TotalAmount;   // each contract once; C is pending
         Assert.Equal(contractRevenue, Metric("collected_contracts"));
-        Assert.Equal(2_000_000m, Metric("collected_packages"));                    // bundle lines, not the whole bundle
+        Assert.Equal(0m, Metric("collected_packages"));
         Assert.Equal(0m, Metric("collected_services"));
         Assert.Equal(b.Contract.TotalAmount, Metric("collected_unapplied"));       // the duplicate, once despite two deliveries
-        Assert.Equal(contractRevenue + 2_000_000m + b.Contract.TotalAmount, Metric("collected_total"));
+        Assert.Equal(contractRevenue + b.Contract.TotalAmount, Metric("collected_total"));
         Assert.DoesNotContain(view.Metrics, m => m.Key is "refunded" or "net_collected");   // no refund figure (SmartSolar does not refund in the app)
-        Assert.Equal(1m, Metric("package_purchases"));
+        Assert.Equal(0m, Metric("package_purchases"));
 
         // Reconciliation with the detail records: gross = every amount actually received in the period.
         var received = await ctx.Db.PaymentAttempts.AsNoTracking()
@@ -80,7 +82,6 @@ public sealed class DashboardReconciliationTests
         var row = Assert.Single(ledger.Items);
         Assert.Equal((b.Contract.TotalAmount, online.PaymentAttemptId), (row.Amount, row.PaymentAttemptId));
         Assert.Equal(Metric("collected_unapplied"), ledger.Items.Sum(r => r.Amount));
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());   // no refund is ever created
     }
 
     [Fact]

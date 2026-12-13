@@ -43,13 +43,6 @@ public sealed class OnSiteSurveyReport
     // feasibility is derived from them. Not a legal approval.
     /// <summary><see cref="OnSiteSurveyVocabulary.Assessment"/>: the technician's fire-safety (PCCC) assessment of the site.</summary>
     public string? FireSafetySuitability { get; set; }
-    /// <summary>HISTORY ONLY (retired 2026-12-12): legal documents assessed by an earlier survey; never written or read by the workflow.</summary>
-    public string? RequiredPermits { get; set; }
-    /// <summary>HISTORY ONLY (retired 2026-12-12): confirmation of a conditional conclusion; conditional conclusions no longer exist.</summary>
-    public int? ConditionsConfirmedVersion { get; set; }
-    public DateTimeOffset? ConditionsConfirmedAt { get; set; }
-    public Guid? ConditionsConfirmedByUserId { get; set; }
-    public string? ConditionsConfirmationNote { get; set; }
     public string? ProposedInverterLocation { get; set; }
     public string? ProposedPanelLayoutNotes { get; set; }
     public decimal? MeasuredLatitude { get; set; }

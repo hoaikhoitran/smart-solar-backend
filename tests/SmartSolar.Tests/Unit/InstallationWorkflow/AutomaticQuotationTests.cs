@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SmartSolar.Modules.Catalog.Enums;
+using SmartSolar.Modules.Common.Results;
 using SmartSolar.Modules.OnSiteSurveys;
 using SmartSolar.Modules.Quotations;
 using SmartSolar.Tests.TestSupport;
@@ -121,7 +122,6 @@ public sealed class AutomaticQuotationTests
     }
 
     [Theory]
-    [InlineData("FEASIBLE_WITH_CONDITIONS", AutomaticQuotationOutcomes.PendingSalesReview, 1)]
     [InlineData("NOT_FEASIBLE", AutomaticQuotationOutcomes.NotFeasible, 0)]
     public async Task Feasibility_decides_whether_an_installation_quotation_can_be_issued(string feasibility, string outcome, int quotations)
     {
@@ -134,6 +134,35 @@ public sealed class AutomaticQuotationTests
         var stored = await AutomaticQuotationFixture.QuotationsAsync(ctx, s.Request.Request.Id);
         Assert.Equal(quotations, stored.Count);
         Assert.All(stored, q => Assert.Equal(QuotationStatuses.Draft, q.Status));
+    }
+
+    /// <summary>
+    /// 2026-12-12: the conclusion is derived from the three criteria. A conditional conclusion (FEASIBLE_WITH_CONDITIONS, which sent the draft to Sales
+    /// review before) and a conclusion that contradicts the criteria are refused on input; nothing is stored.
+    /// </summary>
+    [Fact]
+    public async Task A_conditional_or_contradicting_conclusion_is_refused_and_the_criteria_decide()
+    {
+        var (ctx, s, catalog) = await ReadyAsync();
+        await using var _ = ctx;
+        ctx.Clock.Now = At(10).ToUniversalTime();
+        var started = await ctx.OnSite().StartAsync(s.Technician.Id, s.AppointmentId, None);
+        Assert.True(started.Succeeded, started.Message);
+        foreach (var data in new[]
+                 {
+                     AutomaticQuotationFixture.Data(catalog.StandardBill()) with { InstallationFeasibility = "FEASIBLE_WITH_CONDITIONS" },
+                     AutomaticQuotationFixture.Data(catalog.StandardBill()) with { InstallationFeasibility = "NOT_FEASIBLE" },   // all three SUITABLE
+                 })
+        {
+            var refused = await ctx.OnSite().SaveAsync(new SaveOnSiteSurveyCommand(s.Technician.Id, s.AppointmentId, started.Value!.Revision, data), None);
+            Assert.Equal(CommonErrorCodes.ValidationFailed, refused.ErrorCode);
+            Assert.Contains("installationFeasibility", System.Text.Json.JsonSerializer.Serialize(refused.Details));
+        }
+        // Omitted, the conclusion is derived from the criteria.
+        var saved = await ctx.OnSite().SaveAsync(new SaveOnSiteSurveyCommand(s.Technician.Id, s.AppointmentId, started.Value!.Revision,
+            AutomaticQuotationFixture.Data(catalog.StandardBill()) with { InstallationFeasibility = null, StructuralSuitability = "NOT_SUITABLE" }), None);
+        Assert.True(saved.Succeeded, saved.Message);
+        Assert.Equal("NOT_FEASIBLE", saved.Value!.Data.InstallationFeasibility);
     }
 
     [Fact]

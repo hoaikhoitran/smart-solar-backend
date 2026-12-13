@@ -3,10 +3,10 @@ namespace SmartSolar.Modules.AfterSales;
 // =====================================================================================================================
 // Flow 3 — After-Sales Services. All entities of the module live in this file, grouped by business area:
 //   1. Admin configuration   (warranty duration options, service package catalog)
-//   2. Purchased packages     (subscriptions with an immutable snapshot, maintenance visit entitlements)
-//   3. Service requests       (faults, maintenance visits, one-time maintenance; items, visits, evidence, quotations)
+//   2. Purchased packages     (subscriptions with an immutable snapshot)
+//   3. Service requests       (faults, one-time paid maintenance, historical periodic maintenance visits; items, visits, evidence, quotations)
 //   4. Disaster protection    (claims with reserved / consumed support)
-//   5. Sales queue, historical refund records, audit events and in-app notifications
+//   5. Sales queue, audit events and in-app notifications
 // Money is VND in decimal(18,0); every timestamp is UTC; every period end is EXCLUSIVE.
 // =====================================================================================================================
 
@@ -35,8 +35,9 @@ public static class WarrantyOptionKinds
 }
 
 /// <summary>
-/// A sellable package: MAINTENANCE (visits in given plan months) or DISASTER_PROTECTION (repair-cost support for covered disaster
-/// types). Editing a package affects future purchases only: every purchase stores its own snapshot.
+/// A sellable package: DISASTER_PROTECTION (repair-cost support for covered disaster types) or WARRANTY_EXTENSION. Periodic MAINTENANCE packages were
+/// discontinued on 2026-12-13: their rows stay as the catalog history of earlier purchases (inactive, never sold again). Editing a package affects future
+/// purchases only: every purchase stores its own snapshot.
 /// </summary>
 public sealed class ServicePackage
 {
@@ -47,7 +48,7 @@ public sealed class ServicePackage
     public decimal Price { get; set; }
     public int DurationMonths { get; set; }
 
-    /// <summary>MAINTENANCE: plan months of the included visits, comma separated ("6,12"); one visit per listed month.</summary>
+    /// <summary>HISTORY ONLY (periodic maintenance discontinued 2026-12-13): plan months of the included visits of a MAINTENANCE package ("6,12").</summary>
     public string? VisitMonths { get; set; }
 
     /// <summary>DISASTER_PROTECTION: covered disaster types, comma separated ("STORM,FLOOD").</summary>
@@ -125,16 +126,21 @@ public sealed class ServiceCoverageAllocation
 
 public static class ServicePackageKinds
 {
+    /// <summary>HISTORY ONLY: periodic maintenance was discontinued on 2026-12-13. Stored packages, purchases and contract snapshots keep the value.</summary>
     public const string Maintenance = "MAINTENANCE";
     public const string DisasterProtection = "DISASTER_PROTECTION";
     public const string WarrantyExtension = "WARRANTY_EXTENSION";
 
+    /// <summary>Every stored value (database checks).</summary>
     public static readonly IReadOnlyList<string> All =
     [
         Maintenance,
         DisasterProtection,
         WarrantyExtension
     ];
+
+    /// <summary>The kinds the Admin may create and customers / technicians may buy.</summary>
+    public static readonly IReadOnlyList<string> Sellable = [DisasterProtection, WarrantyExtension];
 }
 
 public static class DisasterTypes
@@ -244,60 +250,12 @@ public static class SubscriptionStatuses
     public static bool HoldsTerm(string status) => status is Paid or Active or CancellationRequested;
 }
 
-/// <summary>
-/// One included maintenance visit of a MAINTENANCE term, for the plan month it belongs to. Period bounds are calendar-month
-/// anniversaries of the term start (start + (month − 1) months … start + month months, end exclusive). A visit is consumed only
-/// when the customer accepts the completed maintenance; it never moves to another term.
-/// </summary>
-public sealed class MaintenanceEntitlement
-{
-    public Guid Id { get; set; }
-    public Guid SubscriptionId { get; set; }
-    public int PlanMonth { get; set; }
-    public DateTimeOffset PeriodStartsAt { get; set; }
-    public DateTimeOffset PeriodEndsAt { get; set; }
-    public string Status { get; set; } = null!;
-
-    /// <summary>The booking currently using this visit (null while none).</summary>
-    public Guid? CurrentRequestId { get; set; }
-
-    /// <summary>SmartSolar rescheduled a valid booking: the visit may be completed until this instant (after the term end).</summary>
-    public DateTimeOffset? ExtendedUntil { get; set; }
-
-    public DateTimeOffset? NotifiedAt { get; set; }
-
-    /// <summary>When the Sales follow-up task was created for this visit (created at most once).</summary>
-    public DateTimeOffset? FollowUpCreatedAt { get; set; }
-
-    public DateTimeOffset? ConsumedAt { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
-    public int Revision { get; set; }
-}
-
-public static class EntitlementStatuses
-{
-    public const string Available = "AVAILABLE";
-    public const string Booked = "BOOKED";
-    public const string Consumed = "CONSUMED";
-
-    /// <summary>Sales could not reach the customer for this planned month (the visit stays bookable while the term is active).</summary>
-    public const string NotCompleted = "NOT_COMPLETED";
-
-    /// <summary>The term ended without the visit being used.</summary>
-    public const string Expired = "EXPIRED";
-
-    /// <summary>A SmartSolar-delayed booking was not completed within the extension window.</summary>
-    public const string ExpiredUnfulfilled = "EXPIRED_UNFULFILLED";
-
-    public static readonly IReadOnlyList<string> All = [Available, Booked, Consumed, NotCompleted, Expired, ExpiredUnfulfilled];
-}
-
 // ------------------------------------------------------------------------------------------------ 3. service requests
 
 /// <summary>
 /// One after-sales job on a handed-over installation, with its own status, visits, quotations, payments and final customer acceptance.
-/// Kinds: FAULT (customer-reported problem, possibly a disaster claim), MAINTENANCE (one included visit of a subscription) and
-/// ONE_TIME_MAINTENANCE (a single paid maintenance). Several requests of one installation may be open at the same time.
+/// Kinds: FAULT (customer-reported problem, possibly a disaster claim) and ONE_TIME_MAINTENANCE (a single paid maintenance). MAINTENANCE (one included
+/// visit of a periodic plan) is history only since 2026-12-13. Several requests of one installation may be open at the same time.
 /// </summary>
 public sealed class ServiceRequest
 {
@@ -324,7 +282,6 @@ public sealed class ServiceRequest
     public bool WithinRepairWarranty { get; set; }
 
     // ---- links
-    public Guid? MaintenanceEntitlementId { get; set; }
     public Guid? OriginRequestId { get; set; }
     public Guid? DuplicateOfRequestId { get; set; }
 
@@ -353,6 +310,7 @@ public sealed class ServiceRequest
 public static class ServiceRequestKinds
 {
     public const string Fault = "FAULT";
+    /// <summary>HISTORY ONLY: a visit of a periodic maintenance plan (discontinued 2026-12-13). Stored requests keep the value; no new one is created.</summary>
     public const string Maintenance = "MAINTENANCE";
     public const string OneTimeMaintenance = "ONE_TIME_MAINTENANCE";
     public static readonly IReadOnlyList<string> All = [Fault, Maintenance, OneTimeMaintenance];
@@ -821,7 +779,6 @@ public sealed class SalesTask
     public string TaskType { get; set; } = null!;
     public string Status { get; set; } = null!;
     public Guid? RequestId { get; set; }
-    public Guid? EntitlementId { get; set; }
     public Guid CustomerUserId { get; set; }
     public Guid? AssignedSalesUserId { get; set; }
     public DateTimeOffset? ClaimedAt { get; set; }
@@ -838,6 +795,7 @@ public static class SalesTaskTypes
 {
     public const string RepairQuotation = "REPAIR_QUOTATION";
     public const string MaintenanceQuotation = "MAINTENANCE_QUOTATION";
+    /// <summary>HISTORY ONLY: follow-up of an unbooked periodic maintenance visit (discontinued 2026-12-13).</summary>
     public const string MaintenanceFollowUp = "MAINTENANCE_FOLLOW_UP";
     public const string AcceptanceFollowUp = "ACCEPTANCE_FOLLOW_UP";
     public static readonly IReadOnlyList<string> All = [RepairQuotation, MaintenanceQuotation, MaintenanceFollowUp, AcceptanceFollowUp];
@@ -862,51 +820,6 @@ public static class FollowUpOutcomes
     public const string Declined = "DECLINED";
     public const string Unreachable = "UNREACHABLE";
     public static readonly IReadOnlyList<string> All = [Booked, WillBookLater, Declined, Unreachable];
-}
-
-/// <summary>
-/// HISTORY ONLY (2026-12-12): rows of the table <c>refund_record</c> written before SmartSolar stopped supporting refunds (unapplied money recorded as
-/// "refund requests", and the retired Business V3 failed-repair refunds). Nothing reads or writes them any more; they are kept unchanged as financial
-/// history. Unapplied money carried over from them lives in <see cref="Payments.UnappliedPayment"/> (with <c>LegacyRefundRecordId</c>).
-/// </summary>
-public sealed class RefundRecord
-{
-    public Guid Id { get; set; }
-    public Guid CustomerUserId { get; set; }
-    public Guid? PaymentAttemptId { get; set; }
-    public Guid? SubscriptionId { get; set; }
-    public Guid? QuotationId { get; set; }
-    public Guid? RequestId { get; set; }
-    public decimal OriginalAmount { get; set; }
-    public decimal? ApprovedAmount { get; set; }
-    public string Reason { get; set; } = null!;
-    public string Status { get; set; } = null!;
-    public Guid? ApprovedByUserId { get; set; }
-    public DateTimeOffset? ApprovedAt { get; set; }
-    public string? DecisionNote { get; set; }
-    public Guid? RecordedByUserId { get; set; }
-
-    /// <summary>When the money was actually returned (the reporting date of the refund).</summary>
-    public DateTimeOffset? RefundedAt { get; set; }
-
-    public string? RefundReference { get; set; }
-    /// <summary>Business V3 failed paid repair: the service item whose unsuccessful work the refund is attributable to (one refund per item).</summary>
-    public Guid? ServiceItemId { get; set; }
-    /// <summary>Verified settlement evidence (PAYMENT_EVIDENCE file) recorded with the refund; required to mark it REFUNDED.</summary>
-    public Guid? EvidenceFileId { get; set; }
-    public DateTimeOffset CreatedAt { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
-    public int Revision { get; set; }
-}
-
-/// <summary>Values of the historical <see cref="RefundRecord"/> rows (database check only).</summary>
-public static class RefundStatuses
-{
-    public const string PendingApproval = "PENDING_APPROVAL";
-    public const string Approved = "APPROVED";
-    public const string Rejected = "REJECTED";
-    public const string Refunded = "REFUNDED";
-    public static readonly IReadOnlyList<string> All = [PendingApproval, Approved, Rejected, Refunded];
 }
 
 /// <summary>
@@ -970,7 +883,6 @@ public static class AfterSalesErrorCodes
     public const string PackageNotFound = "SERVICE_PACKAGE_NOT_FOUND";
     public const string BundledPackageNotFound = "BUNDLED_PACKAGE_NOT_FOUND";
     public const string SubscriptionNotFound = "SERVICE_SUBSCRIPTION_NOT_FOUND";
-    public const string EntitlementNotFound = "MAINTENANCE_ENTITLEMENT_NOT_FOUND";
     public const string TaskNotFound = "SALES_TASK_NOT_FOUND";
     public const string AssetNotFound = "AFTER_SALES_ASSET_NOT_FOUND";
     public const string OptionNotFound = "WARRANTY_OPTION_NOT_FOUND";
@@ -994,7 +906,6 @@ public static class AfterSalesErrorCodes
     /// <summary>A product of a technician quotation has no catalog price: an Admin must price it before it can be quoted (409).</summary>
     public const string PriceMissing = "SERVICE_QUOTATION_PRICE_MISSING";
     public const string BookingTooSoon = "MAINTENANCE_BOOKING_TOO_SOON";
-    public const string OutsidePeriod = "MAINTENANCE_OUTSIDE_PERIOD";
     public const string ChangeTooLate = "AFTER_SALES_CHANGE_TOO_LATE";
     public const string TermOverlap = "SERVICE_SUBSCRIPTION_OVERLAP";
     /// <summary>A per-panel purchase names panels that are not active installed panels of the installation, or more units than a row has (400).</summary>

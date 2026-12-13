@@ -138,15 +138,20 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         Assert.Contains(manualKey, actual);
         actual = actual.Where(k => k != manualKey).ToList();
         // DatabaseIntegrityHardening manual SQL: the 26 cross-entity composite FKs (NO ACTION; three are DEFERRABLE), not part of the EF model.
+        // FinalSchemaCleanup (2026-12-12) dropped the tables of 4 of them (contract_collection_case, cash_receipt_submission) with their FKs.
         var hardeningKeys = SmartSolar.Infrastructure.Persistence.IntegrityHardeningCatalog.ForeignKeys
+            .Where(f => !SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.DroppedTables.Contains(f.Table))
             .Select(f => new ModelForeignKey(f.Table, string.Join(",", f.Columns), f.Principal, 'a')).ToList();
-        Assert.Equal(26, hardeningKeys.Count);
+        Assert.Equal(22, hardeningKeys.Count);
         Assert.All(hardeningKeys, k => Assert.Contains(k, actual));
         actual = actual.Where(k => !hardeningKeys.Contains(k)).ToList();
         // ForeignKeyNormalization: the 41 redundant single-column FKs stay in the EF model, marked NoDatabaseConstraint, and must be ABSENT from
         // the database; every hop of their coverage chain (validated, immediate composite or single FKs) must be present instead.
-        var normalization = SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.RedundantForeignKeys;
-        Assert.Equal(41, normalization.Count);
+        // The FKs of the tables FinalSchemaCleanup dropped stay catalogued for the historical migrations and are skipped here (gone with their table).
+        Assert.Equal(41, SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.RedundantForeignKeys.Count);
+        static bool Kept(string table) => !SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.DroppedTables.Contains(table);
+        var normalization = SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.RedundantForeignKeys
+            .Where(k => Kept(k.Table)).Select(k => k with { Coverage = k.Coverage.Where(h => Kept(h.Table)).ToArray() }).ToList();
         var withoutConstraint = normalization.Select(k => new ModelForeignKey(k.Table, k.Column, k.Principal, 'r')).ToList();
         Assert.Equal(withoutConstraint.OrderBy(k => k.ToString()), AnnotatedModelForeignKeys().OrderBy(k => k.ToString()));
         Assert.All(withoutConstraint, k => Assert.DoesNotContain(k, actual));
@@ -280,12 +285,6 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
             var v4Project = await PaymentPlanFlow.CompletionReportedAsync(v4, flow);
             Assert.Contains(await v4.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == v4Project).Select(a => a.ContractWarrantyItemId).ToListAsync(),
                 id => id is not null);
-            // A historical conditions confirmation (retired 2026-12-12, kept as history: onsite_survey_report.conditions_confirmed_by_user_id), as stored then.
-            var report = await v4.Db.OnSiteSurveyReports.SingleAsync();
-            (report.ConditionsConfirmedVersion, report.ConditionsConfirmedAt, report.ConditionsConfirmedByUserId, report.ConditionsConfirmationNote) =
-                (report.Version, DateTimeOffset.UtcNow, report.TechnicianUserId, "Breaker replaced");
-            await v4.Db.SaveChangesAsync();
-            v4.Db.ChangeTracker.Clear();
             foreach (var gap in scenarioGaps.ToList())
             {
                 var (table, column) = (gap[..gap.IndexOf('.')], gap[(gap.IndexOf('.') + 1)..]);

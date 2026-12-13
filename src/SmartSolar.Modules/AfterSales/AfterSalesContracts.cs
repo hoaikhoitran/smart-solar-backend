@@ -168,14 +168,11 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<IReadOnlyList<ServiceSubscription>> ListSubscriptionsForContractAsync(Guid contractId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceSubscription>> ListSubscriptionsForCustomerAsync(Guid customerUserId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceSubscription>> ListSubscriptionsByStatusAsync(IReadOnlyCollection<string> statuses, CancellationToken cancellationToken);
-    Task<IReadOnlyList<MaintenanceEntitlement>> ListEntitlementsAsync(Guid subscriptionId, bool track, CancellationToken cancellationToken);
-    Task<MaintenanceEntitlement?> FindEntitlementAsync(Guid entitlementId, bool track, CancellationToken cancellationToken);
-    Task<IReadOnlyList<MaintenanceEntitlement>> ListEntitlementsByStatusAsync(IReadOnlyCollection<string> statuses, CancellationToken cancellationToken);
 
     // ---- sales queue, history (money that PayOS confirmed but that could not be applied is kept as UnappliedPayment rows; see AfterSalesPaymentSettlement)
     Task<IReadOnlyList<SalesTask>> ListTasksAsync(string? status, Guid? assignedSalesUserId, CancellationToken cancellationToken);
     Task<SalesTask?> FindTaskAsync(Guid taskId, bool track, CancellationToken cancellationToken);
-    Task<SalesTask?> FindOpenTaskAsync(Guid? requestId, Guid? entitlementId, string taskType, bool track, CancellationToken cancellationToken);
+    Task<SalesTask?> FindOpenTaskAsync(Guid? requestId, string taskType, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<AfterSalesEvent>> ListEventsAsync(string subjectType, Guid subjectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<AfterSalesNotification>> ListNotificationsAsync(Guid recipientUserId, CancellationToken cancellationToken);
 
@@ -186,9 +183,6 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 
     // ---- payments seen from after-sales
     Task<PaymentAttempt?> FindPaymentAttemptAsync(Guid attemptId, CancellationToken cancellationToken);
-    /// <summary>True while a technician cash receipt of one of the request's quotations waits for a Manager/Admin review (2026-11-27).</summary>
-    Task<bool> HasCashReceiptUnderReviewAsync(Guid requestId, CancellationToken cancellationToken);
-
     // ---- users
     Task<bool> IsActiveUserWithRoleAsync(Guid userId, string roleCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<Guid>> ListActiveUserIdsWithRoleAsync(string roleCode, CancellationToken cancellationToken);
@@ -222,7 +216,7 @@ public sealed record DashboardFilter(Guid? OperationalZoneId, string? ServiceTyp
 /// </summary>
 public sealed record DashboardNumbers(
     int TotalCustomers, int NewCustomers, int InstallationProjects, int CompletedInstallations, int ActiveInstallationWarranties,
-    int ReportedFaultRequests, int CompletedRepairs, int CompletedMaintenanceVisits, int ActiveMaintenanceSubscriptions,
+    int ReportedFaultRequests, int CompletedRepairs, int CompletedMaintenanceVisits,
     int ActiveDisasterSubscriptions, int PackagePurchases, int ActiveTechnicians, int TechnicianServiceVisits,
     decimal CollectedContracts, decimal CollectedPackages, decimal CollectedServices, decimal CollectedUnapplied = 0)
 {

@@ -45,7 +45,6 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
         var subscriptions = db.ServiceSubscriptions.AsNoTracking()
             .Where(s => zoneId == null || projects.Any(p => p.ContractId == s.ContractId));
         var covering = subscriptions.Where(s => s.Status != SubscriptionStatuses.Cancelled && s.StartsAt <= endOfPeriod && s.EndsAt > endOfPeriod);
-        var activeMaintenance = await covering.CountAsync(s => s.Kind == ServicePackageKinds.Maintenance, cancellationToken);
         var activeDisaster = await covering.CountAsync(s => s.Kind == ServicePackageKinds.DisasterProtection, cancellationToken);
         var purchases = await subscriptions.CountAsync(s => s.PaidAt >= fromUtc && s.PaidAt < toUtc, cancellationToken);
 
@@ -61,7 +60,7 @@ public sealed class AfterSalesReportQueries(AppDbContext db) : IAfterSalesReport
         var (contracts, packages, services, unapplied) = await CollectedAsync(projects, zoneId, fromUtc, toUtc, cancellationToken);
 
         return new DashboardNumbers(totalCustomers, newCustomers, newProjects, handedOver, activeWarranties, faultsReported, repairsCompleted,
-            maintenanceCompleted, activeMaintenance, activeDisaster, purchases, activeTechnicians, reportedVisits, contracts, packages, services, unapplied);
+            maintenanceCompleted, activeDisaster, purchases, activeTechnicians, reportedVisits, contracts, packages, services, unapplied);
     }
 
     /// <summary>Handed-over installations whose warranty (handover + contract months, local calendar) covers the end of the period.</summary>

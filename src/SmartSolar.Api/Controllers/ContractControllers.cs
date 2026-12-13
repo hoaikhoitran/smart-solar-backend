@@ -174,16 +174,6 @@ public sealed class CustomerContractsController(ContractHandlers handlers, Contr
         => CurrentUserId() is { } user ? Respond(await handlers.GetForCustomerAsync(user, contractId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Retired (2026-11-19): the customer no longer uploads a signed scan. The paper contract is signed on site after the deposit and the technician
-    /// uploads the photographed pages; the customer reads them with <c>GET …/signature-sets</c>.
-    /// </summary>
-    [HttpPost("{contractId:guid}/signed-document")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult SubmitSigned(Guid contractId)
-        => Retired("None for the customer: the technician uploads the signed paper pages (POST /api/technician/contracts/{contractId}/signature-set …)");
-
-    /// <summary>
     /// A presigned GET URL for the official PDF of one of the customer's own contract versions (from AWAITING_SIGNATURE on, superseded versions
     /// included as history). Downloading never changes the contract: paying still needs the SIGNED status through the payment endpoints.
     /// </summary>

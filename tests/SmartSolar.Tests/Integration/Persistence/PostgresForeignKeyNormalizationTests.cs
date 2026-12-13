@@ -80,8 +80,10 @@ public sealed class PostgresForeignKeyNormalizationTests
         {
             Assert.Equal([TechnicianActor, CustomerDomain, "20261208152909_AssetSerialAndOffSiteRepair", .. PostgresTestDatabase.MigrationsAfterAssetSerial], await db.Database.GetPendingMigrationsAsync());
             Assert.Equal(TechnicianDomain, (await db.Database.GetAppliedMigrationsAsync()).Last());
-            // The model keeps all 41 relationships, marked; none of them is in the PostgreSQL create script.
-            Assert.Equal(41, db.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys())
+            // The model keeps the 41 relationships, marked, except the 7 of the tables FinalSchemaCleanup dropped (2026-12-12); none of them is in the
+            // PostgreSQL create script.
+            Assert.Equal(34, ForeignKeyNormalizationCatalog.RedundantForeignKeys.Count(k => !ForeignKeyNormalizationCatalog.DroppedTables.Contains(k.Table)));
+            Assert.Equal(34, db.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys())
                 .Count(fk => fk.FindAnnotation(ForeignKeyNormalizationCatalog.NoDatabaseConstraint) is not null));
             var script = db.Database.GenerateCreateScript();
             Assert.All(ForeignKeyNormalizationCatalog.RedundantForeignKeys, k => Assert.DoesNotContain($"CONSTRAINT {ForeignKeyNormalizationCatalog.Quote(k.Name)} ", script));
@@ -218,7 +220,9 @@ public sealed class PostgresForeignKeyNormalizationTests
             """);
         await MigrateAsync(database);
 
-        var hops = ForeignKeyNormalizationCatalog.RedundantForeignKeys.SelectMany(k => k.Coverage).Select(h => (h.Table, h.Constraint)).Distinct().ToList();
+        // Hops on the tables FinalSchemaCleanup (2026-12-12) dropped went with their tables.
+        var hops = ForeignKeyNormalizationCatalog.RedundantForeignKeys.SelectMany(k => k.Coverage)
+            .Where(h => !ForeignKeyNormalizationCatalog.DroppedTables.Contains(h.Table)).Select(h => (h.Table, h.Constraint)).Distinct().ToList();
         Assert.NotEmpty(hops);
         foreach (var (table, constraint) in hops)
             Assert.Equal(["1"], await RowsAsync(database, $"""

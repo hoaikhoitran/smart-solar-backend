@@ -20,7 +20,7 @@ public sealed class FeFeedbackFixesTests
     [Fact]
     public async Task ISSUE01_agreed_with_bundled_per_panel_packages_returns_a_contract_that_opens_with_its_30_70_plan()
     {
-        var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync(withMaintenance: true);
+        var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync();
         var ctx = w.Ctx;
         await using var _ = w.After;
         var quotationId = flow.Cart.Quotation.QuotationId;

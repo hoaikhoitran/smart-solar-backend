@@ -9,15 +9,11 @@ public sealed class AfterSalesRulesTests
     private static DateTimeOffset Local(int y, int m, int d) => new(y, m, d, 0, 0, 0, TimeSpan.FromHours(7));
 
     [Fact]
-    public void Terms_and_maintenance_periods_follow_month_anniversaries_in_local_time()
+    public void Terms_follow_month_anniversaries_in_local_time()
     {
         Assert.Equal(Local(2027, 10, 20), AfterSalesRules.AddMonths(Local(2026, 10, 20), 12, Vietnam));
         Assert.Equal(Local(2027, 2, 28), AfterSalesRules.AddMonths(Local(2027, 1, 31), 1, Vietnam));   // clamped, not 30 days
-
-        var (start, end) = AfterSalesRules.MaintenancePeriod(Local(2026, 10, 20), 6, Vietnam);
-        Assert.Equal(Local(2027, 3, 20), start);
-        Assert.Equal(Local(2027, 4, 20), end);
-        Assert.Equal(TimeSpan.Zero, start.ToUniversalTime().Offset);
+        Assert.Equal(TimeSpan.Zero, AfterSalesRules.AddMonths(Local(2026, 10, 20), 5, Vietnam).Offset);
     }
 
     [Theory]

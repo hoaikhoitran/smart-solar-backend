@@ -12,7 +12,7 @@ namespace SmartSolar.Modules.AfterSales;
 /// <param name="ImageUrl">Cover picture: absolute https URL (the public address of an uploaded PACKAGE_IMAGE file, or a hosted picture); null removes it.</param>
 /// <param name="PricingUnit">PER_PANEL or PER_INSTALLATION_LEGACY. Create: omitted = PER_INSTALLATION_LEGACY (the historical meaning). Update: omitted = unchanged;
 /// it cannot be changed (create a new package instead), so an existing price is never reinterpreted.</param>
-public sealed record PackageInput(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths, IReadOnlyList<int>? VisitMonths,
+public sealed record PackageInput(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths,
     IReadOnlyList<string>? CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit, decimal? TermLimit, bool IsActive, string? ImageUrl = null,
     string? PricingUnit = null);
 
@@ -35,7 +35,6 @@ public sealed record PackageInput(string? Kind, string? Name, string? Descriptio
 
 public sealed record PurchaseInput(
     Guid ContractId,
-    Guid? MaintenancePackageId,
     Guid? DisasterPackageId,
     bool IncludeContract,
     string? PaymentMethod = null,
@@ -58,13 +57,11 @@ public static class PackagePaymentStates
 public sealed record PackagePaymentLineView(Guid SubscriptionId, string Kind, string PackageName, decimal Price, int? CoveredUnits);
 
 /// <summary>
-/// A package-only CASH order and its receipt review (same shape as the installment payment view). <see cref="PaymentState"/>: AWAITING_CASH_CONFIRMATION
-/// (pending; see <see cref="ReceiptStatus"/>), PAID, or the attempt status when it ended otherwise. <see cref="ReceiptStatus"/>: latest receipt state
-/// (SUBMITTED waiting for Sales, REJECTED send a new one, ACCEPTED) or null. <see cref="CurrentCashReceipt"/> / <see cref="CashReceipts"/> (oldest first):
-/// technician only, null for the customer.
+/// A package-only CASH order (same shape as the installment payment view). <see cref="PaymentState"/>: AWAITING_CASH_CONFIRMATION (the assigned technician
+/// confirms the cash), PAID, or the attempt status when it ended otherwise.
 /// </summary>
-public sealed record PackagePaymentView(Guid PaymentAttemptId, Guid ContractId, decimal Amount, string PaymentState, string? ReceiptStatus, PaymentAttemptView Payment,
-    IReadOnlyList<PackagePaymentLineView> Packages, CashReceiptView? CurrentCashReceipt, IReadOnlyList<CashReceiptView>? CashReceipts);
+public sealed record PackagePaymentView(Guid PaymentAttemptId, Guid ContractId, decimal Amount, string PaymentState, PaymentAttemptView Payment,
+    IReadOnlyList<PackagePaymentLineView> Packages);
 
 /// <summary>
 /// When a purchased term starts and ends. A term starts once its payment is verified AND the installation is handed over: at the later
@@ -95,29 +92,25 @@ public sealed class SubscriptionTerms(IAfterSalesUnitOfWork data, ISchedulingPol
     var continuous = previous is not null && previous.EndsAt >= earliest;
     var start = continuous ? previous!.EndsAt!.Value : earliest;
 
-    // Warranty extension starts when the original warranty ends.
-    if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
+    // Warranty extension continues the manufacturer warranty of its panel (one panel per order, checked at purchase and checkout): it starts when the original
+    // warranty ends; a renewal continues the renewed term instead. It never covers time before it was paid and the installation handed over.
+    if (subscription.Kind == ServicePackageKinds.WarrantyExtension && !continuous)
     {
-        var allocations = await data.ListCoverageAllocationsAsync(
-            [subscription.Id], token);
-
-        if (allocations.Count != 1)
-            throw new InvalidOperationException(
-                "Warranty extension requires exactly one panel.");
-
-        var asset = await data.FindAssetAsync(
-            allocations[0].InstalledAssetId, false, token);
-
-        if (asset is null ||
-            asset.ProjectId != projectId ||
-            asset.WarrantyEndsAt is not { } warrantyEnd ||
-            warrantyEnd < earliest)
+        var allocations = await data.ListCoverageAllocationsAsync([subscription.Id], token);
+        if (allocations.Count == 0)
+            throw new InvalidOperationException("Warranty extension covers at least one panel.");
+        var ends = new HashSet<DateTimeOffset>();
+        foreach (var allocation in allocations)
         {
-            throw new InvalidOperationException(
-                "Invalid manufacturer warranty period.");
+            var asset = await data.FindAssetAsync(allocation.InstalledAssetId, false, token);
+            if (asset is null || asset.ProjectId != projectId || asset.WarrantyEndsAt is not { } panelEnd)
+                throw new InvalidOperationException("Invalid manufacturer warranty period.");
+            ends.Add(panelEnd);
         }
-
-        start = warrantyEnd;
+        if (ends.Count != 1)
+            throw new InvalidOperationException("The covered panels' manufacturer warranties end on different dates.");
+        var warrantyEnd = ends.Single();
+        start = warrantyEnd > earliest ? warrantyEnd : earliest;
     }
 
     subscription.ProjectId = projectId;
@@ -129,18 +122,6 @@ public sealed class SubscriptionTerms(IAfterSalesUnitOfWork data, ISchedulingPol
         {
             var waitingDays = (await policies.GetAsync(token)).Get(AfterSalesSettingKeys.DisasterWaitingDays);
             subscription.CoverageStartsAt = continuous ? start : start.AddDays(waitingDays);
-        }
-        else if (subscription.Kind == ServicePackageKinds.Maintenance)
-        {
-            foreach (var month in AfterSalesRules.ParseMonths(subscription.VisitMonths))
-            {
-                var (periodStart, periodEnd) = AfterSalesRules.MaintenancePeriod(start, month, calendar.TimeZone);
-                data.Add(new MaintenanceEntitlement
-                {
-                    Id = Guid.NewGuid(), SubscriptionId = subscription.Id, PlanMonth = month, PeriodStartsAt = periodStart, PeriodEndsAt = periodEnd,
-                    Status = EntitlementStatuses.Available, UpdatedAt = now,
-                });
-            }
         }
         subscription.UpdatedAt = now;
         subscription.Revision++;
@@ -181,8 +162,13 @@ public sealed class ServicePackageHandlers(
 
     // ================================================================== Admin: catalog
 
+    /// <summary>
+    /// The catalog. <paramref name="activeOnly"/> (what customers see): sellable kinds only, so a historical periodic MAINTENANCE package is never offered
+    /// even if it was left active. The Admin list (all) keeps the historical packages.
+    /// </summary>
     public async Task<IReadOnlyList<PackageView>> ListPackagesAsync(string? kind, bool activeOnly, CancellationToken cancellationToken)
-        => (await data.ListPackagesAsync(kind, activeOnly, cancellationToken)).Select(AfterSalesViews.Package).ToList();
+        => (await data.ListPackagesAsync(kind, activeOnly, cancellationToken)).Where(p => !activeOnly || ServicePackageKinds.Sellable.Contains(p.Kind))
+            .Select(AfterSalesViews.Package).ToList();
 
     /// <summary>
     /// Technician (on-site sale): the packages that can be bundled with an installation quotation — active and priced PER_PANEL only (legacy
@@ -199,11 +185,11 @@ public sealed class ServicePackageHandlers(
             : kind.Trim().ToUpperInvariant();
 
         if (normalized is not null &&
-            !ServicePackageKinds.All.Contains(normalized))
+            !ServicePackageKinds.Sellable.Contains(normalized))
         {
             return OperationResult<IReadOnlyList<PackageView>>.Fail(
                 AfterSalesErrorCodes.ValidationFailed,
-                $"kind must be one of {string.Join(", ", ServicePackageKinds.All)}.");
+                $"kind must be one of {string.Join(", ", ServicePackageKinds.Sellable)}.");
         }
 
         var packages = await data.ListPackagesAsync(
@@ -213,7 +199,7 @@ public sealed class ServicePackageHandlers(
             packages
                 .Where(p =>
                     p.PricingUnit == PackagePricingUnits.PerPanel &&
-                    p.Kind != ServicePackageKinds.WarrantyExtension)
+                    p.Kind == ServicePackageKinds.DisasterProtection)
                 .Select(AfterSalesViews.Package)
                 .ToList());
     }
@@ -275,8 +261,9 @@ public sealed class ServicePackageHandlers(
         PackageInput input,
         Catalog.ProductImages.CatalogOptions catalog)
     {
-        if (!ServicePackageKinds.All.Contains(input.Kind ?? ""))
-            return $"Kind must be one of {string.Join(", ", ServicePackageKinds.All)}.";
+        // Periodic maintenance was discontinued (2026-12-13): no MAINTENANCE package is created or edited any more (stored ones stay as history).
+        if (!ServicePackageKinds.Sellable.Contains(input.Kind ?? ""))
+            return $"Kind must be one of {string.Join(", ", ServicePackageKinds.Sellable)}.";
 
         if (!string.IsNullOrWhiteSpace(input.PricingUnit) &&
             !PackagePricingUnits.All.Contains(input.PricingUnit.Trim().ToUpperInvariant()))
@@ -295,19 +282,8 @@ public sealed class ServicePackageHandlers(
         if (input.DurationMonths is < 1 or > 120)
             return "The duration is between 1 and 120 months.";
 
-        // Maintenance
-        if (input.Kind == ServicePackageKinds.Maintenance)
-        {
-            var months = input.VisitMonths ?? [];
-
-            if (months.Count == 0 ||
-                months.Distinct().Count() != months.Count ||
-                months.Any(m => m < 1 || m > input.DurationMonths))
-                return "Give the plan months of the visits (distinct, within the duration).";
-        }
-
         // Disaster protection
-        else if (input.Kind == ServicePackageKinds.DisasterProtection)
+        if (input.Kind == ServicePackageKinds.DisasterProtection)
         {
             var types = input.CoveredDisasterTypes ?? [];
 
@@ -349,9 +325,6 @@ public sealed class ServicePackageHandlers(
         PackageInput input,
         DateTimeOffset now)
     {
-        var maintenance =
-            input.Kind == ServicePackageKinds.Maintenance;
-
         var disaster =
             input.Kind == ServicePackageKinds.DisasterProtection;
 
@@ -360,9 +333,7 @@ public sealed class ServicePackageHandlers(
         package.Price = input.Price;
         package.DurationMonths = input.DurationMonths;
 
-        package.VisitMonths = maintenance
-            ? string.Join(",", input.VisitMonths!.Order())
-            : null;
+        package.VisitMonths = null;
 
         package.CoveredDisasterTypes = disaster
             ? string.Join(",", input.CoveredDisasterTypes!.Distinct().Order())
@@ -446,9 +417,9 @@ public sealed class ServicePackageHandlers(
     {
         var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
         if (installation is null) return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Installation was not found.");
-        if (input.IncludeContract || input.MaintenancePackageId is not null || (input.DisasterPackageId is null) == (input.WarrantyExtensionPackageId is null))
+        if (input.IncludeContract || (input.DisasterPackageId is null) == (input.WarrantyExtensionPackageId is null))
             return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.ValidationFailed,
-                "Order exactly one per-panel package: disasterPackageId or warrantyExtensionPackageId (no contract payment or maintenance).");
+                "Order exactly one per-panel package: disasterPackageId or warrantyExtensionPackageId (no contract payment).");
         return await PurchaseAsync(installation.CustomerUserId, input with { ContractId = installation.ContractId }, cancellationToken, technicianUserId);
     }
 
@@ -476,7 +447,6 @@ public sealed class ServicePackageHandlers(
     // Warranty extension (2026-12-12): per panel for one or more eligible panels, bought on its own (no contract line, other package or renewal).
     if (input.WarrantyExtensionPackageId is not null &&
         (input.IncludeContract ||
-        input.MaintenancePackageId is not null ||
         input.DisasterPackageId is not null ||
         input.RenewsSubscriptionId is not null))
     {
@@ -489,9 +459,6 @@ var packages = new List<ServicePackage>();
 
 foreach (var (id, kind) in new[]
 {
-    (input.MaintenancePackageId,
-        ServicePackageKinds.Maintenance),
-
     (input.DisasterPackageId,
         ServicePackageKinds.DisasterProtection),
 
@@ -617,7 +584,7 @@ if (packages.Count == 0)
                 Id = Guid.NewGuid(), CustomerUserId = customerUserId, ContractId = input.ContractId, ProjectId = contract.ProjectId, PackageId = p.Id, Kind = p.Kind,
                 Status = SubscriptionStatuses.AwaitingPayment, PackageName = p.Name,
                 // Retail per-panel amount = catalog unit price × panel units (100 % upfront); legacy = the installation-wide price.
-                Price = panel ? p.Price * planned.Units : p.Price, DurationMonths = p.DurationMonths, VisitMonths = p.VisitMonths,
+                Price = panel ? p.Price * planned.Units : p.Price, DurationMonths = p.DurationMonths,
                 CoveredDisasterTypes = p.CoveredDisasterTypes, CoveragePercent = p.CoveragePercent, PerIncidentLimit = p.PerIncidentLimit, TermLimit = p.TermLimit,
                 CoverageScope = panel ? CoverageScopes.Panel : CoverageScopes.Installation, UnitPrice = panel ? p.Price : null, CoveredUnits = panel ? planned.Units : null,
                 RenewsSubscriptionId = panel ? planned.Renews : null, CheckoutExpiresAt = expiresAt, CreatedAt = now, UpdatedAt = now,
@@ -632,9 +599,6 @@ if (packages.Count == 0)
         var items = subscriptions.Select(s => new CheckoutItem(
             s.Kind switch
             {
-                ServicePackageKinds.Maintenance =>
-                    PaymentItemTypes.MaintenancePackage,
-
                 ServicePackageKinds.DisasterProtection =>
                     PaymentItemTypes.DisasterPackage,
 
@@ -877,6 +841,12 @@ if (packages.Count == 0)
                 });
             }
             var units = allocations.Sum(a => a.UnitCount);
+            // One warranty-extension order covers one panel (its term starts when that panel's manufacturer warranty ends; the checkout and the cash
+            // confirmation re-check the same rule, PanelCoverageRules.ConflictAsync). Refused here, before any checkout, instead of failing at payment.
+            if (package.Kind == ServicePackageKinds.WarrantyExtension && allocations.Count != 1)
+                return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                    "Warranty extension is bought for one panel per order: name the panel (targetAssets).",
+                    new { eligibleUnits, requestedPanels = allocations.Count });
             if (input.Quantity is { } quantity && quantity != units)
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"quantity ({quantity}) must equal the units of targetAssets ({units}).");
             if (contracted is { } c && units > c)
@@ -902,7 +872,7 @@ if (packages.Count == 0)
         var list = new List<PackagePaymentView>();
         foreach (var group in (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
                      .Where(s => s.Status == SubscriptionStatuses.AwaitingPayment && s.CurrentPaymentAttemptId is not null).GroupBy(s => s.CurrentPaymentAttemptId!.Value))
-            if (await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, group.Key, group.ToList(), true, cancellationToken) is { } view
+            if (await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, group.Key, group.ToList(), cancellationToken) is { } view
                 && view.PaymentState == PackagePaymentStates.AwaitingCashConfirmation)
                 list.Add(view);
         return OperationResult<IReadOnlyList<PackagePaymentView>>.Ok(list);
@@ -913,27 +883,16 @@ if (packages.Count == 0)
         CancellationToken cancellationToken)
     {
         var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
-        var view = installation is null ? null : await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, null, true, cancellationToken);
+        var view = installation is null ? null : await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, null, cancellationToken);
         return view is null ? PackagePaymentNotFound<PackagePaymentView>() : OperationResult<PackagePaymentView>.Ok(view);
     }
 
-    /// <summary>The customer's own package-only CASH order: payment and receipt-review state (no receipt photos, numbers or staff notes).</summary>
+    /// <summary>The customer's own package-only CASH order and its payment state.</summary>
     public async Task<OperationResult<PackagePaymentView>> GetPackagePaymentForCustomerAsync(Guid customerUserId, Guid attemptId, CancellationToken cancellationToken)
     {
         var lines = (await data.ListSubscriptionsForCustomerAsync(customerUserId, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
-        var view = lines.Count == 0 ? null : await PackagePaymentAsync(customerUserId, lines[0].ContractId, attemptId, lines, false, cancellationToken);
+        var view = lines.Count == 0 ? null : await PackagePaymentAsync(customerUserId, lines[0].ContractId, attemptId, lines, cancellationToken);
         return view is null ? PackagePaymentNotFound<PackagePaymentView>() : OperationResult<PackagePaymentView>.Ok(view);
-    }
-
-    /// <summary>A receipt of this installation's package order, for its photo URL (technician serving the installation); otherwise 404.</summary>
-    public async Task<OperationResult<CashReceiptSubmission>> FindPackageCashReceiptForTechnicianAsync(Guid technicianUserId, Guid projectId, Guid attemptId,
-        Guid receiptId, CancellationToken cancellationToken)
-    {
-        var installation = await TechnicianInstallationAsync(technicianUserId, projectId, cancellationToken);
-        var receipt = installation is null ? null : await payments.FindCashReceiptAsync(receiptId, cancellationToken);
-        return receipt is null || receipt.Kind != CashReceiptKinds.ServicePackage || receipt.PaymentAttemptId != attemptId || receipt.ContractId != installation!.ContractId
-            ? OperationResult<CashReceiptSubmission>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found.")
-            : OperationResult<CashReceiptSubmission>.Ok(receipt);
     }
 
     /// <summary>
@@ -949,30 +908,26 @@ if (packages.Count == 0)
         var ordered = (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
             .Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
         if (ordered.Count == 0) return PackagePaymentNotFound<PackagePaymentView>();
-        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForServicePackage(installation.ContractId), attemptId, input,
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashPaymentContext.ForServicePackage(installation.ContractId), attemptId, input,
             cancellationToken);
         if (!confirmed.Succeeded) return confirmed.As<PackagePaymentView>();
         var current = (await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
-        return OperationResult<PackagePaymentView>.Ok((await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, current, true,
+        return OperationResult<PackagePaymentView>.Ok((await PackagePaymentAsync(installation.CustomerUserId, installation.ContractId, attemptId, current,
             cancellationToken))!);
     }
 
     /// <summary>The order view of a package-only CASH attempt of the contract; null when it is not one (online, contract line, other contract).</summary>
     private async Task<PackagePaymentView?> PackagePaymentAsync(Guid customerUserId, Guid contractId, Guid attemptId, IReadOnlyList<ServiceSubscription>? lines,
-        bool withReceipts, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         lines ??= (await data.ListSubscriptionsForContractAsync(contractId, false, cancellationToken)).Where(s => s.CurrentPaymentAttemptId == attemptId).ToList();
         if (lines.Count == 0 || lines.Any(s => s.ContractId != contractId)) return null;
         var attempt = await payments.GetAttemptForCustomerAsync(customerUserId, attemptId, reconcile: false, cancellationToken);
         if (attempt is null || attempt.Method != PaymentMethods.Cash || attempt.ContractId is not null) return null;
-        var receipts = (await payments.ListCashReceiptsAsync([attemptId], cancellationToken)).Select(CashReceiptView.From).ToList();
-        var current = receipts.LastOrDefault(r => r.Status == CashReceiptStatuses.Submitted) ?? receipts.LastOrDefault(r => r.Status == CashReceiptStatuses.Accepted)
-                      ?? receipts.LastOrDefault();
         var state = attempt.Status == PaymentStatuses.Paid ? PackagePaymentStates.Paid
             : PaymentStatuses.Payable.Contains(attempt.Status) ? PackagePaymentStates.AwaitingCashConfirmation : attempt.Status;
-        return new PackagePaymentView(attemptId, contractId, attempt.Amount, state, current?.Status, attempt,
-            lines.Select(s => new PackagePaymentLineView(s.Id, s.Kind, s.PackageName, s.Price, s.CoveredUnits)).ToList(),
-            withReceipts ? current : null, withReceipts ? receipts : null);
+        return new PackagePaymentView(attemptId, contractId, attempt.Amount, state, attempt,
+            lines.Select(s => new PackagePaymentLineView(s.Id, s.Kind, s.PackageName, s.Price, s.CoveredUnits)).ToList());
     }
 
     private static OperationResult<T> PackagePaymentNotFound<T>()

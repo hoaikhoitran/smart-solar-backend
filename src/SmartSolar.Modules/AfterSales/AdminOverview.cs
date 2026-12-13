@@ -26,7 +26,6 @@ public sealed record AdminOverviewView(
     int ContractsWithOfficialPdf, int ContractsWithSignedScan, int SignedScansUploadedByStaff,
     IReadOnlyList<OverviewBucket> InstallationProjectsByStatus,
     IReadOnlyList<OverviewBucket> InstallationSchedulesByStatus,
-    int OpenInstallationSlotOffers,
     // ---- after-sales (snapshot)
     IReadOnlyList<OverviewBucket> ServiceRequestsByKindAndStatus,
     IReadOnlyList<OverviewBucket> ServiceQuotationsByStatus,

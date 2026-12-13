@@ -229,7 +229,7 @@ public sealed class OffSiteWarrantyE2ETests
     }
 
     [Fact]
-    public async Task E2E_E_an_unrepairable_device_is_replaced_automatically_continuing_its_warranty_without_a_customer_decision()
+    public async Task E2E_E_an_unrepairable_device_entitled_to_a_free_replacement_is_replaced_continuing_its_warranty_without_a_customer_decision()
     {
         await using var ctx = Create();
         var (h, lot) = await LotReplacementTests.HandedOverWithLotAsync(ctx);   // panels: 144-month catalog warranty, started at acceptance
@@ -245,16 +245,20 @@ public sealed class OffSiteWarrantyE2ETests
         Assert.True((await ctx.Pickups().AcknowledgeAsync(h.CustomerId, receipt.ReceiptId, "OK", None)).Succeeded);
         Assert.True((await ctx.Technician().ReportWorkAsync(h.TechnicianId, visit, "Taken to the manufacturer", [], [], null, None)).Succeeded);
 
-        // The manufacturer cannot repair it: SmartSolar starts the replacement itself; the customer is only informed.
+        // The manufacturer cannot repair it: the customer is informed; no replacement starts automatically (2026-12-12). The Manager records the actual
+        // replacement device (free when the contractual eligibility allows it), then the customer books the return.
         ctx.Clock.Now = Later(20).ToUniversalTime();
         var item = receipt.Items.Single().PickupItemId;
         Assert.True((await ctx.Pickups().RecordOutcomeAsync(h.ManagerId, item,
             new OffSiteOutcomeInput("NOT_REPAIRED", null, "Cells dead", await Photo(h.ManagerId), "Retained by the manufacturer under RMA"), None)).Succeeded);
         Assert.Contains(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == h.CustomerId).Select(n => n.Type).ToListAsync(),
-            t => t == "EQUIPMENT_REPLACEMENT_INITIATED");
+            t => t == "EQUIPMENT_NOT_REPAIRED");
         Assert.True((await ctx.Pickups().ApproveReplacementAsync(h.ManagerId, item, new ReplacementApprovalInput("Jinko", "Tiger Neo", "JK900077", "550 W",
             "Manufacturer replacement for an unrepairable panel", await Photo(h.ManagerId)), None)).Succeeded);
 
+        if ((await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync(i => i.Id == item)).ReturnReadyAt is null)
+            Assert.True((await ctx.Pickups().MarkReadyForReturnAsync(h.ManagerId, item, None)).Succeeded);
+        Assert.True((await ctx.Pickups().BookReturnAsync(h.CustomerId, request.RequestId, new ReturnBookingInput(null, Later(30), null), None)).Succeeded);
         var reinstall = await ctx.VisitStartedAsync(h, request.RequestId, Later(30));
         Assert.True((await ctx.Pickups().VerifyReturnAsync(h.TechnicianId, reinstall, item, new ReturnVerificationInput("JK900077", await Photo(h.TechnicianId),
             await Photo(h.TechnicianId), "Installed"), None)).Succeeded);

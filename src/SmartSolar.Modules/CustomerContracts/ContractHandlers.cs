@@ -598,7 +598,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
         var plan = c.PaymentPlan is null ? null
             : PaymentPlanViews.Build(c, await unitOfWork.GetInstallmentsAsync(c.Id, false, cancellationToken),
                 await unitOfWork.GetSignatureSetsAsync(c.Id, false, cancellationToken), await unitOfWork.GetSignedPagesAsync(c.Id, false, cancellationToken),
-                staff ? await unitOfWork.GetCollectionCasesAsync(c.Id, cancellationToken) : null, time.GetUtcNow(), packages);
+                time.GetUtcNow(), packages);
         return new ContractView(c.Id, c.ContractNumber, c.Version, c.PreviousContractId, c.QuotationId, c.QuotationVersion, c.SurveyRequestId, c.Status,
             c.Currency, c.TotalAmount, JsonDocument.Parse(c.PricingSnapshot).RootElement.Clone(), JsonDocument.Parse(c.CustomerSnapshot).RootElement.Clone(),
             c.Terms, c.CanonicalHash,

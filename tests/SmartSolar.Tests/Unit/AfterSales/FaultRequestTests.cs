@@ -272,14 +272,12 @@ public sealed class FaultRequestTests
         Assert.Contains("500000", refused.Message);
         var untouched = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == paid.RequestId);
         Assert.Equal((ServiceRequestStatuses.ReadyForWork, true), (untouched.Status, untouched.CancellationRequestedAt is not null));
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
 
         // Rejecting the request keeps the paid work going; the exceptional stop still closes it without any refund bookkeeping.
         var kept = (await ctx.Manager().DecideCancellationAsync(h.ManagerId, paid.RequestId, false, "Part already ordered", None)).Value!;
         Assert.Null(kept.CancellationRequestedAt);
         var stopped = (await ctx.Manager().StopWorkAsync(h.ManagerId, paid.RequestId, "Customer unreachable for three weeks", None)).Value!;
         Assert.Equal(ServiceRequestStatuses.Cancelled, stopped.Status);
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -303,7 +301,6 @@ public sealed class FaultRequestTests
         var refused = await ctx.Manager().ConfirmCannotFulfillAsync(h.ManagerId, request.RequestId, "No technician in the area", None);
         Assert.Equal(AfterSalesErrorCodes.PaidCancellationUnsupported, refused.ErrorCode);
         Assert.NotEqual(ServiceRequestStatuses.Cancelled, (await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == request.RequestId)).Status);
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
     }
 
     [Fact]

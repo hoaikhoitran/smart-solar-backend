@@ -9,19 +9,13 @@ namespace SmartSolar.Modules.Installations;
 /// <param name="Reason">Why it is not possible (null when available): the same eligibility reasons as recording a plan.</param>
 public sealed record InstallationSlotAvailabilityView(DateOnly Date, DateTimeOffset StartsAt, DateTimeOffset EndsAt, bool Available, string? Reason);
 
-/// <summary>An offered interval. <see cref="Available"/> is re-evaluated at every read (an offer holds no capacity).</summary>
-/// <param name="UnavailableReason">For the technician the precise reason; for the customer a generic message (no other customer's data).</param>
-public sealed record InstallationSlotOfferView(Guid OfferId, Guid ContractId, Guid TechnicianUserId, string TechnicianName, DateTimeOffset StartsAt,
-    DateTimeOffset EndsAt, string Status, bool Available, string? UnavailableReason, string? Note, DateTimeOffset CreatedAt, DateTimeOffset? SelectedAt,
-    Guid? SelectedScheduleId, DateTimeOffset? WithdrawnAt, string? WithdrawnReason, int Revision);
-
 public sealed record SlotInterval(DateTimeOffset StartsAt, DateTimeOffset EndsAt);
 
 /// <summary>
 /// Technician-led scheduling (2026-11-18). The responsible technician consults the backend's availability for the contract
 /// (<see cref="AvailabilityAsync"/>: working-day intervals checked with the same eligibility as a plan), agrees the date with the customer in person
-/// and records it (<see cref="ProposeAsync"/>). The customer no longer selects offered slots in the app: publishing offers and the customer's selection
-/// were retired; existing offers stay as read-only history and any OPEN legacy offer is withdrawn when the technician records the agreed date.
+/// and records it (<see cref="ProposeAsync"/>). The retired slot-offer flow (offers the customer selected in the app) and its table were removed on
+/// 2026-12-13.
 /// </summary>
 public sealed partial class InstallationScheduleHandlers
 {
@@ -56,26 +50,7 @@ public sealed partial class InstallationScheduleHandlers
         return OperationResult<IReadOnlyList<InstallationSlotAvailabilityView>>.Ok(views);
     }
 
-    /// <summary>Every offer of the contract (history included) for its responsible technician; another technician gets 404.</summary>
-    public async Task<OperationResult<IReadOnlyList<InstallationSlotOfferView>>> ListOffersForTechnicianAsync(Guid technicianUserId, Guid contractId,
-        CancellationToken cancellationToken)
-    {
-        var contract = await unitOfWork.GetScheduleContractAsync(contractId, cancellationToken);
-        if (contract is null || contract.SurveyTechnicianUserId != technicianUserId)
-            return OperationResult<IReadOnlyList<InstallationSlotOfferView>>.Fail(InstallationScheduleErrorCodes.ContractNotFound, "Contract was not found.");
-        return OperationResult<IReadOnlyList<InstallationSlotOfferView>>.Ok(await OfferViewsAsync(contract, true, null, cancellationToken));
-    }
-
     // ================================================================== internals
-
-    internal static void Withdraw(InstallationSlotOffer offer, string reason, DateTimeOffset now)
-    {
-        offer.Status = InstallationSlotOfferStatuses.Withdrawn;
-        offer.WithdrawnAt = now;
-        offer.WithdrawnReason = reason;
-        offer.UpdatedAt = now;
-        offer.Revision++;
-    }
 
     /// <summary>[first working period start of <paramref name="day"/>, last working period end of day + duration − 1]; null on a non-working start or end day.</summary>
     private SlotInterval? Interval(DateOnly day, int durationDays)
@@ -136,27 +111,5 @@ public sealed partial class InstallationScheduleHandlers
         return (await unitOfWork.ListOverlappingLiveProposalsAsync(technicianUserId, contract.ContractId, interval.StartsAt, interval.EndsAt, cancellationToken)).Count > 0
             ? "The technician already has an installation planned in this interval"
             : null;
-    }
-
-    private async Task<IReadOnlyList<InstallationSlotOfferView>> OfferViewsAsync(ScheduleContractInfo contract, bool forTechnician, string? status,
-        CancellationToken cancellationToken)
-    {
-        var offers = await unitOfWork.ListSlotOffersAsync(contract.ContractId, status, false, cancellationToken);
-        var names = await unitOfWork.GetUserNamesAsync(offers.Select(o => o.TechnicianUserId).Distinct().ToList(), cancellationToken);
-        var views = new List<InstallationSlotOfferView>();
-        foreach (var o in offers)
-        {
-            string? reason = null;
-            if (o.Status == InstallationSlotOfferStatuses.Open)
-            {
-                var target = await TargetAsync(contract, o.TechnicianUserId, cancellationToken);
-                reason = !target.Succeeded ? target.Message
-                    : await UnavailabilityAsync(contract, o.TechnicianUserId, new SlotInterval(o.StartsAt, o.EndsAt), target.Value!.Zones, target.Value.Ignore, cancellationToken);
-            }
-            views.Add(new InstallationSlotOfferView(o.Id, o.ContractId, o.TechnicianUserId, names.GetValueOrDefault(o.TechnicianUserId, ""), o.StartsAt, o.EndsAt,
-                o.Status, o.Status == InstallationSlotOfferStatuses.Open && reason is null, reason, o.Note, o.CreatedAt, o.SelectedAt, o.SelectedScheduleId,
-                o.WithdrawnAt, forTechnician ? o.WithdrawnReason : null, o.Revision));
-        }
-        return views;
     }
 }

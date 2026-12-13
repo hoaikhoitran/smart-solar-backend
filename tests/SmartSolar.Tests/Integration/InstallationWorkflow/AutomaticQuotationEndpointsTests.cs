@@ -16,23 +16,27 @@ public sealed class AutomaticQuotationEndpointsTests
 {
     private static string Generate(Guid surveyRequestId) => $"/api/survey-requests/{surveyRequestId}/quotations/generate";
 
+    /// <summary>A removed route: 404, or 405 when the same path still serves another method.</summary>
+    private static void Gone(HttpResponseMessage response)
+        => Assert.True(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed, $"expected 404/405, got {(int)response.StatusCode}");
+
     [Fact]
-    public async Task Generation_and_the_review_queue_require_a_staff_role()
+    public async Task The_former_generation_and_review_queue_routes_are_not_served_to_anyone()
     {
         using var factory = Enabled(new FakeStorageObjectVerifier(), new FakeRagServiceClient());
         var anonymous = factory.CreateClient();
         var technician = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Technician);
         var customer = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer);
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync(Generate(Guid.NewGuid()), null)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/quotations/pending-review")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await technician.PostAsync(Generate(Guid.NewGuid()), null)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await customer.PostAsync(Generate(Guid.NewGuid()), null)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await technician.GetAsync("/api/quotations/pending-review")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await customer.GetAsync("/api/quotations/pending-review")).StatusCode);
+        Gone(await anonymous.PostAsync(Generate(Guid.NewGuid()), null));
+        Gone(await anonymous.GetAsync("/api/quotations/pending-review"));
+        Gone(await technician.PostAsync(Generate(Guid.NewGuid()), null));
+        Gone(await customer.PostAsync(Generate(Guid.NewGuid()), null));
+        Gone(await technician.GetAsync("/api/quotations/pending-review"));
+        Gone(await customer.GetAsync("/api/quotations/pending-review"));
     }
 
-    /// <summary>2026-11-17: generation, the review queue and every Sales quotation write are retired (410) for every staff role.</summary>
+    /// <summary>Generation, the review queue and every Sales quotation write (retired 2026-11-17) were removed on 2026-12-13: not served (404 / 405 where the path keeps a GET).</summary>
     [Fact]
     public async Task Generation_the_review_queue_and_sales_quotation_writes_are_retired()
     {
@@ -41,18 +45,17 @@ public sealed class AutomaticQuotationEndpointsTests
         foreach (var role in new[] { RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin })
         {
             var staff = CatalogEndpointsTests.ClientFor(factory, role);
-            await AssertFailureAsync(await staff.PostAsync(Generate(id), null), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.GetAsync("/api/quotations/pending-review"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PostAsJsonAsync($"/api/survey-requests/{id}/quotations", new { laborCost = 1m }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PutAsJsonAsync($"/api/quotations/{id}", new { revision = 1 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PostAsJsonAsync($"/api/quotations/{id}/lines", new { revision = 1 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PutAsJsonAsync($"/api/quotations/{id}/lines/{id}", new { revision = 1 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.DeleteAsync($"/api/quotations/{id}/lines/{id}?revision=1"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PostAsJsonAsync($"/api/quotations/{id}/issue", new { revision = 1 }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PostAsJsonAsync($"/api/quotations/{id}/confirm-survey-version", new { revision = 1, reason = "checked" }),
-                HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PostAsync($"/api/quotations/{id}/revisions", null), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-            await AssertFailureAsync(await staff.PutAsJsonAsync($"/api/quotations/{id}/document", new { fileId = id }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            Gone(await staff.PostAsync(Generate(id), null));
+            Gone(await staff.GetAsync("/api/quotations/pending-review"));
+            Gone(await staff.PostAsJsonAsync($"/api/survey-requests/{id}/quotations", new { laborCost = 1m }));
+            Gone(await staff.PutAsJsonAsync($"/api/quotations/{id}", new { revision = 1 }));
+            Gone(await staff.PostAsJsonAsync($"/api/quotations/{id}/lines", new { revision = 1 }));
+            Gone(await staff.PutAsJsonAsync($"/api/quotations/{id}/lines/{id}", new { revision = 1 }));
+            Gone(await staff.DeleteAsync($"/api/quotations/{id}/lines/{id}?revision=1"));
+            Gone(await staff.PostAsJsonAsync($"/api/quotations/{id}/issue", new { revision = 1 }));
+            Gone(await staff.PostAsJsonAsync($"/api/quotations/{id}/confirm-survey-version", new { revision = 1, reason = "checked" }));
+            Gone(await staff.PostAsync($"/api/quotations/{id}/revisions", null));
+            Gone(await staff.PutAsJsonAsync($"/api/quotations/{id}/document", new { fileId = id }));
             // Reading stays: unknown quotation → 404.
             await AssertFailureAsync(await staff.GetAsync($"/api/quotations/{id}"), HttpStatusCode.NotFound, QuotationErrorCodes.NotFound);
         }
@@ -69,11 +72,10 @@ public sealed class AutomaticQuotationEndpointsTests
         foreach (var role in new[] { RoleCodes.Technician, RoleCodes.Customer })
         {
             var client = CatalogEndpointsTests.ClientFor(factory, role);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/quotations/{quotationId}", header)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/quotations/{quotationId}/lines", line)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/quotations/{quotationId}/issue", new { revision = 1, reviewNote = "x" })).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden,
-                (await client.PostAsJsonAsync($"/api/quotations/{quotationId}/confirm-survey-version", new { revision = 1, reason = "x" })).StatusCode);
+            Gone(await client.PutAsJsonAsync($"/api/quotations/{quotationId}", header));
+            Gone(await client.PostAsJsonAsync($"/api/quotations/{quotationId}/lines", line));
+            Gone(await client.PostAsJsonAsync($"/api/quotations/{quotationId}/issue", new { revision = 1, reviewNote = "x" }));
+            Gone(await client.PostAsJsonAsync($"/api/quotations/{quotationId}/confirm-survey-version", new { revision = 1, reason = "x" }));
         }
     }
 

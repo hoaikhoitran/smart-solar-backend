@@ -67,8 +67,6 @@ public sealed class EndpointRateLimitCoverageTests
     [InlineData("api/pre-surveys", "POST", RateLimitingExtensions.PortalWritePolicy)]
     [InlineData("api/pre-surveys/{preSurveyId:guid}/submit", "POST", RateLimitingExtensions.PortalWritePolicy)]
     [InlineData("api/pre-surveys/{preSurveyId:guid}/surface", "PUT", RateLimitingExtensions.PortalWritePolicy)]
-    // Retired routes keep a bounded budget.
-    [InlineData("api/quotations/pending-review", "GET", RateLimitingExtensions.RetiredEndpointPolicy)]
     // Payment link creation stays on its cluster-wide policy; the webhook keeps its own generous IP guard.
     [InlineData("api/customers/me/contracts/{contractId:guid}/payments", "POST", RateLimitingExtensions.PaymentCreatePolicy)]
     [InlineData("api/payments/payos/webhook", "POST", RateLimitingExtensions.PayOsWebhookPolicy)]
@@ -83,7 +81,6 @@ public sealed class EndpointRateLimitCoverageTests
     [Theory]
     [InlineData("PortalRead", 60, 1)]
     [InlineData("PortalWrite", 20, 1)]
-    [InlineData("RetiredEndpoint", 30, 1)]
     public void Shipped_configuration_matches_the_code_defaults(string section, int permitLimit, int windowMinutes)
     {
         var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "SmartSolar.Api", "appsettings.json"));
@@ -128,13 +125,14 @@ public sealed class EndpointRateLimitCoverageTests
         Assert.Equal(HttpStatusCode.OK, (await customer.GetAsync("/api/customers/me/survey-requests")).StatusCode);
     }
 
-    /// <summary>A retired route still answers 410 below its limit (the policy does not change the retirement contract).</summary>
+    /// <summary>The retired 410 routes were removed on 2026-12-13: a former retired route is now simply not served (404), not a rate-limited 410.</summary>
     [Fact]
-    public async Task Retired_routes_keep_answering_410_below_their_limit()
+    public async Task Former_retired_routes_are_no_longer_served()
     {
         using var factory = new AuthApiFactory(new Dictionary<string, string?> { ["Features:InstallationWorkflowEnabled"] = "true" });
         var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales);
 
-        Assert.Equal(HttpStatusCode.Gone, (await sales.GetAsync("/api/quotations/pending-review")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await sales.GetAsync("/api/quotations/pending-review")).StatusCode);
+        Assert.DoesNotContain(Inventory(), e => e.Route == "api/quotations/pending-review");
     }
 }

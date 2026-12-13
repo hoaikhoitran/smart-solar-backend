@@ -49,23 +49,6 @@ public sealed class InstallationProject
     public string? CancellationReason { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
-    // ---- Former Manager technical readiness decision (Business V3, 2026-12-11). HISTORY ONLY since the simplified installation workflow (2026-12-12):
-    // never written and never read by the start rules (no project is held by an old PENDING / REJECTED value).
-    /// <summary><see cref="ReadinessStatuses"/> recorded by the retired readiness decision (history).</summary>
-    public string? ReadinessStatus { get; set; }
-    public int ReadinessRound { get; set; }
-    public Guid? ReadinessDecidedByUserId { get; set; }
-    public DateTimeOffset? ReadinessDecidedAt { get; set; }
-    public string? ReadinessReason { get; set; }
-
-    // ---- HISTORY ONLY (retired 2026-12-12): the separate on-site safety check before the start; never written or read by the workflow.
-    /// <summary><see cref="SiteSafetyCheckStatuses"/> recorded by the retired safety check.</summary>
-    public string? SafetyCheckStatus { get; set; }
-    public DateTimeOffset? SafetyCheckedAt { get; set; }
-    public Guid? SafetyCheckedByUserId { get; set; }
-    /// <summary>The assignment the check was made under: a confirmation is valid only for the current accepted assignment.</summary>
-    public Guid? SafetyCheckAssignmentId { get; set; }
-    public string? SafetyCheckNote { get; set; }
     public int Revision { get; set; }
 
     /// <summary>The evidence round the next completion report is judged on.</summary>
@@ -355,21 +338,6 @@ public static class InstallationRequestOperations
     public static readonly IReadOnlyList<string> All = [RegisterAssets];
 }
 
-/// <summary>Configurable pre-start condition (grid connection, fire safety…): applicability and evidence are explicit.</summary>
-public sealed class InstallationChecklistItem
-{
-    public Guid Id { get; set; }
-    public Guid ProjectId { get; set; }
-    public string Code { get; set; } = null!;
-    public string Title { get; set; } = null!;
-    public bool IsRequired { get; set; }
-    public string Status { get; set; } = null!;
-    public Guid? EvidenceFileId { get; set; }
-    public string? Note { get; set; }
-    public Guid? VerifiedByUserId { get; set; }
-    public DateTimeOffset? VerifiedAt { get; set; }
-}
-
 /// <summary>Audit trail (staff only). Status transitions carry from/to status.</summary>
 public sealed class InstallationEvent
 {
@@ -443,31 +411,6 @@ public static class AcceptanceDeciders
     public const string Staff = "STAFF";
 }
 
-/// <summary>The retired Manager readiness decision (Business V3): values kept for the stored history only (2026-12-12).</summary>
-public static class ReadinessStatuses
-{
-    public const string Pending = "PENDING";
-    public const string Approved = "APPROVED";
-    public const string Rejected = "REJECTED";
-    public static readonly IReadOnlyList<string> All = [Pending, Approved, Rejected];
-}
-
-/// <summary>Values of the retired on-site safety check (2026-12-12): kept for the stored history and its database check only.</summary>
-public static class SiteSafetyCheckStatuses
-{
-    /// <summary>The site is safe and matches the survey: the start is allowed (for the assignment the check was made under).</summary>
-    public const string Confirmed = "CONFIRMED";
-    /// <summary>Unsafe, or different from the survey: the start is refused until the technician re-assesses and confirms (with a note).</summary>
-    public const string IssueReported = "ISSUE_REPORTED";
-    public static readonly IReadOnlyList<string> All = [Confirmed, IssueReported];
-}
-
-public static class ChecklistStatuses
-{
-    public const string Pending = "PENDING";
-    public const string Satisfied = "SATISFIED";
-    public const string NotApplicable = "NOT_APPLICABLE";
-}
 
 public static class AssetTypes
 {

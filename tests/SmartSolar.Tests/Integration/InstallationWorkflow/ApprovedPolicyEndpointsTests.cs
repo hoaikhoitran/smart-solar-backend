@@ -20,7 +20,11 @@ public sealed class ApprovedPolicyEndpointsTests
     private static string ManagerSubstitution(Guid id) => $"/api/installation-projects/{id}/equipment-substitution/approve";
     private static string CustomerSubstitution(Guid id) => $"/api/customers/me/installation-projects/{id}/equipment-substitution/approve";
 
-    /// <summary>2026-11-17: pricing exceptions are retired (catalog prices only); the routes stay to answer 410 ENDPOINT_RETIRED, behind the same roles.</summary>
+    /// <summary>A removed route: 404, or 405 when the same path still serves another method.</summary>
+    private static void Gone(HttpResponseMessage response)
+        => Assert.True(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed, $"expected 404/405, got {(int)response.StatusCode}");
+
+    /// <summary>2026-11-17: pricing exceptions are retired (catalog prices only); the routes were removed on 2026-12-13 and are not served to anyone.</summary>
     [Fact]
     public async Task Pricing_approval_endpoints_are_retired_and_still_behind_their_roles()
     {
@@ -29,24 +33,24 @@ public sealed class ApprovedPolicyEndpointsTests
         var decision = new { revision = 1, approve = true, reason = "ok" };
         var anonymous = factory.CreateClient();
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Decide(id), decision)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/manager/quotations/pricing-approvals")).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Request(id), new { revision = 1, reason = "x" })).StatusCode);
+        Gone(await anonymous.PostAsJsonAsync(Decide(id), decision));
+        Gone(await anonymous.GetAsync("/api/manager/quotations/pricing-approvals"));
+        Gone(await anonymous.PostAsJsonAsync(Request(id), new { revision = 1, reason = "x" }));
         foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
         {
             var client = CatalogEndpointsTests.ClientFor(factory, role);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Decide(id), decision)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/manager/quotations/pricing-approvals")).StatusCode);
+            Gone(await client.PostAsJsonAsync(Decide(id), decision));
+            Gone(await client.GetAsync("/api/manager/quotations/pricing-approvals"));
         }
         foreach (var role in new[] { RoleCodes.Technician, RoleCodes.Customer })
-            Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(Request(id), new { revision = 1, reason = "x" })).StatusCode);
+            Gone(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(Request(id), new { revision = 1, reason = "x" }));
 
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
-        await AssertFailureAsync(await manager.GetAsync("/api/manager/quotations/pricing-approvals"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync(Decide(id), decision), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await manager.GetAsync("/api/manager/quotations/pricing-approvals"), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
+        await AssertFailureAsync(await manager.PostAsJsonAsync(Decide(id), decision), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         foreach (var role in new[] { RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin })
             await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(Request(id), new { revision = 1, reason = "promo" }),
-                HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+                HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
     [Fact]
@@ -57,18 +61,18 @@ public sealed class ApprovedPolicyEndpointsTests
         var body = new { expectedRevision = 1, reason = "Out of stock" };
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().PostAsJsonAsync(ManagerSubstitution(id), body)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().PostAsync(CustomerSubstitution(id), null)).StatusCode);
+        Gone(await factory.CreateClient().PostAsync(CustomerSubstitution(id), null));
         foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
             Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(ManagerSubstitution(id), body)).StatusCode);
         foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician })
-            Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsync(CustomerSubstitution(id), null)).StatusCode);
+            Gone(await CatalogEndpointsTests.ClientFor(factory, role).PostAsync(CustomerSubstitution(id), null));
 
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
         await AssertFailureAsync(await manager.PostAsJsonAsync(ManagerSubstitution(id), new { reason = "x" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         await AssertFailureAsync(await manager.PostAsJsonAsync(ManagerSubstitution(id), body), HttpStatusCode.NotFound, InstallationErrorCodes.ProjectNotFound);
         // The customer's substitution agreement was retired (2026-11-18): the Manager's approval is internal and final.
         await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer).PostAsync(CustomerSubstitution(id), null),
-            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+            HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
     [Fact]
@@ -82,35 +86,34 @@ public sealed class ApprovedPolicyEndpointsTests
         string Audience(Guid d) => $"/api/admin/knowledge-documents/{d}/audience";
         var anonymous = factory.CreateClient();
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Reject(id), new { reason = "x" })).StatusCode);
+        Gone(await anonymous.PostAsJsonAsync(Reject(id), new { reason = "x" }));
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Withdraw(id), new { reason = "x" })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Close(id), new { reasonCode = "NO_RESPONSE" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" })).StatusCode);
+        Gone(await anonymous.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" }));
         foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician })
         {
             var client = CatalogEndpointsTests.ClientFor(factory, role);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Reject(id), new { reason = "x" })).StatusCode);
+            Gone(await client.PostAsJsonAsync(Reject(id), new { reason = "x" }));
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Withdraw(id), new { reason = "x" })).StatusCode);
         }
         foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Technician, RoleCodes.Customer })
             Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(Close(id), new { reasonCode = "NO_RESPONSE" })).StatusCode);
         foreach (var role in new[] { RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
-            Assert.Equal(HttpStatusCode.Forbidden,
-                (await CatalogEndpointsTests.ClientFor(factory, role).PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" })).StatusCode);
+            Gone(await CatalogEndpointsTests.ClientFor(factory, role).PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" }));
 
         var customer = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer);
         // The customer's quotation decision was retired (2026-11-18): the technician records it on site.
-        await AssertFailureAsync(await customer.PostAsJsonAsync(Reject(id), new { reason = "x" }), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await customer.PostAsJsonAsync(Reject(id), new { reason = "x" }), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         await AssertFailureAsync(await customer.PostAsJsonAsync(Withdraw(id), new { reason = "x" }), HttpStatusCode.NotFound, SalesOutcomeErrorCodes.RequestNotFound);
         var sales = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Sales);
         await AssertFailureAsync(await sales.PostAsJsonAsync(Close(id), new { reasonCode = "BORED" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
         await AssertFailureAsync(await sales.PostAsJsonAsync(Close(id), new { reasonCode = "NO_RESPONSE" }), HttpStatusCode.NotFound, SalesOutcomeErrorCodes.RequestNotFound);
         var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin);
         // The audience endpoint is retired (shared publication scope): still Admin-only (401 / 403 above), and 410 with guidance for the Admin.
-        await AssertFailureAsync(await admin.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "PUBLIC", reason = "x" }), HttpStatusCode.Gone,
-            SmartSolar.Modules.KnowledgeBase.KnowledgeErrorCodes.AudienceRetired);
-        await AssertFailureAsync(await admin.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" }), HttpStatusCode.Gone,
-            SmartSolar.Modules.KnowledgeBase.KnowledgeErrorCodes.AudienceRetired);
+        await AssertFailureAsync(await admin.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "PUBLIC", reason = "x" }), HttpStatusCode.NotFound,
+            "RESOURCE_NOT_FOUND");
+        await AssertFailureAsync(await admin.PutAsJsonAsync(Audience(id), new { revision = 0, audience = "CUSTOMER", reason = "x" }), HttpStatusCode.NotFound,
+            "RESOURCE_NOT_FOUND");
     }
 
     [Fact]

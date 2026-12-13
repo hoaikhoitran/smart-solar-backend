@@ -396,8 +396,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     {
         // A cash choice has no provider link: withdrawing it is a local, conditional transition (a confirmation that won stays PAID).
         if (await unitOfWork.FindAttemptAsync(attemptId, false, cancellationToken) is { Provider: PaymentProviders.Cash } cashChoice)
-            // Cash a technician already reported as taken (receipt under review) is never withdrawn silently: it stays pending for the review.
-            return PaymentStatuses.Payable.Contains(cashChoice.Status) && !await unitOfWork.HasOpenCashReceiptAsync(attemptId, cancellationToken)
+            return PaymentStatuses.Payable.Contains(cashChoice.Status)
                 ? await TransitionAsync(attemptId, PaymentStatuses.Cancelled, PaymentSources.System, Truncate(reason, 300), cancellationToken) ?? cashChoice
                 : cashChoice;
         var settled = await ReconcileAsync(attemptId, force: true, cancellationToken);
@@ -789,18 +788,6 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
                 tracked.ConfirmationNote = note;
                 tracked.UpdatedAt = now;
                 tracked.Revision++;
-                // Legacy receipts (submitted before direct confirmation) of this attempt end here as WITHDRAWN history: the money is recorded once.
-                foreach (var legacy in await unitOfWork.ListCashReceiptsAsync([tracked.Id], token))
-                {
-                    if (legacy.Status != CashReceiptStatuses.Submitted) continue;
-                    var open = (await unitOfWork.FindCashReceiptAsync(legacy.Id, true, token))!;
-                    open.Status = CashReceiptStatuses.Withdrawn;
-                    open.ReviewedByUserId = confirmerUserId;
-                    open.ReviewedAt = now;
-                    open.ReviewReason = "Superseded by the assigned technician's direct cash confirmation (no receipt review).";
-                    open.Revision++;
-                    AddEvent(tracked, "CASH_RECEIPT_WITHDRAWN", from, PaymentStatuses.Paid, source, $"legacy receipt {open.Id} superseded", now);
-                }
                 await settlement.SettleAsync(tracked, items, now, now, token);
                 AddEvent(tracked, "CASH_CONFIRMED", from, PaymentStatuses.Paid, source, $"by {confirmerUserId}; reference {reference}; amount {amount:0}", now);
                 if (unapplied is not null)
@@ -834,7 +821,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     /// Refused: another payment's attempt, a payment not waiting for cash (cancelled / expired / superseded), a different amount. Retried by the same
     /// technician after success → the same PAID payment (never a second collection); concurrent confirmations → exactly one wins (revision check).
     /// </summary>
-    public async Task<OperationResult<PaymentAttemptView>> ConfirmCashByTechnicianAsync(Guid technicianUserId, CashReceiptContext context, Guid attemptId,
+    public async Task<OperationResult<PaymentAttemptView>> ConfirmCashByTechnicianAsync(Guid technicianUserId, CashPaymentContext context, Guid attemptId,
         TechnicianCashConfirmation input, CancellationToken cancellationToken)
     {
         var errors = new Dictionary<string, string[]>();
@@ -849,7 +836,7 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
             return OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.CashNotSelected, "Cash was not chosen for this payment.");
         var lines = await unitOfWork.GetItemsAsync(attempt.Id, false, cancellationToken);
         if (!ContextMatches(context, attempt, lines))
-            return OperationResult<PaymentAttemptView>.Fail(CashReceiptErrorCodes.ContextMismatch, "This cash payment does not pay the operation you are assigned to.");
+            return OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.CashContextMismatch, "This cash payment does not pay the operation you are assigned to.");
         if (attempt.Status == PaymentStatuses.Paid)
             return attempt.ConfirmedByUserId == technicianUserId && attempt.AmountPaid == input.Amount
                 ? OperationResult<PaymentAttemptView>.Ok(View(attempt, staff: true))   // retry of the same confirmation: same result, nothing written
@@ -867,58 +854,13 @@ public sealed class PaymentService(IPaymentUnitOfWork unitOfWork, IPaymentGatewa
     }
 
     /// <summary>The attempt's lines pay exactly the operation the technician is assigned to (never another payment's money).</summary>
-    private static bool ContextMatches(CashReceiptContext context, PaymentAttempt attempt, IReadOnlyList<PaymentAttemptItem> lines) => context.Kind switch
+    private static bool ContextMatches(CashPaymentContext context, PaymentAttempt attempt, IReadOnlyList<PaymentAttemptItem> lines) => context.Kind switch
     {
-        CashReceiptKinds.Installment => lines.Count > 0 && lines.All(l => l.ContractInstallmentId == context.ContractInstallmentId),
+        CashPaymentKinds.Installment => lines.Count > 0 && lines.All(l => l.ContractInstallmentId == context.ContractInstallmentId),
         // Package-only cash order (no contract line): every line pays a subscription (the caller checked they belong to the installation).
-        CashReceiptKinds.ServicePackage => lines.Count > 0 && attempt.ContractId is null && lines.All(l => l.SubscriptionId != null),
+        CashPaymentKinds.ServicePackage => lines.Count > 0 && attempt.ContractId is null && lines.All(l => l.SubscriptionId != null),
         _ => lines.Count > 0 && lines.All(l => l.QuotationId == context.ServiceQuotationId),
     };
-
-    /// <summary>Every receipt of these attempts (oldest first).</summary>
-    public Task<IReadOnlyList<CashReceiptSubmission>> ListCashReceiptsAsync(IReadOnlyCollection<Guid> attemptIds, CancellationToken cancellationToken)
-        => unitOfWork.ListCashReceiptsAsync(attemptIds, cancellationToken);
-
-    public Task<CashReceiptSubmission?> FindCashReceiptAsync(Guid receiptId, CancellationToken cancellationToken)
-        => unitOfWork.FindCashReceiptAsync(receiptId, false, cancellationToken);
-
-    /// <summary>Every receipt sent for an after-sales quotation (oldest first).</summary>
-    public Task<IReadOnlyList<CashReceiptSubmission>> ListCashReceiptsForQuotationAsync(Guid quotationId, CancellationToken cancellationToken)
-        => unitOfWork.ListCashReceiptsForQuotationAsync(quotationId, cancellationToken);
-
-    /// <summary>The technician reported this cash as taken (receipt under review, or rejected for a collection made by <paramref name="deadline"/>).</summary>
-    public Task<bool> IsCashReportedCollectedAsync(Guid attemptId, DateTimeOffset deadline, CancellationToken cancellationToken)
-        => unitOfWork.IsCashReportedCollectedAsync(attemptId, deadline, cancellationToken);
-
-    /// <summary>True while a technician receipt of this attempt waits for review.</summary>
-    public Task<bool> HasCashReceiptUnderReviewAsync(Guid attemptId, CancellationToken cancellationToken)
-        => unitOfWork.HasOpenCashReceiptAsync(attemptId, cancellationToken);
-
-    /// <summary>Manager/Admin queue (status null = any), newest first, with the review context of each row.</summary>
-    public async Task<Common.Paging.PagedResult<StaffCashReceiptView>> PageCashReceiptsAsync(string? status, Common.Paging.PageRequest page, CancellationToken cancellationToken,
-        string? kind = null)
-    {
-        var (rows, total) = await unitOfWork.PageCashReceiptsAsync(status, page.Skip, page.PageSize, cancellationToken, kind);
-        return page.Result(rows.Select(StaffView).ToList(), total);
-    }
-
-    public async Task<OperationResult<StaffCashReceiptDetail>> GetCashReceiptForStaffAsync(Guid receiptId, CancellationToken cancellationToken)
-    {
-        var row = await unitOfWork.GetCashReceiptRowAsync(receiptId, cancellationToken);
-        if (row is null) return OperationResult<StaffCashReceiptDetail>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found.");
-        var history = await unitOfWork.ListCashReceiptsAsync([row.Receipt.PaymentAttemptId], cancellationToken);
-        var lines = (await unitOfWork.GetItemsAsync(row.Receipt.PaymentAttemptId, false, cancellationToken))
-            .Select(l => new PaymentLineView(l.ItemType, l.Amount, l.Status, l.ContractId, l.SubscriptionId, l.QuotationId, l.InstallationQuotationId, l.ContractInstallmentId))
-            .ToList();
-        return OperationResult<StaffCashReceiptDetail>.Ok(new StaffCashReceiptDetail(StaffView(row), history.Select(CashReceiptView.From).ToList(), lines));
-    }
-
-    private static StaffCashReceiptView StaffView(CashReceiptRow r) => new(CashReceiptView.From(r.Receipt), r.ContractNumber, r.InstallmentSequence, r.InstallmentKind,
-        r.CustomerUserId, r.CustomerName, r.CollectedByName, r.PaymentStatus,
-        r.Receipt.Kind == CashReceiptKinds.ServiceQuotation ? CashReceiptContexts.AfterSalesQuotation
-            : r.Receipt.Kind == CashReceiptKinds.ServicePackage ? CashReceiptContexts.AfterSalesPackage
-            : r.InstallmentKind == "BALANCE" ? CashReceiptContexts.InstallationBalance : CashReceiptContexts.InstallationDeposit,
-        r.Receipt.ServiceRequestId, r.ServiceRequestNumber, r.ServiceRequestKind, r.Receipt.ServiceQuotationId, r.QuotationVersion);
 
     /// <summary>
     /// Provider webhook. Invalid signatures are rejected; deliveries are deduplicated by payload hash;

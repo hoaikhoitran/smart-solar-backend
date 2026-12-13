@@ -153,8 +153,6 @@ public sealed class InstallationTests
         Assert.Equal(InstallationStatuses.PendingAssignment, project.Status);
         Assert.Null(project.ResponsibleTechnician);
         Assert.Equal("Binh Tan", project.Zone!.Name);
-        // No checklist is created any more (2026-12-12: no readiness items, no legal-document workflow).
-        Assert.Empty(project.Checklist);
         Assert.Equal(InstallationStatuses.PendingAssignment, Assert.Single(project.Events).ToStatus);
         Assert.Equal(InstallationErrorCodes.ProjectExists, (await ctx.Installations().CreateProjectAsync(manager.Id, signed.ContractId, None)).ErrorCode);
         Assert.Equal(1, await ctx.Db.InstallationProjects.CountAsync(p => p.ContractId == signed.ContractId));
@@ -477,14 +475,14 @@ public sealed class InstallationTests
         Assert.True((await InternalAcceptance.ReworkAsync(ctx, project.ProjectId, "Loose cable", paid.ManagerId)).Succeeded);
 
         static string Json(object value) => JsonSerializer.Serialize(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var staffOnly = new[] { "\"checklist\"", "\"events\"", "\"assignments\"", "\"cancellationReason\"", "\"responsibleTechnician\"" };
+        var staffOnly = new[] { "\"events\"", "\"assignments\"", "\"cancellationReason\"", "\"responsibleTechnician\"" };
         foreach (var body in new[] { Json(evidence), Json(reported), Json((await installs.GetForCustomerAsync(paid.CustomerId, project.ProjectId, None)).Value!),
                      Json(await installs.ListForCustomerAsync(paid.CustomerId, None)), Json(await installs.ListForTechnicianAsync(tech, None)) })
             Assert.All(staffOnly, field => Assert.DoesNotContain(field, body));
         // The customer never sees technician ids; the staff view has everything.
         Assert.DoesNotContain(tech.ToString(), Json((await installs.GetForCustomerAsync(paid.CustomerId, project.ProjectId, None)).Value!));
         var staff = Json((await installs.GetForManagerAsync(project.ProjectId, None)).Value!);
-        Assert.All(staffOnly.Take(3), field => Assert.Contains(field, staff));
+        Assert.All(staffOnly.Take(2), field => Assert.Contains(field, staff));
     }
 
     // ------------------------------------------------------------------ execution
@@ -496,7 +494,6 @@ public sealed class InstallationTests
         await using var _ = ctx;
         var (_, project, tech, _) = await ScheduledAsync(ctx);
         var installs = ctx.Installations();
-        Assert.Empty(project.Checklist);   // no checklist, no legal documents (2026-12-12)
 
         // A survey that is not FEASIBLE blocks the start; the technician view tells the same reason as the start (the dates never block).
         var requestId = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).SurveyRequestId;
@@ -512,7 +509,6 @@ public sealed class InstallationTests
         await SatisfyPrerequisitesAsync(ctx, project.ProjectId);
         var waiting = (await installs.GetForTechnicianAsync(tech, project.ProjectId, None)).Value!;
         Assert.Equal((true, (string?)null), (waiting.CanStart, waiting.StartBlockedReason));
-        Assert.Null((await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).ReadinessStatus);   // never written any more
 
         var started = (await installs.StartProjectAsync(tech, project.ProjectId, None)).Value!;
         Assert.Equal(InstallationStatuses.InProgress, started.Status);

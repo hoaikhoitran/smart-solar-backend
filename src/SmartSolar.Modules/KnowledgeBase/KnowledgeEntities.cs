@@ -278,10 +278,6 @@ public static class KnowledgeErrorCodes
 {
     public const string DocumentNotFound = "RAG_DOCUMENT_NOT_FOUND";
     public const string VersionNotFound = "RAG_VERSION_NOT_FOUND";
-    /// <summary>The document already has the requested audience (409). Legacy: the audience endpoint is retired (see <see cref="AudienceRetired"/>).</summary>
-    public const string AudienceUnchanged = "RAG_DOCUMENT_AUDIENCE_UNCHANGED";
-    /// <summary>PUT …/audience was retired with the shared publication scope (410).</summary>
-    public const string AudienceRetired = "RAG_AUDIENCE_RETIRED";
     /// <summary>Publishing requires the explicit confirmation that every signed-in role may read the version (400).</summary>
     public const string PublishConfirmationRequired = "RAG_PUBLISH_CONFIRMATION_REQUIRED";
     public const string InvalidState = "RAG_INVALID_STATE";

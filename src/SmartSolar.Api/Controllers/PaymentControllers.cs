@@ -102,81 +102,16 @@ public static class PaymentDeskRoles
 /// <summary>Cash confirmation by Sales (Admin fallback): exact amount due, receipt reference, the caller's VERIFIED PAYMENT_EVIDENCE file.</summary>
 public sealed record CashConfirmationRequest(decimal? Amount, string? ReceiptReference, Guid? EvidenceFileId, string? Note);
 
-/// <summary>Review of a technician cash receipt: the receipt <c>revision</c> you reviewed; <c>reason</c> required to reject; optional <c>note</c> to accept.</summary>
-public sealed record CashReceiptReviewRequest(int? Revision, string? Reason, string? Note);
-
 /// <summary>
 /// Payment desk (2026-11-18; route kept for compatibility — the path name is not the authorization): every payment attempt (contract, combined
-/// checkout, package, after-sales quotation), paged, and the read-only history of technician cash receipts sent before Business V4. Reads: Sales /
-/// Manager / Admin. Business V4: receipt accept / reject answer 410; cash is confirmed by the assigned technician.
+/// checkout, package, after-sales quotation), paged. Reads: Sales / Manager / Admin. Business V4: cash is confirmed by the assigned technician.
 /// </summary>
 [ApiController]
 [Route("api/manager/payments")]
 [Authorize(Roles = PaymentDeskRoles.Read)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class StaffPaymentDeskController(PaymentService payments, SmartSolar.Modules.CustomerContracts.ContractDocumentHandlers documents,
-    SmartSolar.Modules.AfterSales.AfterSalesEvidenceUrlHandlers afterSalesUrls) : OperationResultControllerBase
+public sealed class StaffPaymentDeskController(PaymentService payments) : OperationResultControllerBase
 {
-    /// <summary>
-    /// Technician cash receipts (2026-11-27), one queue for installation installments and after-sales quotations:
-    /// GET ?status=SUBMITTED|ACCEPTED|REJECTED|WITHDRAWN&amp;kind=INSTALLMENT|SERVICE_QUOTATION&amp;page=1&amp;pageSize=20 — newest first.
-    /// </summary>
-    [HttpGet("cash-receipts")]
-    [ProducesResponseType(typeof(ApiResponse<SmartSolar.Modules.Common.Paging.PagedResult<StaffCashReceiptView>>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> CashReceipts([FromQuery] string? status, [FromQuery] string? kind, [FromQuery] int? page, [FromQuery] int? pageSize,
-        CancellationToken cancellationToken)
-    {
-        var paging = SmartSolar.Modules.Common.Paging.PageRequest.Parse(page ?? 1, pageSize);
-        if (!paging.Succeeded) return Respond(paging);
-        var s = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
-        if (s is not null && !CashReceiptStatuses.All.Contains(s)) return Invalid("status", $"'status' must be one of {string.Join(", ", CashReceiptStatuses.All)}.");
-        var k = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim().ToUpperInvariant();
-        if (k is not null && !CashReceiptKinds.All.Contains(k)) return Invalid("kind", $"'kind' must be one of {string.Join(", ", CashReceiptKinds.All)}.");
-        return Ok(ApiResponse<SmartSolar.Modules.Common.Paging.PagedResult<StaffCashReceiptView>>.Success(
-            await payments.PageCashReceiptsAsync(s, paging.Value!, cancellationToken, k), HttpContext.GetTraceId()));
-    }
-
-    /// <summary>One receipt with its contract / installment / customer / technician context and every receipt sent for the same payment.</summary>
-    [HttpGet("cash-receipts/{receiptId:guid}")]
-    [ProducesResponseType(typeof(ApiResponse<StaffCashReceiptDetail>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> CashReceipt(Guid receiptId, CancellationToken cancellationToken)
-        => Respond(await payments.GetCashReceiptForStaffAsync(receiptId, cancellationToken));
-
-    /// <summary>Short-lived URL of the technician's photo (no re-upload needed). Audited; <c>Cache-Control: no-store</c>.</summary>
-    [HttpGet("cash-receipts/{receiptId:guid}/evidence/url")]
-    [ProducesResponseType(typeof(ApiResponse<SmartSolar.Modules.Files.AttachedFileUrlView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid receiptId, [FromQuery] string? disposition, CancellationToken cancellationToken)
-    {
-        NoStore();
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
-        var receipt = await payments.FindCashReceiptAsync(receiptId, cancellationToken);
-        if (receipt is null) return Respond(SmartSolar.Modules.Common.Results.OperationResult<bool>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found."));
-        return receipt.Kind is CashReceiptKinds.ServiceQuotation or CashReceiptKinds.ServicePackage
-            ? Respond(await afterSalesUrls.CashReceiptAsync(receipt, parsed, cancellationToken))
-            : Respond(await documents.CashReceiptEvidenceUrlAsync(user, PaymentDeskRoles.ActorRole(User.IsInRole), receipt, parsed, cancellationToken));
-    }
-
-    /// <summary>
-    /// Retired (Business V4, 2026-12-12): no staff review of cash receipts. A receipt still SUBMITTED from before V4 is never accepted: the assigned technician
-    /// confirms the cash directly, which withdraws that receipt in the same transaction (or the customer / technician cancels the cash choice).
-    /// </summary>
-    [HttpPost("cash-receipts/{receiptId:guid}/accept")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult AcceptCashReceipt(Guid receiptId)
-        => RetiredCashReceipt("Assigned technician: POST …/cash/confirm of the installment, quotation or package payment");
-
-    /// <summary>Retired (Business V4, 2026-12-12): see <c>accept</c>.</summary>
-    [HttpPost("cash-receipts/{receiptId:guid}/reject")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult RejectCashReceipt(Guid receiptId)
-        => RetiredCashReceipt("Assigned technician: POST …/cash/confirm of the installment, quotation or package payment");
-
     /// <summary>GET ?method=CASH|ONLINE&amp;status=PENDING&amp;from=&amp;to=&amp;page=1&amp;pageSize=20 — newest first; `from`/`to` are ISO instants on the creation time.</summary>
     [HttpGet]
     [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]

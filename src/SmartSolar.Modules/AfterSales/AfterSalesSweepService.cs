@@ -9,10 +9,9 @@ using SmartSolar.Modules.SystemSettings;
 namespace SmartSolar.Modules.AfterSales;
 
 public sealed record AfterSalesSweepResult(int ExpiredCheckouts, int ExpiredQuotations, int StartedOrActivated, int CancelledWithInstallation, int ExpiredTerms,
-    int ExpiredVisits, int MaintenanceNotices, int FollowUpTasks, int ClosedFollowUps, int AcceptanceReminders, int EndedOnSiteWaits)
+    int AcceptanceReminders, int EndedOnSiteWaits)
 {
-    public int Total => ExpiredCheckouts + ExpiredQuotations + StartedOrActivated + CancelledWithInstallation + ExpiredTerms + ExpiredVisits + MaintenanceNotices
-        + FollowUpTasks + ClosedFollowUps + AcceptanceReminders + EndedOnSiteWaits;
+    public int Total => ExpiredCheckouts + ExpiredQuotations + StartedOrActivated + CancelledWithInstallation + ExpiredTerms + AcceptanceReminders + EndedOnSiteWaits;
 }
 
 /// <summary>
@@ -24,8 +23,9 @@ public sealed record AfterSalesSweepResult(int ExpiredCheckouts, int ExpiredQuot
 /// <item>Paid packages start when the installation is handed over and become active on their start date; UNPAID orders of an installation
 /// cancelled before handover are cancelled. Paid ones are never cancelled automatically (that would owe the customer money and refunds are
 /// not handled here): they stay PAID without a term until a business decision settles them.</item>
-/// <item>Terms expire at their end; unused visits expire with them (a SmartSolar-delayed booking keeps its extension window).</item>
-/// <item>Maintenance notices, Sales follow-ups after the customer's silence, and acceptance reminders (silence is never acceptance).</item>
+/// <item>Terms expire at their end (with one expiry reminder before it).</item>
+/// <item>Acceptance reminders (silence is never acceptance). Periodic maintenance (visit notices, Sales follow-ups, visit expiry) was discontinued on
+/// 2026-12-13.</item>
 /// <item>A technician still waiting on site after the visit's reserved interval is checked out (the repair needs its own visit).</item>
 /// </list>
 /// </summary>
@@ -47,10 +47,6 @@ public sealed class AfterSalesSweepService(
             await StartAndActivateAsync(cancellationToken),
             await CancelForCancelledInstallationsAsync(cancellationToken),
             await ExpireTermsAsync(policy, cancellationToken),
-            await ExpireVisitsAsync(cancellationToken),
-            await SendMaintenanceNoticesAsync(policy, cancellationToken),
-            await OpenFollowUpsAsync(policy, cancellationToken),
-            await CloseStaleFollowUpsAsync(policy, cancellationToken),
             await RemindAcceptanceAsync(policy, cancellationToken),
             await EndOnSiteWaitsAsync(cancellationToken));
     }
@@ -111,17 +107,13 @@ public sealed class AfterSalesSweepService(
         {
             // Release reserved support only after PayOS confirmed that this quotation's checkout was not paid. A pending CASH choice is not money in
             // flight (nothing to ask a provider; CASH_PENDING is not PAID): it is withdrawn and the quotation expires as usual, so a cash choice never
-            // extends a quotation or keeps disaster support reserved. A cash receipt confirmed first (PAID) keeps the quotation.
+            // extends a quotation or keeps disaster support reserved. Cash the technician confirmed first (PAID) keeps the quotation.
             if (quotation.CurrentPaymentAttemptId is { } attemptId
                 && await payments.ReconcileAsync(attemptId, force: true, cancellationToken) is { } attempt
                 && (attempt.Status == PaymentStatuses.Paid || PaymentStatuses.Payable.Contains(attempt.Status)))
             {
                 if (attempt.Provider != PaymentProviders.Cash || attempt.Status == PaymentStatuses.Paid) continue;
-                // Cash the technician reported as taken (receipt under review, or rejected for a collection made before the expiry) is money
-                // already in hand (2026-11-27): the quotation is held until the receipt is reviewed / corrected — withdrawing it would lose track
-                // of the cash and ask the customer to pay again. A Manager can still cancel the request explicitly after a rejection.
-                if (await payments.IsCashReportedCollectedAsync(attemptId, quotation.ExpiresAt, cancellationToken)) continue;
-                var withdrawn = await payments.CancelAttemptAsync(attemptId, "quotation expired before the cash receipt was confirmed", cancellationToken);
+                var withdrawn = await payments.CancelAttemptAsync(attemptId, "quotation expired before the cash was confirmed", cancellationToken);
                 if (withdrawn is null || withdrawn.Status != PaymentStatuses.Cancelled) continue;
             }
             count += await InTransactionAsync(async token =>
@@ -135,14 +127,14 @@ public sealed class AfterSalesSweepService(
                 if (request.Kind == ServiceRequestKinds.OneTimeMaintenance && expiredItems.Count == 0)
                 {
                     AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.AwaitingQuotation, null, "quotation expired", now);
-                    await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceQuotation, request.CustomerUserId, request.Id, null, "The quotation expired.", now, token);
+                    await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceQuotation, request.CustomerUserId, request.Id, "The quotation expired.", now, token);
                 }
                 else
                 {
                     var items = await data.ListItemsAsync(request.Id, true, token);
                     if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
                         AfterSalesWorkflow.Move(data, request, AfterSalesWorkflow.NextStatus(items), null, "quotation expired", now);
-                    await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, request.Id, null, "The quotation expired.", now, token);
+                    await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, request.Id, "The quotation expired.", now, token);
                 }
                 AfterSalesHistory.Notify(data, request.CustomerUserId, "QUOTATION_EXPIRED", $"The quotation for {request.RequestNumber} expired.", now, request.Id);
                 return true;
@@ -203,6 +195,7 @@ public sealed class AfterSalesSweepService(
     private async Task<int> ExpireTermsAsync(SchedulingPolicySnapshot policy, CancellationToken cancellationToken)
     {
         var count = 0;
+        // Lead time of the expiry reminder (the setting keeps its historical key name).
         var noticeDays = policy.Get(AfterSalesSettingKeys.MaintenanceNoticeLeadDays);
         foreach (var subscription in await data.ListSubscriptionsByStatusAsync([SubscriptionStatuses.Active], cancellationToken))
         {
@@ -215,14 +208,6 @@ public sealed class AfterSalesSweepService(
                 {
                     tracked.Status = SubscriptionStatuses.Expired;
                     AfterSalesHistory.Record(data, EventSubjects.Subscription, tracked.Id, "EXPIRED", null, null, now);
-                    // Unused visits end with the term (they never roll over). A booked visit is resolved by its request.
-                    foreach (var entitlement in (await data.ListEntitlementsAsync(tracked.Id, true, token))
-                                 .Where(e => e.Status is EntitlementStatuses.Available or EntitlementStatuses.NotCompleted))
-                    {
-                        entitlement.Status = EntitlementStatuses.Expired;
-                        entitlement.UpdatedAt = now;
-                        entitlement.Revision++;
-                    }
                 }
                 else if (tracked.ExpiryReminderSentAt is null && tracked.EndsAt <= now.AddDays(noticeDays))
                 {
@@ -242,125 +227,7 @@ public sealed class AfterSalesSweepService(
         return count;
     }
 
-    /// <summary>Visits freed after their term ended expire; a SmartSolar-delayed booking not done within its extension is EXPIRED_UNFULFILLED.</summary>
-    private async Task<int> ExpireVisitsAsync(CancellationToken cancellationToken)
-    {
-        var count = 0;
-        var now = time.GetUtcNow();
-        foreach (var entitlement in await data.ListEntitlementsByStatusAsync([EntitlementStatuses.Available, EntitlementStatuses.NotCompleted, EntitlementStatuses.Booked], cancellationToken))
-        {
-            var term = await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken);
-            if (term?.EndsAt is not { } end) continue;
-            var limit = entitlement.ExtendedUntil ?? end;
-            if (limit > now) continue;
-            if (entitlement.Status != EntitlementStatuses.Booked && term.Status == SubscriptionStatuses.Active) continue;   // handled with the term
-            count += await InTransactionAsync(async token =>
-            {
-                var tracked = (await data.FindEntitlementAsync(entitlement.Id, true, token))!;
-                if (tracked.Status is EntitlementStatuses.Consumed or EntitlementStatuses.Expired or EntitlementStatuses.ExpiredUnfulfilled) return false;
-                var at = time.GetUtcNow();
-                var delayed = tracked.Status == EntitlementStatuses.Booked && tracked.ExtendedUntil is not null;
-                if (tracked.CurrentRequestId is { } requestId && await data.FindRequestAsync(requestId, true, token) is { } request
-                    && !ServiceRequestStatuses.IsFinal(request.Status))
-                {
-                    if (request.Status is ServiceRequestStatuses.InProgress or ServiceRequestStatuses.PendingCustomerAcceptance or ServiceRequestStatuses.Disputed
-                        or ServiceRequestStatuses.ReworkRequired)
-                        return false;   // the visit was done; its acceptance decides the visit, not the clock
-                    await AfterSalesWorkflow.CancelOpenVisitsAsync(data, requestId, "maintenance window ended", at, token);
-                    AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.NotCompleted, null, "the maintenance window ended", at);
-                }
-                tracked.Status = delayed ? EntitlementStatuses.ExpiredUnfulfilled : EntitlementStatuses.Expired;
-                tracked.CurrentRequestId = null;
-                tracked.UpdatedAt = at;
-                tracked.Revision++;
-                AfterSalesHistory.Record(data, EventSubjects.Subscription, tracked.SubscriptionId, delayed ? "VISIT_EXPIRED_UNFULFILLED" : "VISIT_EXPIRED", null,
-                    $"plan month {tracked.PlanMonth}", at);
-                return true;
-            }, "expiring a maintenance visit", cancellationToken);
-        }
-        return count;
-    }
-
-    // ------------------------------------------------------------------ customer reminders and Sales follow-ups
-
-    private async Task<int> SendMaintenanceNoticesAsync(SchedulingPolicySnapshot policy, CancellationToken cancellationToken)
-    {
-        var count = 0;
-        var now = time.GetUtcNow();
-        var lead = TimeSpan.FromDays(policy.Get(AfterSalesSettingKeys.MaintenanceNoticeLeadDays));
-        foreach (var entitlement in (await data.ListEntitlementsByStatusAsync([EntitlementStatuses.Available], cancellationToken))
-                     .Where(e => e.NotifiedAt is null && e.PeriodStartsAt - lead <= now))
-        {
-            var term = await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken);
-            if (term?.Status != SubscriptionStatuses.Active) continue;
-            count += await InTransactionAsync(async token =>
-            {
-                var tracked = (await data.FindEntitlementAsync(entitlement.Id, true, token))!;
-                if (tracked.NotifiedAt is not null) return false;
-                tracked.NotifiedAt = time.GetUtcNow();
-                tracked.UpdatedAt = tracked.NotifiedAt.Value;
-                tracked.Revision++;
-                AfterSalesHistory.Notify(data, term.CustomerUserId, "MAINTENANCE_DUE",
-                    $"Your maintenance visit (plan month {tracked.PlanMonth}) can be booked from {DisplayTime.Format(tracked.PeriodStartsAt, calendar.TimeZone)}.", tracked.NotifiedAt.Value, subscriptionId: term.Id);
-                return true;
-            }, "sending a maintenance notice", cancellationToken);
-        }
-        return count;
-    }
-
-    private async Task<int> OpenFollowUpsAsync(SchedulingPolicySnapshot policy, CancellationToken cancellationToken)
-    {
-        var count = 0;
-        var now = time.GetUtcNow();
-        var wait = TimeSpan.FromHours(policy.Get(AfterSalesSettingKeys.CustomerResponseHours));
-        foreach (var entitlement in (await data.ListEntitlementsByStatusAsync([EntitlementStatuses.Available], cancellationToken))
-                     .Where(e => e.NotifiedAt is { } notified && notified + wait <= now && e.FollowUpCreatedAt is null))
-        {
-            var term = await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken);
-            if (term?.Status != SubscriptionStatuses.Active) continue;
-            count += await InTransactionAsync(async token =>
-            {
-                var tracked = (await data.FindEntitlementAsync(entitlement.Id, true, token))!;
-                if (tracked.FollowUpCreatedAt is not null || tracked.Status != EntitlementStatuses.Available) return false;
-                var at = time.GetUtcNow();
-                tracked.FollowUpCreatedAt = at;
-                tracked.UpdatedAt = at;
-                tracked.Revision++;
-                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.MaintenanceFollowUp, term.CustomerUserId, null, tracked.Id,
-                    $"No booking yet for plan month {tracked.PlanMonth}; contact the customer.", at, token);
-                return true;
-            }, "opening a maintenance follow-up", cancellationToken);
-        }
-        return count;
-    }
-
-    /// <summary>A follow-up that reached nobody within the maximum duration closes; the planned visit is marked NOT_COMPLETED (not consumed).</summary>
-    private async Task<int> CloseStaleFollowUpsAsync(SchedulingPolicySnapshot policy, CancellationToken cancellationToken)
-    {
-        var count = 0;
-        var now = time.GetUtcNow();
-        var maxDays = policy.Get(AfterSalesSettingKeys.FollowUpMaxDays);
-        var stale = (await data.ListTasksAsync(null, null, cancellationToken))
-            .Where(t => t.TaskType == SalesTaskTypes.MaintenanceFollowUp && SalesTaskStatuses.IsOpen(t.Status) && t.CreatedAt.AddDays(maxDays) <= now);
-        foreach (var task in stale)
-        {
-            count += await InTransactionAsync(async token =>
-            {
-                var tracked = await data.FindTaskAsync(task.Id, true, token);
-                if (tracked is null || !SalesTaskStatuses.IsOpen(tracked.Status)) return false;
-                var at = time.GetUtcNow();
-                tracked.Status = SalesTaskStatuses.Done;
-                tracked.Outcome = FollowUpOutcomes.Unreachable;
-                tracked.CompletedAt = at;
-                tracked.UpdatedAt = at;
-                tracked.Revision++;
-                if (tracked.EntitlementId is { } entitlementId) await SalesTaskHandlers.MarkNotCompletedAsync(data, entitlementId, at, token);
-                AfterSalesHistory.Record(data, EventSubjects.SalesTask, tracked.Id, "FOLLOW_UP_TIMED_OUT", null, $"after {maxDays} days", at);
-                return true;
-            }, "closing a follow-up", cancellationToken);
-        }
-        return count;
-    }
+    // ------------------------------------------------------------------ customer reminders
 
     /// <summary>Completed work waits for the customer: remind them every response period and let Sales follow up. Never auto-accepted.</summary>
     private async Task<int> RemindAcceptanceAsync(SchedulingPolicySnapshot policy, CancellationToken cancellationToken)
@@ -383,7 +250,7 @@ public sealed class AfterSalesSweepService(
                     tracked.Outcome == ServiceOutcomes.ReturnedUnrepaired
                         ? $"Please confirm that you received the device(s) of {tracked.RequestNumber} returned unrepaired."
                         : $"Please accept or reject the result of {tracked.RequestNumber}.", at, tracked.Id);
-                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.AcceptanceFollowUp, tracked.CustomerUserId, tracked.Id, null,
+                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.AcceptanceFollowUp, tracked.CustomerUserId, tracked.Id,
                     "The customer has not answered the completion yet.", at, token);
                 return true;
             }, "sending an acceptance reminder", cancellationToken);

@@ -24,7 +24,7 @@ public sealed class FileUploadUrlService(IStorageUploadUrlSigner signer, Storage
     {
         var purpose = command.Purpose?.Trim().ToUpperInvariant() ?? "";
         if (!FilePolicies.ByPurpose.TryGetValue(purpose, out var policy))
-            return Fail(FileErrorCodes.InvalidPurpose, $"Purpose must be one of {string.Join(", ", FilePurposes.All)}.");
+            return Fail(FileErrorCodes.InvalidPurpose, $"Purpose must be one of {string.Join(", ", FilePolicies.ByPurpose.Keys)}.");
         if (!FilePolicies.UploaderRoles[purpose].Any(command.IsInRole))
             return Fail(FileErrorCodes.UploadNotAllowed, $"Your role cannot upload {purpose} files.");
 

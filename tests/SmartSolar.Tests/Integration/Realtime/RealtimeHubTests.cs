@@ -264,13 +264,12 @@ public sealed class RealtimeHubTests
         Assert.Equal((RealtimeResourceTypes.ServiceRequest, (Guid?)t.RequestId), (expired.ResourceType, expired.ResourceId));
         Assert.DoesNotContain(await technician.DrainAsync(TimeSpan.FromMilliseconds(300)), e => e.NotificationType == "QUOTATION_EXPIRED");
 
-        // Maintenance reminder of a package term (worker-generated).
+        // Expiry reminder of a package term (worker-generated; periodic maintenance notices were retired on 2026-12-13).
         var term = await ctx.ActiveTermAsync(t.H, await ctx.PackageAsync(t.H.AdminId, ServicePackageKinds.Maintenance, visitMonths: "1,7"));
-        var month1 = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id && e.PlanMonth == 1);
-        ctx.Clock.Now = month1.PeriodStartsAt.ToUniversalTime();
-        Assert.True((await ctx.Sweep().RunOnceAsync(None)).MaintenanceNotices >= 1);
-        var due = await customer.NextAsync(e => e.NotificationType == "MAINTENANCE_DUE");
-        Assert.Equal((RealtimeResourceTypes.ServiceSubscription, (Guid?)term.Id), (due.ResourceType, due.ResourceId));
+        ctx.Clock.Now = term.EndsAt!.Value.AddDays(-1).ToUniversalTime();
+        Assert.True((await ctx.Sweep().RunOnceAsync(None)).ExpiredTerms >= 1);
+        var expiring = await customer.NextAsync(e => e.NotificationType == "PACKAGE_EXPIRING");
+        Assert.Equal((RealtimeResourceTypes.ServiceSubscription, (Guid?)term.Id), (expiring.ResourceType, expiring.ResourceId));
     }
 
     [Fact]

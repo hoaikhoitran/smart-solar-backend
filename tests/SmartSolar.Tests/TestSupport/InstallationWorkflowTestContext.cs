@@ -75,7 +75,6 @@ public sealed class InstallationWorkflowTestContext : IAsyncDisposable
         => new(new ContractUnitOfWork(db ?? Db), Files(db), PaymentPlanOptions, Clock, Schedules(db));
 
     public SmartSolar.Modules.CustomerContracts.ContractDirectoryHandlers Directory(AppDbContext? db = null) => new(new ContractUnitOfWork(db ?? Db), Clock);
-    public SmartSolar.Modules.CustomerContracts.CollectionHandlers Collections(AppDbContext? db = null) => new(new ContractUnitOfWork(db ?? Db), Files(db), Clock);
     public SmartSolar.Modules.CustomerContracts.FinanceOverview Finance(AppDbContext? db = null)
         => new(new FinanceOverviewQueries(db ?? Db), Scheduling.Calendar, Clock);
 
