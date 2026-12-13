@@ -47,3 +47,4 @@ The cash confirmation itself is unchanged: `POST …/installments/{seq}/payment/
 - No other route or field used by Mobile changed after this document was first written.
 
 - **Warranty-extension renewal** (`renewsSubscriptionId`) is supported since the release after `deb4f30`: see [`SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md) §9.
+- **Disaster protection covers every eligible panel** (no selection, no partial quantity; owner decision 2026-12-13): see [`SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md) §10.

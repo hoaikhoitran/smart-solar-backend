@@ -54,7 +54,7 @@ The TRX files were written to the local results directory (`…/scratchpad/audit
 | Test | Baseline | Final | Classification | Evidence |
 |---|---|---|---|---|
 | `PerPanelServicePackageTests.TC21_TC22_retail_top_up…` | Failed | **Replaced → Passed** | Outdated test expectation | It bought the **retired** per-panel MAINTENANCE package and expected `SERVICE_SUBSCRIPTION_OVERLAP`. The current code refuses a fully covered contract earlier, with `SERVICE_PANEL_SELECTION_VALIDATION_FAILED` (`availableUnits: 0`). Rewritten to the current rules (§4) |
-| `PerPanelServicePackageTests.TC24_a_panel_claim_is_assessed_only_under_the_term_that_covers_that_panel` | Failed | **Failed (unresolved)** | **Production defect / business-rule conflict. Not fixed: needs owner approval** | The test expects a partial disaster-protection selection (1 of N panels) to be refused (`2026-12-10`: disaster protection covers every panel of the contract). The production code **accepts** it. The full-contract check added in `1cc8805` was removed in `45e0452` (`git log -S"var fullContract"`), while the code comments and handoffs still describe full-contract cover. `PurchaseForCustomerAsync` documents "fewer selected panels" for technician orders. The owner must decide which rule holds; then either restore the check or change the test. The test was left unchanged, not skipped and not weakened |
+| `PerPanelServicePackageTests.TC24_a_panel_claim_is_assessed_only_under_the_term_that_covers_that_panel` | Failed | **Resolved → Passed** (renamed `TC22_TC24_…`, §8) | Production defect (business-rule conflict) | Owner decision 2026-12-13: disaster protection covers every eligible panel. The full-contract check added in `1cc8805` and removed in `45e0452` is restored (adapted) in the purchase plan, checkout and settlement. The test was not weakened; its partial-selection assertion is kept and extended |
 
 ## 3. N / A / B coverage per module
 
@@ -143,7 +143,7 @@ The weak-assertion candidates were reviewed. Most assert a boolean business pred
 
 ## 6. Remaining gaps and observations
 
-1. **TC24 / full-contract disaster protection** (§2): a production rule conflict that needs an owner decision. It is the only failing Unit test.
+1. ~~TC24 / full-contract disaster protection~~: resolved by the owner decision and the production fix (§8).
 2. **Misfiled journeys:**
    - `InstallationMaterialConsumptionTests.E2E_a_contract_with_cable…` and `InstallationAssetCorrectionTests.E2E_a_per_panel_package…` are end-to-end journeys inside Unit classes. They were not moved, because that would duplicate their class-private fixtures.
    - `QuotationOptionsTests` has one case that boots the web host (startup validation).
@@ -180,3 +180,63 @@ Per-test results: [`unit-test-results/unit-after-renewal-fix.csv`](unit-test-res
 | `Activation_starts_at_each_panels_own_warranty_end_and_an_expired_or_already_extended_panel_is_refused` (merged two tests) | Paid; start = warranty end; end = +12 months | Reserved while the checkout is open; already extended; expired manufacturer warranty | Each panel's own warranty end |
 | `A_renewal_continues_the_same_panel_from_the_previous_end_just_before_it_expires_and_keeps_the_link` | Renewable id listed; renewal paid; start = previous end; end = +12 months; same panel, 1 unit; link kept | A new order for the expired-warranty panel refused | **One minute before** the previous end |
 | `A_renewal_is_refused_for_another_panel_kind_or_term_twice_and_at_or_after_the_previous_end` | – | Another panel, 2 units, unknown term, disaster term, with contract, duplicate open renewal and after it was paid (`SERVICE_SUBSCRIPTION_OVERLAP`) | **Exactly at** and **after** the previous end (`AFTER_SALES_INVALID_STATE`) |
+
+## 8. Addendum: full-contract disaster protection (after `96e3608`)
+
+**Root cause of TC24:**
+- `1cc8805` enforced "disaster protection covers every panel of the contract".
+- `45e0452` (warranty replacement / package quantity) removed that block and allowed "fewer selected panels".
+- The owner confirmed the full-contract rule on 2026-12-13.
+
+**Production fix** (no API, DTO or schema change; no migration):
+
+| File | Change |
+|---|---|
+| `AfterSales/ServicePackageHandlers.cs` | `PlanPanelPurchaseAsync` takes the eligible set from contract and asset data. It refuses:<br>• a partial, duplicate, foreign or ineligible selection;<br>• `quantity` ≠ N;<br>• no eligible panel;<br>• more eligible than contracted;<br>• a partly covered contract;<br>• a duplicate renewal.<br>A disaster renewal covers the complete current set from the renewed end. Checkout re-checks the full set under the contract lock |
+| `AfterSales/PanelCoverage.cs` | `SellablePanelsAsync` (shared eligible set) and `CoversEveryEligiblePanel`. The eligibility view: no `selectionRequired` for disaster; blockers for reconciliation / partial coverage; renewals still offered for a partly covered contract |
+| `AfterSales/AfterSalesPaymentSettlement.cs` | Settlement grants disaster cover only if the paid order still covers every eligible panel; otherwise the line becomes REVIEW_REQUIRED with unapplied money |
+
+**Historical partial coverage (finding, no new policy invented):**
+- A contract partly covered by an older disaster term (for example after a panel replacement) cannot be topped up with a partial order.
+- It is covered as a whole when that term ends, or by renewing that term. The renewal covers the complete current eligible set from the term's end.
+- Existing subscriptions, allocations and paid amounts are not changed.
+
+**Execution evidence** (executable test counts; every Theory row is one test):
+
+| Scope | Discovered | Passed | Failed | Skipped | Evidence |
+|---|---|---|---|---|---|
+| Unit `SmartSolar.Tests.Unit.*` | **1,680** (≤ 1,680 required) | **1,680** | **0** | **0** | [`unit-test-results/unit-disaster-fix.trx`](unit-test-results/unit-disaster-fix.trx), [`.csv`](unit-test-results/unit-disaster-fix.csv) |
+| Integration + E2E (package, per-panel, warranty, after-sales cash, commercial; non-Postgres) | 32 | 32 | 0 | 0 | [`integration-test-results/integration-e2e-disaster-fix.trx`](integration-test-results/integration-e2e-disaster-fix.trx), [`.csv`](integration-test-results/integration-e2e-disaster-fix.csv) |
+| PostgreSQL (per-panel packages, bundled cash, payment integrity, after-sales concurrency, after-sales migration) | 16 | 16 | 0 | 0 | [`integration-test-results/postgres-disaster-fix.trx`](integration-test-results/postgres-disaster-fix.trx), [`.csv`](integration-test-results/postgres-disaster-fix.csv) |
+
+The TRX files have the console output stripped (results and error information kept).
+
+Commands:
+- **Unit:** `dotnet test tests/SmartSolar.Tests/SmartSolar.Tests.csproj -c Release --filter "FullyQualifiedName~SmartSolar.Tests.Unit."`
+- **Integration / E2E:** `--filter "(FullyQualifiedName~Integration|FullyQualifiedName~EndToEnd)&(…Package|PerPanel|Warranty|AfterSalesCash|AfterSalesTechnicianCash|Disaster|Commercial)&FullyQualifiedName!~Postgres"`
+- **PostgreSQL:** run with the local `SMARTSOLAR_TEST_POSTGRES` container and `--filter "FullyQualifiedName~PostgresPerPanelPackageTests|…PostgresBundledCashTests|…PostgresPaymentIntegrityTests|…PostgresAfterSalesConcurrencyTests|…PostgresAfterSalesMigrationTests"`
+
+**N/A/B traceability for the changed rules** (hand-verified; result from `unit-disaster-fix.trx`, all Passed):
+
+| Rule | Test | N | A | B |
+|---|---|---|---|---|
+| Full-contract disaster selection; claims only under the covering term | `PerPanelServicePackageTests.TC22_TC24_disaster_protection_covers_exactly_every_eligible_panel_and_a_claim_is_assessed_only_under_that_term` | One-eligible purchase (1 × unit price); claim under the term | 1 panel, duplicate row, foreign asset, unrelated technician (`AFTER_SALES_PROJECT_NOT_FOUND`), technician partial; no subscription or checkout created | N−1 panels; quantity N+1 and N−1; one eligible panel accepted |
+| Technician full purchase; replacement; renewal; eligibility change | `PerPanelServicePackageTests.TC23_a_replacement_panel_never_inherits_old_coverage_is_never_topped_up_alone_and_the_renewal_covers_the_whole_contract` | Technician default order covers all N (units, price N × unit price, allocations, AWAITING_PAYMENT); renewal covers the current set (replacement in, original out) | Partial top-up of the replacement (`SERVICE_PANEL_SELECTION_VALIDATION_FAILED`); default order on a partly covered contract (`SERVICE_SUBSCRIPTION_OVERLAP`) | A panel added between checkout and payment → line REVIEW_REQUIRED, unapplied money, no cover |
+| Covered contract / legacy / no eligible panel | `PerPanelServicePackageTests.TC21_TC22_covered_panels_cannot_be_bought_again_and_installation_wide_disaster_is_no_longer_sold` | – | Covered panels (`availableUnits: 0`), named covered panels, foreign contract, legacy installation-wide; no side effect | No eligible panel (`eligibleUnits: 0`) |
+| Lot partial quantity | `PerPanelServicePackageTests.TC20_an_unserialised_lot_is_covered_by_unit_count_without_any_invented_serial` | Lot covered whole by unit count | 9 of 10 lot units refused | – |
+| Renewal continuity and duplicate | `PerPanelServicePackageTests.A_renewal_of_per_panel_coverage_starts_when_the_current_term_ends_without_a_new_waiting_period` | Renewal from the term end, no new waiting period, link kept | Second renewal (`SERVICE_SUBSCRIPTION_OVERLAP`) | Start exactly at the previous end |
+| Warranty extension unchanged (regression) | `WarrantyExtensionPurchaseTests` (5) | As in §7 | As in §7 | As in §7 |
+
+Not covered by a dedicated Unit test: the disaster renewal attempted exactly at or after the term end. It uses the same `renewed.EndsAt <= now` check as warranty extension, which is tested at and after the end in `WarrantyExtensionPurchaseTests`.
+
+**Count reconciliation (executable tests vs the §3 static estimate):**
+- §3's method-level classifier counted 1,671 rows against 1,680 in TRX. The gap is `MemberData` rows, which a static scan cannot expand:
+  - `Catalog/ProductImageHandlerTests.Reorder_requires_exactly_the_current_image_set` has 4 rows counted as 1 (+3): Catalog 156 → **159**.
+  - `SolarSimulation/SimulationCalculatorTests` `Configurations` has 6 more rows (10 → 16): SolarSimulation 222 → **228**.
+  - `RegionalBaselineTests.cs` also contains a second class (`RegionalAdvisorConsistencyTests`), counted under its own class name in TRX.
+- TRX counts are the executable counts. The business scenarios in the traceability tables are documentation: one test can cover several scenarios (for example TC22_TC24), and a scenario can be spread over several tests.
+
+**Remaining limitations:**
+1. N/A/B counts per module (§3) are approximate and automated; §5, §7 and §8 are the hand-verified tables.
+2. The full Integration / E2E / PostgreSQL suites were **not** rerun, only the related subsets above.
+3. The local realtime-container test and the two V4 migration tests noted in the earlier cleanup reports are outside this scope.

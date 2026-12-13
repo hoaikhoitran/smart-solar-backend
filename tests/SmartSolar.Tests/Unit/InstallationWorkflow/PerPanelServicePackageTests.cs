@@ -643,6 +643,10 @@ public sealed class PerPanelServicePackageTests
         Assert.Equal((10, 10, (string?)null), (allocation.UnitCount, lot.Quantity, lot.SerialNumber));
         Assert.Equal(subscription.Id, allocation.SubscriptionId);
         Assert.Equal(0, await ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel && a.SerialNumber != null));
+        // A: part of the lot (9 of its 10 units) is never a disaster order — the whole contract or nothing.
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, (await w.After.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, w.Disaster.Id, false,
+            null, 9, [new AssetUnitsInput(lot.Id, 9)]), None)).ErrorCode);
+        Assert.Equal(subscription.Id, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync()).Id);
     }
 
     // ================================================================== retail, overlap, claims (I, G4, H4)
@@ -689,6 +693,13 @@ public sealed class PerPanelServicePackageTests
         Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await packages.PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, legacy.Id, false, null, 1,
             [new AssetUnitsInput(panels[3].Id, 1)]), None)).ErrorCode);
 
+        // B: no eligible panel at all (every row replaced) — refused.
+        await ctx.Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel)
+            .ExecuteUpdateAsync(x => x.SetProperty(a => a.Status, InstalledAssetStatuses.Replaced));
+        var none = await packages.PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, w.Disaster.Id, false), None);
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, none.ErrorCode);
+        Assert.Contains("\"eligibleUnits\":0", System.Text.Json.JsonSerializer.Serialize(none.Details));
+
         // No side effect: only the bundled term exists, no checkout was opened.
         Assert.Equal(bundled.Id, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.ContractId == flow.ContractId)).Id);
         Assert.Equal(attemptsBefore, await ctx.Db.PaymentAttempts.CountAsync());
@@ -717,20 +728,46 @@ public sealed class PerPanelServicePackageTests
     }
 
     [Fact]
-    public async Task TC24_a_panel_claim_is_assessed_only_under_the_term_that_covers_that_panel()
+    public async Task TC22_TC24_disaster_protection_covers_exactly_every_eligible_panel_and_a_claim_is_assessed_only_under_that_term()
     {
         var after = AfterSalesTestContext.Create();
         await using var _ = after;
         var h = await after.HandedOverAsync();
         var disaster = await PerPanelPackageAsync(after, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
-        var panels = await after.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel).ToListAsync();
+        var panels = await after.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel).OrderBy(a => a.Id).ToListAsync();
         Assert.True(panels.Count >= 2, "the fixture installation has at least two panels");
-        // 2026-12-10: disaster protection covers every panel of the contract; a partial selection is refused.
-        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, (await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false,
-            null, 1, [new AssetUnitsInput(panels[0].Id, 1)]), None)).ErrorCode);
-        var bought = await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false), None);
+        var n = panels.Sum(a => a.Quantity);
+        PurchaseInput Order(int? quantity, params AssetUnitsInput[] targets) => new(h.ContractId, disaster.Id, false, null, quantity, targets.Length == 0 ? null : targets);
+        IEnumerable<AssetUnitsInput> All() => panels.Select(a => new AssetUnitsInput(a.Id, a.Quantity));
+        string? Code(OperationResult<PurchaseView> r) => r.ErrorCode;
+
+        // A/B (owner decision 2026-12-13: every eligible panel, never a partial order) — refused before any checkout, by the customer or a technician.
+        var packages = after.Packages();
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId, Order(1, new AssetUnitsInput(panels[0].Id, 1)), None)));   // 1 panel
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId, Order(null, All().Skip(1).ToArray()), None)));          // B: N−1 panels
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId, Order(n + 1), None)));                                  // B: quantity N+1
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId, Order(n - 1), None)));                                  // B: quantity N−1
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId,
+            Order(null, [.. All(), new AssetUnitsInput(panels[0].Id, 1)]), None)));                                                                                         // duplicate row
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseAsync(h.CustomerId,
+            Order(null, [.. All().Skip(1), new AssetUnitsInput(Guid.NewGuid(), 1)]), None)));                                                                               // foreign asset
+        var stranger = await after.Installation.Scheduling.SeedTechnicianAsync("Unrelated technician", SchedulingTestContext.BinhTan);
+        Assert.Equal(AfterSalesErrorCodes.ProjectNotFound, Code(await packages.PurchaseForCustomerAsync(stranger.Id, h.ProjectId,
+            new PurchaseInput(Guid.Empty, disaster.Id, false), None)));                                                                                                    // unauthorized technician
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, Code(await packages.PurchaseForCustomerAsync(h.TechnicianId, h.ProjectId,
+            new PurchaseInput(Guid.Empty, disaster.Id, false, null, 1, [new AssetUnitsInput(panels[0].Id, 1)]), None)));                                                  // technician: partial
+        Assert.Equal(0, await after.Db.ServiceSubscriptions.CountAsync(s => s.Kind == ServicePackageKinds.DisasterProtection));
+        Assert.Equal(0, await after.Db.PaymentAttempts.CountAsync(a => a.ContractId == null));
+
+        // B: one eligible panel (the others replaced) — exactly that panel is accepted, at 1 × the unit price.
+        await after.Db.InstalledAssets.Where(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel && a.Id != panels[0].Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(a => a.Status, InstalledAssetStatuses.Replaced));
+        var bought = await packages.PurchaseAsync(h.CustomerId, Order(1, new AssetUnitsInput(panels[0].Id, 1)), None);
         Assert.True(bought.Succeeded, bought.Message);
+        Assert.Equal(700_000m, bought.Value!.Checkout.Amount);
         await after.PayAsync(bought.Value!.Checkout);
+        await after.Db.InstalledAssets.Where(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel && a.Id != panels[0].Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(a => a.Status, InstalledAssetStatuses.Active));   // the other rows back for the claims below
         var term = await after.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == bought.Value.SubscriptionIds[0]);
         Assert.Equal(SubscriptionStatuses.Active, term.Status);
         after.Clock.Now = term.CoverageStartsAt!.Value.AddDays(2);
@@ -760,15 +797,23 @@ public sealed class PerPanelServicePackageTests
     }
 
     [Fact]
-    public async Task TC23_a_replacement_panel_is_eligible_for_a_new_purchase_but_never_inherits_the_old_coverage()
+    public async Task TC23_a_replacement_panel_never_inherits_old_coverage_is_never_topped_up_alone_and_the_renewal_covers_the_whole_contract()
     {
         var after = AfterSalesTestContext.Create();
         await using var _ = after;
         var h = await after.HandedOverAsync();
         var disaster = await PerPanelPackageAsync(after, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
         var old = await after.Db.InstalledAssets.AsNoTracking().FirstAsync(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel);
-        var bought = await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false), None);   // every panel of the contract
+        // N: the assigned technician orders it for the customer without selecting anything — the backend covers every eligible panel.
+        var panelRows = await after.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == h.ProjectId && a.AssetType == AssetTypes.Panel).ToListAsync();
+        var n = panelRows.Sum(a => a.Quantity);
+        var bought = await after.Packages().PurchaseForCustomerAsync(h.TechnicianId, h.ProjectId, new PurchaseInput(Guid.Empty, disaster.Id, false), None);
         Assert.True(bought.Succeeded, bought.Message);
+        var ordered = await after.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == bought.Value!.SubscriptionIds[0]);
+        Assert.Equal((n, 700_000m * n, SubscriptionStatuses.AwaitingPayment), (ordered.CoveredUnits!.Value, ordered.Price, ordered.Status));
+        Assert.Equal(700_000m * n, bought.Value!.Checkout.Amount);
+        Assert.Equal(panelRows.Select(a => a.Id).Order(), (await after.Db.ServiceCoverageAllocations.AsNoTracking().Where(a => a.SubscriptionId == ordered.Id)
+            .Select(a => a.InstalledAssetId).ToListAsync()).Order());
         await after.PayAsync(bought.Value!.Checkout);
 
         // The panel is replaced (lineage kept): the replacement is a new ACTIVE row, the old one REPLACED (synthetic repair outcome).
@@ -785,12 +830,46 @@ public sealed class PerPanelServicePackageTests
 
         var allocation = await after.Db.ServiceCoverageAllocations.AsNoTracking().SingleAsync(a => a.InstalledAssetId == old.Id);   // history kept, nothing moved
         Assert.False(await after.Db.ServiceCoverageAllocations.AnyAsync(a => a.InstalledAssetId == replacement.Id));
+        // Historical partial coverage (owner decision 2026-12-13): the replacement is NOT topped up alone — the contract is partly covered, so a new order
+        // is refused (partial selection or default) and the term is offered for renewal, which covers the whole current contract.
         var eligibility = (await after.Installation.PanelCoverage().EligibilityAsync(h.CustomerId, h.ContractId, None)).Value!;
-        var row = eligibility.Panels.Single(p => p.AssetId == replacement.Id);
-        Assert.Equal(1, row.Coverage.Single(c => c.Kind == ServicePackageKinds.DisasterProtection).AvailableUnits);
+        var disasterKind = eligibility.Kinds.Single(k => k.Kind == ServicePackageKinds.DisasterProtection);
+        Assert.Equal((0, false), (disasterKind.AvailableUnits, disasterKind.SelectionRequired));
+        Assert.Contains("already covered by another disaster term", disasterKind.Blocker);
+        Assert.Contains(bought.Value.SubscriptionIds[0], disasterKind.RenewableSubscriptionIds);
+        Assert.Equal(0, eligibility.Panels.Single(p => p.AssetId == replacement.Id).Coverage.Single(c => c.Kind == ServicePackageKinds.DisasterProtection).AvailableUnits);
         Assert.DoesNotContain(eligibility.Panels, p => p.AssetId == old.Id);
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid, (await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false,
+            null, 1, [new AssetUnitsInput(replacement.Id, 1)]), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.TermOverlap, (await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false), None)).ErrorCode);
 
         var term = await after.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == bought.Value.SubscriptionIds[0]);
+        // N: the renewal covers every eligible panel of the contract now — the replacement included, the replaced original not — from the term's end.
+        var renewal = await after.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, disaster.Id, false, null, null, null, term.Id), None);
+        Assert.True(renewal.Succeeded, renewal.ErrorCode + " " + renewal.Message);
+        Assert.Equal(700_000m * n, renewal.Value!.Checkout.Amount);
+        var renewedAllocations = await after.Db.ServiceCoverageAllocations.AsNoTracking().Where(a => a.SubscriptionId == renewal.Value.SubscriptionIds[0]).ToListAsync();
+        Assert.Equal(n, renewedAllocations.Sum(a => a.UnitCount));
+        Assert.Contains(renewedAllocations, a => a.InstalledAssetId == replacement.Id);
+        Assert.DoesNotContain(renewedAllocations, a => a.InstalledAssetId == old.Id);
+        // B: the eligible panels change between the checkout and the payment (a further panel registered as active: every paid panel is still active, but
+        // the order no longer covers the whole contract) — the money is kept for review and no partial coverage is granted.
+        var added = new InstalledAsset
+        {
+            Id = Guid.NewGuid(), ProjectId = h.ProjectId, AssetType = AssetTypes.Panel, ProductId = old.ProductId, Manufacturer = old.Manufacturer, Model = old.Model,
+            SerialNumber = $"ADD-{Guid.NewGuid():N}"[..20], Quantity = 1, RegisteredByUserId = h.TechnicianId, RegisteredAt = after.Clock.GetUtcNow(),
+            Status = InstalledAssetStatuses.Active,
+        };
+        after.Db.InstalledAssets.Add(added);
+        await after.Db.SaveChangesAsync();
+        after.Db.ChangeTracker.Clear();
+        var paidLate = await after.PayAsync(renewal.Value.Checkout);
+        var line = await after.Db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.PaymentAttemptId == paidLate!.Id);
+        Assert.Equal(PaymentItemStatuses.ReviewRequired, line.Status);   // the money is received (attempt PAID) but the line is not applied
+        Assert.Contains("eligible panels of the contract changed", line.Note);
+        Assert.Equal(line.Amount, (await after.Db.UnappliedPayments.AsNoTracking().SingleAsync(u => u.PaymentAttemptItemId == line.Id)).Amount);
+        Assert.NotEqual(SubscriptionStatuses.Paid, (await after.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == renewal.Value.SubscriptionIds[0])).Status);
+        await after.Db.InstalledAssets.Where(a => a.Id == added.Id).ExecuteUpdateAsync(x => x.SetProperty(a => a.Status, InstalledAssetStatuses.Replaced));
         after.Clock.Now = term.CoverageStartsAt!.Value.AddDays(2);
         var claim = await after.FaultAsync(h, "Storm hit the new panel", replacement.Id, "STORM", term.CoverageStartsAt.Value.AddDays(1));
         Assert.Equal(ClaimStatuses.NotEligible, claim.Claim!.Status);

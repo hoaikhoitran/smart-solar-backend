@@ -150,3 +150,70 @@ Rules:
 - On each extension term with a renewable id, show "Gia hạn bảo hành mở rộng", with the panel (serial), the new period (from the current end) and the price.
 - Do not offer it after the end date.
 - Never offer a multi-panel extension.
+
+## 10. Disaster protection: every eligible panel (backend 2026-12-13, after `96e3608`)
+
+Customer endpoints: `GET /api/customers/me/after-sales/contracts/{contractId}/panel-coverage` and `POST /api/customers/me/after-sales/purchases`.
+
+**Rule (owner decision, 2026-12-13):**
+- Disaster protection (`DISASTER_PROTECTION`, priced `PER_PANEL`) always covers **every eligible panel** of the contract.
+- There is no panel selection and no partial quantity, for the customer and the technician on behalf alike.
+- The backend computes the set: active and operational panels of the handed-over installation, excluding replaced, pending-acceptance, confirmed-broken and finally-off-site panels.
+- The amount is the package `price` × the eligible units; the server computes it.
+
+**Eligibility (source of truth):** in the `DISASTER_PROTECTION` entry of `kinds[]`:
+
+| Field | Meaning |
+|---|---|
+| `activePanelUnits` | Eligible units N |
+| `heldUnits` | Units covered by another term |
+| `availableUnits` | N when nothing is covered, otherwise 0 |
+| `defaultQuantity` | = `availableUnits` |
+| `selectionRequired` | Always **false** |
+| `blocker` | Why it cannot be bought now |
+| `renewableSubscriptionIds` | Terms that can be renewed |
+
+`blocker` values:
+- an installation-wide term is in force;
+- the bundled package is not provisioned yet;
+- **more eligible panels than the contract states** (staff must reconcile);
+- **the contract is partly covered by another disaster term** (historical data: the contract is covered as a whole when that term ends, or by renewing it).
+
+`perPanelPackages[]` gives the package `price` (unit price).
+
+**Order (new purchase):**
+
+```json
+{ "contractId": "…", "disasterPackageId": "…", "includeContract": false, "paymentMethod": "ONLINE" }
+```
+
+- Omit `targetAssets` and `quantity`.
+- If sent, `targetAssets` must list **exactly** every eligible panel row with its full units, and `quantity` must equal N. Otherwise the request is refused.
+- Never split disaster protection into partial orders. Never remove `renewsSubscriptionId` from a renewal to retry it as a new purchase.
+
+**Renewal:** `{ "contractId": "…", "disasterPackageId": "…", "renewsSubscriptionId": "<term in force>", "includeContract": false }`.
+- It covers the **complete current eligible set** (for example a replacement panel the old term never covered), starting exactly when the renewed term ends.
+- There is no new waiting period, and the link to the renewed term is kept.
+- Refused when the term is not in force (exactly at or after its end), or when it is already renewed.
+
+**Response:** `{ checkout, subscriptionIds }`.
+- The subscription has `coveredUnits` = N, `unitPrice`, `price` = unit price × N, status AWAITING_PAYMENT.
+- After payment it is PAID (ACTIVE from its start; a new term starts after the waiting period).
+- The eligible set is re-checked under the contract lock when the checkout is created and again when the payment settles. If panels changed in between, the checkout is refused, or the paid line is kept for review (REVIEW_REQUIRED, unapplied money): partial cover is never granted.
+
+| Error code | Status | When |
+|---|---|---|
+| `SERVICE_PANEL_SELECTION_VALIDATION_FAILED` | 400 | `targetAssets` not exactly the eligible set (partial, part of a lot, duplicate row, foreign or ineligible panel); `quantity` ≠ N; no eligible panel (`details.eligibleUnits: 0`); every panel already covered (`details.availableUnits: 0`) |
+| `AFTER_SALES_INVALID_STATE` | 409 | Contract panel quantity unknown; more eligible panels than contracted (reconcile); renewal of a term not in force, or of another kind |
+| `SERVICE_SUBSCRIPTION_OVERLAP` | 409 | Contract partly covered by another disaster term; term already renewed; eligible panels changed when the checkout was created |
+| `SERVICE_SUBSCRIPTION_NOT_FOUND` | 404 | Unknown term, or a term of another contract |
+| `SERVICE_PACKAGE_PRICING_UNIT_VALIDATION_FAILED` | 400 | Installation-wide (legacy) disaster package |
+
+**Web customer UI:**
+- Remove panel selection for disaster protection.
+- Show the eligible panels as a **read-only** list.
+- Show the eligible panel count N, the unit price and the total (unit price × N); the final amount is the checkout's `amount`.
+- Disable the purchase when `availableUnits` is 0 or a `blocker` is present, and show the blocker text.
+- Offer "Gia hạn" only for `renewableSubscriptionIds`.
+- The warranty-extension single-panel selection and renewal UI (§9) is unchanged.
+- No technician screens on Web.

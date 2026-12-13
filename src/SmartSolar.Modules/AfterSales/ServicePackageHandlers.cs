@@ -636,6 +636,14 @@ if (packages.Count == 0)
                         panelRefused = true;
                         return $"Panel {allocation.InstalledAssetId} is no longer eligible for {allocation.Kind}; reload the eligible panels and try again.";
                     }
+                // Full-contract disaster protection, re-checked under the lock: the order still covers exactly every eligible panel (one added, replaced or
+                // confirmed broken since the plan refuses the order — reload and order again).
+                foreach (var disasterPlan in panelPlan.Values.Where(p => p.Allocations.FirstOrDefault()?.Kind == ServicePackageKinds.DisasterProtection))
+                    if (!PanelCoverageRules.CoversEveryEligiblePanel(disasterPlan.Allocations, sellable))
+                    {
+                        panelRefused = true;
+                        return "The eligible panels of the contract changed; disaster protection covers every eligible panel — reload and order again.";
+                    }
                 // The disclosure is re-derived under the lock: a device state that changed since the acknowledgement refuses the order (acknowledge again).
                 var current = await DisclosureAsync(contract, panelPlan.Values.SelectMany(p => p.Allocations).Select(a => a.InstalledAssetId).Distinct().ToList(), token);
                 if (current.AcknowledgementRequired != (acknowledgement is not null)
@@ -715,12 +723,8 @@ if (packages.Count == 0)
     /// Panels a per-panel package can be sold for: active and operational (<see cref="PanelCoverageRules.SellablePanels"/>), minus panels whose off-site repair
     /// reached a final unsuccessful outcome or an approved replacement. A panel temporarily off site stays sellable (with the customer's acknowledgement).
     /// </summary>
-    private async Task<Dictionary<Guid, InstalledAsset>> SellablePanelsAsync(Guid projectId, CancellationToken token)
-    {
-        var panels = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(projectId, false, token)).ToList();
-        var offSite = await PackageDisclosures.OffSiteAsync(data, panels.Select(a => a.Id).ToList(), token);
-        return panels.Where(a => !(offSite.TryGetValue(a.Id, out var s) && s.Final)).ToDictionary(a => a.Id);
-    }
+    private Task<Dictionary<Guid, InstalledAsset>> SellablePanelsAsync(Guid projectId, CancellationToken token)
+        => PanelCoverageRules.SellablePanelsAsync(data, projectId, token);
 
     /// <summary>The off-site disclosure of a selection of panels of the contract (empty when none is off site).</summary>
     private async Task<PackageDisclosureView> DisclosureAsync(ContractFacts contract, IReadOnlyCollection<Guid> assetIds, CancellationToken token)
@@ -740,6 +744,38 @@ if (packages.Count == 0)
         };
 
     /// <summary>The earliest instant a per-panel term bought now can start: the renewed term's end, otherwise now.</summary>
+    /// <summary>
+    /// Full-contract disaster protection: null when the eligible set can be covered as a whole and the client's selection (if any) states exactly that set;
+    /// otherwise the refusal. Never narrows the set to what the client sent.
+    /// </summary>
+    private static OperationResult<Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>>? FullContractProblem(IReadOnlyDictionary<Guid, InstalledAsset> eligible,
+        IReadOnlyList<AssetUnitsInput>? targets, int? quantity, int? contracted)
+    {
+        static OperationResult<Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>> Refuse(string code, string message, object details)
+            => OperationResult<Dictionary<Guid, (List<ServiceCoverageAllocation>, int, Guid?)>>.Fail(code, message, details);
+        var eligibleUnits = eligible.Values.Sum(a => a.Quantity);
+        if (eligibleUnits == 0)
+            return Refuse(AfterSalesErrorCodes.PanelSelectionInvalid, "The installation has no eligible panel to protect.", new { eligibleUnits });
+        if (contracted is { } c && eligibleUnits > c)
+            return Refuse(AfterSalesErrorCodes.InvalidState,
+                $"{eligibleUnits} eligible panel unit(s) are registered but the contract states {c}; staff must reconcile the installed equipment first.",
+                new { contractedUnits = c, eligibleUnits });
+        if (quantity is { } q && q != eligibleUnits)
+            return Refuse(AfterSalesErrorCodes.PanelSelectionInvalid, $"Disaster protection covers all {eligibleUnits} eligible panel unit(s) of the contract.",
+                new { requiredUnits = eligibleUnits, quantity = q });
+        if (targets is { Count: > 0 })
+        {
+            var duplicated = targets.GroupBy(t => t.AssetId).Any(g => g.Count() > 1);
+            var exact = !duplicated && targets.Count == eligible.Count
+                        && targets.All(t => eligible.TryGetValue(t.AssetId, out var a) && t.Units == a.Quantity);
+            if (!exact)
+                return Refuse(AfterSalesErrorCodes.PanelSelectionInvalid,
+                    "Disaster protection covers every eligible panel of the contract; do not select panels or a partial quantity (omit targetAssets).",
+                    new { requiredUnits = eligibleUnits, requiredPanels = eligible.Count });
+        }
+        return null;
+    }
+
     private async Task<DateTimeOffset> PanelTermStartAsync(ServiceSubscription subscription, DateTimeOffset now, CancellationToken token)
         => subscription.RenewsSubscriptionId is { } id && await data.FindSubscriptionAsync(id, false, token) is { EndsAt: { } end } && end > now ? end : now;
 
@@ -784,6 +820,7 @@ if (packages.Count == 0)
             var eligibleUnits = eligible.Values.Sum(a => a.Quantity);
             var targets = input.TargetAssets?.ToList();
             Guid? renews = null;
+            DateTimeOffset? renewedEndsAt = null;
             if (input.RenewsSubscriptionId is { } renewedId)
             {
                 var renewed = await data.FindSubscriptionAsync(renewedId, false, cancellationToken);
@@ -793,12 +830,43 @@ if (packages.Count == 0)
                     || renewed.EndsAt is not { } end || end <= now)
                     return Fail(AfterSalesErrorCodes.InvalidState, "Only a per-panel term of the same kind that is in force can be renewed; otherwise buy new coverage.");
                 renews = renewed.Id;
-                var renewedAllocations = await data.ListCoverageAllocationsAsync([renewed.Id], cancellationToken);
-                targets ??= renewedAllocations.Where(a => a.EndedAt is null && eligible.ContainsKey(a.InstalledAssetId))
-                    .Select(a => new AssetUnitsInput(a.InstalledAssetId, a.UnitCount)).ToList();
-                foreach (var t in targets)
-                    if (renewedAllocations.Where(a => a.InstalledAssetId == t.AssetId).Sum(a => a.UnitCount) < t.Units)
-                        return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "A renewal covers only panels of the renewed term.", new { assetId = t.AssetId });
+                renewedEndsAt = end;
+                if (package.Kind != ServicePackageKinds.DisasterProtection)
+                {
+                    var renewedAllocations = await data.ListCoverageAllocationsAsync([renewed.Id], cancellationToken);
+                    targets ??= renewedAllocations.Where(a => a.EndedAt is null && eligible.ContainsKey(a.InstalledAssetId))
+                        .Select(a => new AssetUnitsInput(a.InstalledAssetId, a.UnitCount)).ToList();
+                    foreach (var t in targets)
+                        if (renewedAllocations.Where(a => a.InstalledAssetId == t.AssetId).Sum(a => a.UnitCount) < t.Units)
+                            return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "A renewal covers only panels of the renewed term.", new { assetId = t.AssetId });
+                }
+            }
+            if (package.Kind == ServicePackageKinds.DisasterProtection)
+            {
+                // Full-contract disaster protection (owner decision, confirmed 2026-12-13; first enforced in 1cc8805, lost in 45e0452): the backend covers
+                // EVERY eligible panel unit of the contract — new purchase or renewal, customer or technician. The client never picks panels or a partial
+                // quantity; targetAssets / quantity, when sent, must state exactly that set.
+                if (FullContractProblem(eligible, targets, input.Quantity, contracted) is { } fullProblem) return fullProblem;
+                var full = eligible.Values.Select(a => new AssetUnitsInput(a.Id, a.Quantity)).ToList();
+                // No other disaster term may hold any of these panels for the new period: from now for a new order, from the renewed term's end for a
+                // renewal (which continues that term and covers the COMPLETE current eligible set, e.g. a replacement panel the old term never covered).
+                // A contract partly covered by another term is never topped up by a partial order: it is covered as a whole when that term ends, or by
+                // renewing that term.
+                var heldByOthers = await PanelCoverageRules.HeldUnitsAsync(data, contract.ContractId, package.Kind, renewedEndsAt ?? now,
+                    renews is { } renewing ? [renewing] : [], now, cancellationToken);
+                var heldUnits = full.Sum(t => Math.Min(t.Units, heldByOthers.GetValueOrDefault(t.AssetId)));
+                if (heldUnits > 0 && renews is not null)
+                    return Fail(AfterSalesErrorCodes.TermOverlap, "This disaster term is already renewed (or another term covers these panels after it ends).",
+                        new { eligibleUnits, heldUnits });
+                if (heldUnits == eligibleUnits)
+                    return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"Every eligible panel of this contract is already covered by {package.Name} or another disaster term.",
+                        new { contractedUnits = contracted, eligibleUnits, availableUnits = 0 });
+                if (heldUnits > 0)
+                    return Fail(AfterSalesErrorCodes.TermOverlap,
+                        $"{heldUnits} of the {eligibleUnits} eligible panel unit(s) are already covered by another disaster term; disaster protection covers the whole "
+                        + "contract, so it is bought when that term ends, or that term is renewed for the whole contract.",
+                        new { contractedUnits = contracted, eligibleUnits, heldUnits });
+                targets = full;
             }
             if (targets is not { Count: > 0 })
             {

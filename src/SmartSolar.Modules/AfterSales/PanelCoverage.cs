@@ -183,6 +183,22 @@ public static async Task<string?> ConflictAsync(
 
     /// <summary>Warranty extension: a serialised single panel whose catalog manufacturer warranty is recorded and still running.</summary>
     /// <summary>
+    /// The panels a per-panel package can cover now (authoritative, never from the client): sellable panel rows of the installation, without those whose
+    /// off-site repair ended with a final outcome. For disaster protection this is the complete set every order must cover.
+    /// </summary>
+    public static async Task<Dictionary<Guid, InstalledAsset>> SellablePanelsAsync(IAfterSalesUnitOfWork data, Guid projectId, CancellationToken token)
+    {
+        var panels = SellablePanels(await data.ListAssetsAsync(projectId, false, token)).ToList();
+        var offSite = await PackageDisclosures.OffSiteAsync(data, panels.Select(a => a.Id).ToList(), token);
+        return panels.Where(a => !(offSite.TryGetValue(a.Id, out var s) && s.Final)).ToDictionary(a => a.Id);
+    }
+
+    /// <summary>True when <paramref name="allocations"/> cover exactly every eligible panel unit (full-contract disaster protection).</summary>
+    public static bool CoversEveryEligiblePanel(IReadOnlyCollection<ServiceCoverageAllocation> allocations, IReadOnlyDictionary<Guid, InstalledAsset> eligible)
+        => eligible.Count > 0 && allocations.Count == eligible.Count
+           && allocations.All(a => eligible.TryGetValue(a.InstalledAssetId, out var panel) && panel.Quantity == a.UnitCount);
+
+    /// <summary>
     /// Renewal of a warranty-extension term (2026-12-13): the same physical panel — serialised, one unit, a catalog manufacturer warranty with recorded
     /// dates — whatever the date (the renewal continues the renewed extension term, not the manufacturer warranty, which has usually ended).
     /// </summary>
@@ -484,21 +500,32 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
                     a.Quantity,
                     held[kind].GetValueOrDefault(a.Id)));
 
+            var fullContract = kind == ServicePackageKinds.DisasterProtection;
             var blocker = wide is not null ? $"An installation-wide {kind} term ({wide.PackageName}) is in force."
                 : bundledPending ? $"The {kind} package of the contract is not provisioned yet (reconciliation pending)."
+                // Full-contract disaster protection (2026-12-13): never a partial order — a contract with more registered panels than contracted waits for
+                // staff reconciliation, and a contract partly covered by another disaster term waits for that term to end (or its renewal).
+                : fullContract && contracted is { } stated && units > stated
+                    ? $"{units} eligible panel unit(s) are registered but the contract states {stated}; staff must reconcile the installed equipment first."
+                : fullContract && heldUnits > 0 && heldUnits < units
+                    ? $"{heldUnits} of the {units} eligible panel unit(s) are already covered by another disaster term; disaster protection covers the whole contract "
+                      + "(renew that term for the whole contract, or buy when it ends)."
                 : null;
+            // A partly covered contract cannot be topped up, but its term can still be renewed for the whole contract.
+            var renewalsOffered = blocker is null || fullContract && heldUnits > 0 && heldUnits < units && wide is null && !bundledPending;
             var renewable = new List<Guid>();
             foreach (var s in subscriptions.Where(s => s.Kind == kind && s.CoverageScope == CoverageScopes.Panel && SubscriptionStatuses.HoldsTerm(s.Status)
                                                        && s.EndsAt is not null && s.EndsAt > now))
                 if (!subscriptions.Any(r => r.RenewsSubscriptionId == s.Id && r.Status is not (SubscriptionStatuses.Cancelled or SubscriptionStatuses.CheckoutExpired)))
-                    // A warranty-extension term is renewable while its one panel is still an active, renewable panel (2026-12-13).
+                    // A warranty-extension term is renewable while its one panel is still an active, renewable panel; a disaster renewal covers the whole
+                    // current contract (2026-12-13).
                     if (kind != ServicePackageKinds.WarrantyExtension
                         || (await data.ListCoverageAllocationsAsync([s.Id], cancellationToken)) is [{ UnitCount: 1 } only]
                         && panels.FirstOrDefault(p => p.Id == only.InstalledAssetId) is { } panel && PanelCoverageRules.CanRenewWarrantyExtension(panel))
                         renewable.Add(s.Id);
             var available = blocker is null ? units - heldUnits : 0;
-            var selectionRequired = contracted is { } c && available > c;
-            kinds.Add(new KindCapacityView(kind, units, heldUnits, available, blocker, blocker is null ? renewable : [],
+            var selectionRequired = !fullContract && contracted is { } c && available > c;   // disaster protection: the backend covers every eligible panel
+            kinds.Add(new KindCapacityView(kind, units, heldUnits, available, blocker, renewalsOffered ? renewable : [],
                 selectionRequired ? 0 : available, selectionRequired));
         }
         var assetViews = panels.Select(a => new PanelAssetView(a.Id, a.Manufacturer, a.Model, a.SerialNumber, a.SerialNumber is null, a.Quantity, a.PositionCode,

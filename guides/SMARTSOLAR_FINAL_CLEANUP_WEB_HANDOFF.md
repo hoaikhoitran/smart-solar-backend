@@ -65,3 +65,4 @@ Regenerate only the touched types from the new Swagger (443 operations, was 501)
 - No other request or response shape changed after this document was first written.
 
 - **Warranty-extension renewal** (`renewsSubscriptionId`) is supported since the release after `deb4f30`: see [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §9.
+- **Disaster protection covers every eligible panel** (no selection, no partial quantity; owner decision 2026-12-13): see [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §10.
