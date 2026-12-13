@@ -70,7 +70,8 @@ public sealed class InstallationAssetEndpointsTests
         Assert.Equal(0, panelItem.GetProperty("installedQuantity").GetInt32());
         Assert.Contains(contracted.GetProperty("excludedLines").EnumerateArray(), e => e.GetProperty("reason").GetString() == ExcludedLineReasons.Service);
 
-        // POST assets (owner rule 2026-12-08): 3 panels too many are refused (409) and nothing is stored; a lot typed 1 short is accepted (pending difference).
+        // POST assets (owner rule 2026-12-08): 3 panels too many are refused (409) and nothing is stored; a lot typed 1 short is accepted (a contract
+        // mismatch until corrected: it blocks the completion, no approval exists).
         await AssertFailureAsync(await technician.PostAsJsonAsync($"{route}/assets", new
         {
             assets = new object[] { new { assetType = "PANEL", productId = panelId, manufacturer = "Jinko", model = "Tiger Neo", quantity = panels + 3, positionCode = "ROOF" } },
@@ -83,7 +84,7 @@ public sealed class InstallationAssetEndpointsTests
                 new { assetType = "INVERTER", productId = inverterId, manufacturer = "Huawei", model = "SUN2000", serialNumber = "HTTP-INV-0001" },
             },
         }));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.GetProperty("equipment").GetProperty("status").GetString());
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.GetProperty("equipment").GetProperty("status").GetString());
         var lotId = registered.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("assetType").GetString() == "PANEL").GetProperty("assetId").GetGuid();
         var revision = registered.GetProperty("revision").GetInt32();
 

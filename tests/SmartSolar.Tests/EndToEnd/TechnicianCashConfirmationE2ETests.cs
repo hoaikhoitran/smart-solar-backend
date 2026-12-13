@@ -98,7 +98,7 @@ public sealed class TechnicianCashConfirmationE2ETests
         // Correction by the technician, finalized again, both sign again.
         var revision = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Revision;
         Assert.True((await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
-            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Trần Văn B","identityNumber":"001099012345"}""").RootElement, None)).Succeeded);
+            System.Text.Json.JsonDocument.Parse("""{"contactNote":"Gọi trước khi đến","identityNumber":"001099012345"}""").RootElement, None)).Succeeded);
         await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
         Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
         Assert.True((await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).Succeeded);

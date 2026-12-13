@@ -7,16 +7,16 @@ using SmartSolar.Tests.TestSupport;
 namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
 /// <summary>
-/// Product Owner decisions of 2026-10-31 on installations: D-04 mandatory prerequisites that a note cannot waive (also for projects created
-/// before they became mandatory) and a frozen checklist once work started; D-05 installed equipment checked against the accepted quotation,
-/// with Manager and customer approval of a substitution before handover. D-10 message time formatting.
+/// Product Owner decisions on installations: the installed equipment is exactly the signed contract's (2026-12-14: post-signing substitution was removed,
+/// and under Option B a substitution approved before that date is audit history only and authorizes nothing for an open installation). D-10 message
+/// time formatting.
 /// </summary>
 public sealed class ApprovedInstallationPolicyTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
     [Fact]
-    public async Task A_substituted_inverter_needs_the_manager_then_the_customer_before_handover_and_history_is_kept()
+    public async Task A_product_the_contract_does_not_list_is_refused_at_registration_and_only_the_signed_equipment_is_installed()
     {
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
@@ -27,56 +27,39 @@ public sealed class ApprovedInstallationPolicyTests
         var quotationId = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == project.ContractId)).QuotationId;
         var lines = await ctx.Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync();
         var panel = lines.Single(l => l.Quantity == 12m).ProductId!.Value;
-        var contractedInverter = lines.Single(l => l.Quantity == 1m).ProductId!.Value;
+        var contractedInverterId = lines.Single(l => l.Quantity == 1m).ProductId!.Value;
+        var contractedInverter = await ctx.Db.Products.AsNoTracking().SingleAsync(p => p.Id == contractedInverterId);
         var otherInverter = await QuotationTests.InverterAsync(ctx, "SUN-OTHER", 14_000_000m);
+        var panels = Enumerable.Range(1, 12).Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"SUB-PNL-{i:00}", null, null)).ToList();
 
-        // The technician installs the 12 contracted panels but another inverter model.
-        var assets = Enumerable.Range(1, 12).Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"SUB-PNL-{i:00}", null, null))
-            .Append(new AssetInput("INVERTER", otherInverter.Id, "Huawei", "SUN-OTHER", "SUB-INV-01", null, null)).ToList();
-        Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, assets, None)).Succeeded);
+        // The technician tries another inverter model than the signed one: the whole registration is refused, nothing is stored, no approval exists.
+        var refused = await installs.RegisterAssetsAsync(tech, project.ProjectId,
+            panels.Append(new AssetInput("INVERTER", otherInverter.Id, "Huawei", "SUN-OTHER", "SUB-INV-01", null, null)).ToList(), None);
+        Assert.Equal(InstallationErrorCodes.EquipmentNotContracted, refused.ErrorCode);
+        Assert.Equal(409, OperationResultControllerBase.StatusFor(refused.ErrorCode!));
+        Assert.False(await ctx.Db.InstalledAssets.AnyAsync(a => a.ProjectId == project.ProjectId));
+
+        // The signed inverter (another physical unit of the contracted product is fine): the comparison matches and the handover needs no approval.
+        Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId,
+            panels.Append(new AssetInput("INVERTER", contractedInverter.Id, contractedInverter.Brand!, contractedInverter.Model!, "SUB-INV-02", null, null)).ToList(), None)).Succeeded);
         var staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, staff.Equipment!.Status);
-        Assert.Equal(new[] { (contractedInverter, 1m, 0), (otherInverter.Id, 0m, 1) }.OrderBy(x => x.Item1),
-            staff.Equipment.Differences.Select(d => (d.ProductId, d.ContractedQuantity, d.InstalledQuantity)).OrderBy(x => x.ProductId));
-
-        // No completion report without the Manager's approval.
-        var report = await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None);
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, report.ErrorCode);
-        Assert.Equal(409, OperationResultControllerBase.StatusFor(report.ErrorCode!));
-        var approved = (await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, staff.Revision, "Contracted model out of stock; same rating", None)).Value!;
-        Assert.Equal((EquipmentComparisonStatuses.Approved, paid.ManagerId, "Contracted model out of stock; same rating"),
-            (approved.Equipment!.Status, approved.Equipment.ManagerApproval!.ActorUserId, approved.Equipment.ManagerApproval.Reason));
-        // M-3: a structured record bound to the comparison, one item per affected product (not a forced 1:1 pairing).
-        var record = await ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.ProjectId == project.ProjectId);
-        Assert.Equal((EquipmentSubstitutionStatuses.InternallyApproved, approved.Equipment.Fingerprint, quotationId, paid.ManagerId),
-            (record.Status, record.Fingerprint, record.QuotationId, record.ManagerUserId));
-        var recordItems = await ctx.Db.EquipmentSubstitutionItems.AsNoTracking().Where(i => i.SubstitutionId == record.Id).ToListAsync();
-        Assert.Equal(new[] { (contractedInverter, 1m, 0), (otherInverter.Id, 0m, 1) }.OrderBy(x => x.Item1),
-            recordItems.Select(i => (i.ProductId!.Value, i.ContractedQuantity, i.InstalledQuantity)).OrderBy(x => x.Item1));
+        Assert.Equal((EquipmentComparisonStatuses.Matches, 0, (InstallationApprovalStep?)null), (staff.Equipment!.Status, staff.Equipment.Differences.Count, staff.Equipment.ManagerApproval));
         Assert.True((await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None)).Succeeded);
-
-        // The customer is informed (reason, no staff identity) and approves nothing; the Manager's internal acceptance hands over.
-        var customerView = (await installs.GetForCustomerAsync(paid.CustomerId, project.ProjectId, None)).Value!;
-        Assert.Equal(EquipmentComparisonStatuses.Approved, customerView.Equipment!.Status);
-        Assert.Null(customerView.Equipment.ManagerApproval!.ActorUserId);
-        Assert.Equal("Contracted model out of stock; same rating", customerView.Equipment.ManagerApproval.Reason);
-        Assert.True(await ctx.Db.AfterSalesNotifications.AnyAsync(n => n.RecipientUserId == paid.CustomerId
-            && n.Type == SmartSolar.Modules.Common.Notifications.CustomerNotificationTypes.EquipmentSubstitutionRecorded));
         Assert.True((await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).Succeeded);
         Assert.Equal(InstallationStatuses.Completed, (await installs.GetForCustomerAsync(paid.CustomerId, project.ProjectId, None)).Value!.Status);
-        var final = await ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.ProjectId == project.ProjectId);
-        Assert.Equal((EquipmentSubstitutionStatuses.InternallyApproved, (Guid?)null), (final.Status, final.CustomerUserId));
 
-        // History: the contracted quotation is unchanged, both approvals are audited once, the installed assets are what was installed.
-        Assert.Equal(1m, (await ctx.Db.QuotationLines.AsNoTracking().SingleAsync(l => l.QuotationId == quotationId && l.ProductId == contractedInverter)).Quantity);
-        var events = await ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == project.ProjectId).ToListAsync();
-        Assert.Single(events, e => e.EventType == InstallationEventTypes.SubstitutionApproved && e.ActorUserId == paid.ManagerId);
-        Assert.DoesNotContain(events, e => e.EventType == InstallationEventTypes.SubstitutionCustomerApproved);
-        Assert.Equal(otherInverter.Id, (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "INVERTER")).ProductId);
+        // History: the contracted quotation is unchanged; no substitution record, event or customer notification was produced.
+        Assert.Equal(1m, (await ctx.Db.QuotationLines.AsNoTracking().SingleAsync(l => l.QuotationId == quotationId && l.ProductId == contractedInverter.Id)).Quantity);
+        Assert.False(await ctx.Db.EquipmentSubstitutions.AnyAsync(x => x.ProjectId == project.ProjectId));
+        Assert.DoesNotContain(await ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == project.ProjectId).ToListAsync(),
+            e => e.EventType == InstallationEventTypes.SubstitutionApproved);
+        Assert.False(await ctx.Db.AfterSalesNotifications.AnyAsync(n => n.RecipientUserId == paid.CustomerId
+            && n.Type == SmartSolar.Modules.Common.Notifications.CustomerNotificationTypes.EquipmentSubstitutionRecorded));
+        Assert.Equal(contractedInverter.Id, (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "INVERTER")).ProductId);
     }
 
     [Fact]
-    public async Task A_rework_or_an_equipment_change_ends_the_approval_and_the_gates_close_again_with_history_kept()
+    public async Task A_missing_contracted_unit_blocks_completion_until_it_is_installed_and_a_historical_approval_is_superseded_with_history_kept()
     {
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
@@ -88,30 +71,33 @@ public sealed class ApprovedInstallationPolicyTests
         var quotationId = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == project.ContractId)).QuotationId;
         var lines = await ctx.Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync();
         var panel = lines.Single(l => l.Quantity == 12m).ProductId!.Value;
-        var inverter = lines.Single(l => l.Quantity == 1m).ProductId!.Value;
+        var inverterId = lines.Single(l => l.Quantity == 1m).ProductId!.Value;
+        var inverter = await ctx.Db.Products.AsNoTracking().SingleAsync(p => p.Id == inverterId);
         Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, Enumerable.Range(1, 11)
             .Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"Q-PNL-{i:00}", null, null))
-            .Append(new AssetInput("INVERTER", inverter, "Huawei", "SUN", "Q-INV-01", null, null)).ToList(), None)).Succeeded);
-        var revision = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Revision;
-        var first = (await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, revision, "One panel damaged in transport", None)).Value!;
-        Assert.Equal((12m, 11), (Assert.Single(first.Equipment!.Differences).ContractedQuantity, first.Equipment.Differences[0].InstalledQuantity));
-        // Duplicate approval of the same comparison: refused, still one record.
-        Assert.Equal(InstallationErrorCodes.InvalidState, (await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, first.Revision, "again", None)).ErrorCode);
-        Assert.Single(await ctx.Db.EquipmentSubstitutions.AsNoTracking().Where(x => x.ProjectId == project.ProjectId).ToListAsync());
-        Assert.True((await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None)).Succeeded);
+            .Append(new AssetInput("INVERTER", inverter.Id, inverter.Brand!, inverter.Model!, "Q-INV-01", null, null)).ToList(), None)).Succeeded);
+        var staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, staff.Equipment!.Status);
+        Assert.Equal((12m, 11), (Assert.Single(staff.Equipment.Differences).ContractedQuantity, staff.Equipment.Differences[0].InstalledQuantity));
 
-        // Internally the result is not accepted (the customer insisted on 12 panels on site): the Manager returns it to rework; the approval stays
-        // on record, and installing the 12th panel supersedes it (equipment changed) so the comparison matches again.
-        Assert.True((await InternalAcceptance.ReworkAsync(ctx, project.ProjectId, "Customer wants the 12 contracted panels", paid.ManagerId)).Succeeded);
-        await InstallationTests.ReworkScheduledAsync(ctx, project.ProjectId, tech, paid.ManagerId);
+        // An approval of exactly this comparison recorded before 2026-12-14 authorizes nothing: completion stays refused (409), the approval is history.
+        await HistoricalSubstitution.SeedAsync(ctx, project.ProjectId, paid.ManagerId, staff.Equipment.Fingerprint, "One panel damaged in transport");
+        var withApproval = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Equipment!;
+        Assert.Equal((EquipmentComparisonStatuses.Mismatch, "One panel damaged in transport"), (withApproval.Status, withApproval.ManagerApproval!.Reason));
+        var report = await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, report.ErrorCode);
+        Assert.Equal(409, OperationResultControllerBase.StatusFor(report.ErrorCode!));
+
+        // Installing the 12th contracted panel completes the signed equipment: the old approval is superseded (kept), and completion goes through.
         Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, [new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", "Q-PNL-12", null, null)], None)).Succeeded);
         var records = await ctx.Db.EquipmentSubstitutions.AsNoTracking().Where(x => x.ProjectId == project.ProjectId).ToListAsync();
         Assert.Equal(EquipmentSubstitutionStatuses.Superseded, Assert.Single(records).Status);
-        var staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
+        staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
         Assert.Equal(EquipmentComparisonStatuses.Matches, staff.Equipment!.Status);
         Assert.Single(staff.Equipment.History!);   // the history stays visible to staff
+        Assert.True((await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None)).Succeeded);
 
-        // The database allows at most one active substitution per project.
+        // The database still allows at most one active (historical) substitution per project.
         var stale = records[0];
         await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
@@ -128,7 +114,7 @@ public sealed class ApprovedInstallationPolicyTests
     }
 
     [Fact]
-    public async Task An_installation_matching_the_contract_needs_no_substitution_approval()
+    public async Task An_installation_matching_the_contract_is_handed_over_and_a_unit_beyond_the_contracted_quantity_is_refused()
     {
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
@@ -139,13 +125,20 @@ public sealed class ApprovedInstallationPolicyTests
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, project.ProjectId, tech)).Succeeded);
         var staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
         Assert.Equal((EquipmentComparisonStatuses.Matches, 0), (staff.Equipment!.Status, staff.Equipment.Differences.Count));
-        Assert.Equal(InstallationErrorCodes.NoSubstitution, (await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, staff.Revision, "n/a", None)).ErrorCode);
+
+        // A 13th unit of the contracted panel exceeds the signed quantity: refused, the count stays 12.
+        var panel = await ctx.Db.InstalledAssets.AsNoTracking().FirstAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "PANEL");
+        var extra = await installs.RegisterAssetsAsync(tech, project.ProjectId, [new AssetInput("PANEL", panel.ProductId, "Jinko", "Tiger Neo", "EXTRA-PNL-13", null, null)], None);
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, extra.ErrorCode);
+        Assert.Equal(12, await ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "PANEL"));
+
         Assert.True((await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None)).Succeeded);
         Assert.True((await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).Succeeded);
+        Assert.False(await ctx.Db.EquipmentSubstitutions.AnyAsync(x => x.ProjectId == project.ProjectId));
     }
 
     [Fact]
-    public async Task A_completion_reported_before_the_check_can_still_be_approved_and_a_completed_legacy_project_is_shown_as_history()
+    public async Task An_open_acceptance_with_a_difference_is_refused_even_with_a_historical_approval_and_completed_projects_keep_their_history_label()
     {
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
@@ -158,19 +151,26 @@ public sealed class ApprovedInstallationPolicyTests
 
         // An inverter registered before assets had to reference the catalog (legacy data, written directly).
         var legacy = await ctx.Db.InstalledAssets.SingleAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "INVERTER");
+        var contractedInverter = legacy.ProductId;
         legacy.ProductId = null;
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
 
-        // The internal acceptance is refused until a Manager approves the difference (still possible while the acceptance is open).
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).ErrorCode);
-        var pending = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-        Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, pending.Revision, "Legacy registration without catalog link", None)).Succeeded);
+        // The acceptance is refused; a historical Manager approval of exactly this comparison does not change that (Option B, no bypass).
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).ErrorCode);
+        var pending = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Equipment!;
+        await HistoricalSubstitution.SeedAsync(ctx, project.ProjectId, paid.ManagerId, pending.Fingerprint, "Legacy registration without catalog link");
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Equipment!.Status);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).ErrorCode);
+        Assert.Equal(InstallationStatuses.PendingCustomerAcceptance, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).Status);
+        // Linking the device to the contracted product again repairs the data: the handover goes through.
+        var repaired = await ctx.Db.InstalledAssets.SingleAsync(a => a.ProjectId == project.ProjectId && a.AssetType == "INVERTER");
+        repaired.ProductId = contractedInverter;
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
         Assert.True((await InternalAcceptance.AcceptAsync(ctx, project.ProjectId, paid.ManagerId)).Succeeded);
-        Assert.Equal(InstallationErrorCodes.InvalidState,
-            (await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Revision, "late", None)).ErrorCode);
 
-        // A project handed over before the check, with a difference nobody approved, reads as history, not as a pending requirement.
+        // Projects handed over before the rule: a difference nobody approved reads NOT_CHECKED_AT_HANDOVER, an approved one SUBSTITUTION_APPROVED (history).
         var ctx2 = InstallationWorkflowTestContext.Create();
         await using var __ = ctx2;
         var (paid2, project2, tech2, _) = await InstallationTests.ScheduledAsync(ctx2);
@@ -184,7 +184,10 @@ public sealed class ApprovedInstallationPolicyTests
         old.ProductId = null;
         await ctx2.Db.SaveChangesAsync();
         ctx2.Db.ChangeTracker.Clear();
-        Assert.Equal(EquipmentComparisonStatuses.NotCheckedAtHandover, (await installs2.GetForManagerAsync(project2.ProjectId, None)).Value!.Equipment!.Status);
+        var handedOver = (await installs2.GetForManagerAsync(project2.ProjectId, None)).Value!.Equipment!;
+        Assert.Equal(EquipmentComparisonStatuses.NotCheckedAtHandover, handedOver.Status);
+        await HistoricalSubstitution.SeedAsync(ctx2, project2.ProjectId, paid2.ManagerId, handedOver.Fingerprint, "Approved at the time");
+        Assert.Equal(EquipmentComparisonStatuses.Approved, (await installs2.GetForManagerAsync(project2.ProjectId, None)).Value!.Equipment!.Status);
         Assert.Equal(InstallationStatuses.Completed, (await installs2.GetForCustomerAsync(paid2.CustomerId, project2.ProjectId, None)).Value!.Status);
     }
 

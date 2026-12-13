@@ -15,24 +15,23 @@ public sealed class PreSurveyCommandValidatorTests
 {
     // ------------------------------------------------------------------ customer profile
 
-    private static CreateCustomerProfileCommand Profile() => new(Guid.NewGuid(), CustomerType.Business, "ABC Company", "0312345678", "Normal note");
+    // B2C only (2026-12-14): the profile carries the user and an optional note; there is no customer type, company name or tax code.
+    private static CreateCustomerProfileCommand Profile() => new(Guid.NewGuid(), "Normal note");
 
     [Theory]
     [InlineData("valid", null)]
-    [InlineData("fields at their maximum length", null)]
+    [InlineData("no note", null)]
+    [InlineData("note at its maximum length", null)]
     [InlineData("empty user", nameof(CreateCustomerProfileCommand.UserId))]
-    [InlineData("company name of 256", nameof(CreateCustomerProfileCommand.CompanyName))]
-    [InlineData("tax code of 51", nameof(CreateCustomerProfileCommand.TaxCode))]
     [InlineData("note of 1001", nameof(CreateCustomerProfileCommand.Note))]
     public async Task Customer_profile_rules(string change, string? invalidField)
     {
         var command = change switch
         {
-            "fields at their maximum length" => Profile() with { CompanyName = new string('A', 255), TaxCode = new string('1', 50), Note = new string('N', 1000) },
+            "no note" => Profile() with { Note = null },
+            "note at its maximum length" => Profile() with { Note = new string('N', 1000) },
             "empty user" => Profile() with { UserId = Guid.Empty },
-            "company name of 256" => Profile() with { CompanyName = new string('A', 256) },
-            "tax code of 51" => Profile() with { TaxCode = new string('1', 51) },
-            "note of 1001" => Profile() with { CustomerType = CustomerType.Individual, Note = new string('N', 1001) },
+            "note of 1001" => Profile() with { Note = new string('N', 1001) },
             _ => Profile(),
         };
 

@@ -40,7 +40,8 @@ public static class CustomerNotificationTypes
     public const string InstallationCompleted = "INSTALLATION_COMPLETED";
     public const string InstallationReworkRequired = "INSTALLATION_REWORK_REQUIRED";
     public const string InstallationCancelled = "INSTALLATION_CANCELLED";
-    /// <summary>A Manager approved installed equipment that differs from the contract (information only, with the reason).</summary>
+    /// <summary>History only: a Manager approved installed equipment that differed from the contract. No longer sent (post-signing substitution removed
+    /// 2026-12-14); kept so earlier notifications still display.</summary>
     public const string EquipmentSubstitutionRecorded = "EQUIPMENT_SUBSTITUTION_RECORDED";
     /// <summary>30/70 plan: the contract was created at the on-site agreement; the customer can read it before paying the deposit.</summary>
     public const string ContractReadyForPreview = "CONTRACT_READY_FOR_PREVIEW";

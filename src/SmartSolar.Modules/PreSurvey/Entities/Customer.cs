@@ -6,9 +6,7 @@ public sealed class Customer
 {
     public Guid Id { get; set; }
     public Guid UserId { get; set; }
-    public CustomerType? CustomerType { get; set; }
-    public string? CompanyName { get; set; }
-    public string? TaxCode { get; set; }
+    // 2026-12-14 (B2C): SmartSolar serves individual customers only; the customer type, company name and customer tax code were removed.
     public string? Note { get; set; }
 
     public UserAccount User { get; set; } = null!;

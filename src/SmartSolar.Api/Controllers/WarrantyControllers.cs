@@ -174,8 +174,8 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
         => CurrentUserId() is { } user ? Respond(await reviews.GetAsync(ContractReviewer.Manager, user, contractId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Confirms one policy fact (CONDITIONS: SATISFIED|NOT_SATISFIED, EXCLUSIONS: NOT_APPLICABLE|APPLIES, EVIDENCE: SUFFICIENT|INSUFFICIENT) of the item's evaluated
-    /// warranty type, with evidence rows and a reason; the item is re-evaluated (returns the request's structured diagnosis).
+    /// Correction mechanism (2026-12-14; not part of the normal workflow — the technician records the facts): records or corrects one policy fact before the
+    /// entitlement is decided or finalized, same rules as the technician route; the backend then decides automatically. Returns the request's structured diagnosis.
     /// </summary>
     [HttpPost("after-sales/requests/{requestId:guid}/items/{itemId:guid}/policy-facts")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
@@ -186,6 +186,15 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
             new FactConfirmationInput(body.WarrantyType, body.Fact, body.Outcome, body.EvidenceIds, body.Reason, body.ExpectedRevision), cancellationToken);
         return result.Succeeded ? Ok(ApiResponse<object>.Success(await diagnosis.ItemsAsync(requestId, cancellationToken), HttpContext.GetTraceId())) : Respond(result);
     }
+
+    /// <summary>
+    /// Re-runs the automatic entitlement evaluation of the request's undecided items on the facts already recorded (transition of requests that waited for a
+    /// Manager decision before 2026-12-14; refresh after a warranty activation was recorded). Decides nothing the rules do not decide.
+    /// </summary>
+    [HttpPost("after-sales/requests/{requestId:guid}/entitlement-evaluation")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> Reevaluate(Guid requestId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await diagnosis.ReevaluateForStaffAsync(user, requestId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>Asks the technician to correct the fault code / add evidence of an open, undecided item (reason mandatory).</summary>
     [HttpPost("after-sales/requests/{requestId:guid}/items/{itemId:guid}/diagnosis-correction")]
@@ -325,7 +334,29 @@ public sealed class TechnicianWarrantyController(WarrantyCatalogHandlers catalog
     public async Task<IActionResult> Evaluate(Guid visitId, [FromBody] WarrantyEvaluationRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await diagnosis.PreviewAsync(user, visitId, body.AssetId, body.FaultCode, cancellationToken)) : UnauthorizedFailure();
 
-    /// <summary>Completes or corrects the diagnosis of an open, undecided item (unresolved fault now registered, or the Manager's correction request).</summary>
+    /// <summary>
+    /// Records one inspection fact of an item of the visit's request (2026-12-14): CONDITIONS (SATISFIED|NOT_SATISFIED), EXCLUSIONS (NOT_APPLICABLE|APPLIES),
+    /// EVIDENCE (SUFFICIENT|INSUFFICIENT, naming the evidence rows), and for a free replacement DEFECT_CAUSE (PRODUCT_DEFECT|NOT_PRODUCT_DEFECT),
+    /// REPLACE_CONDITIONS, REPLACE_EXCLUSIONS. The backend re-evaluates and decides the coverage automatically (no Manager approval) and returns the warranty
+    /// context with each item's evaluation and entitlement outcome. 409 AFTER_SALES_REPLACEMENT_ENTITLEMENT_FINALIZED once the failed repair fixed it.
+    /// </summary>
+    [HttpPost("visits/{visitId:guid}/entitlement-evaluation")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> Reevaluate(Guid visitId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await diagnosis.ReevaluateForTechnicianAsync(user, visitId, cancellationToken)) : UnauthorizedFailure();
+
+    [HttpPost("visits/{visitId:guid}/items/{itemId:guid}/facts")]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> RecordFact(Guid visitId, Guid itemId, [FromBody] PolicyFactRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await diagnosis.RecordTechnicianFactAsync(user, visitId, itemId,
+                new FactConfirmationInput(body.WarrantyType, body.Fact, body.Outcome, body.EvidenceIds, body.Reason, body.ExpectedRevision), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>
+    /// Completes or corrects the diagnosis of an open, undecided item (unresolved fault now registered, a changed repair method, or a correction a Manager asked
+    /// for); decided automatically afterwards.
+    /// </summary>
     [HttpPut("visits/{visitId:guid}/items/{itemId:guid}/diagnosis")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Correct(Guid visitId, Guid itemId, [FromBody] DiagnosisCorrectionRequest body, CancellationToken cancellationToken)

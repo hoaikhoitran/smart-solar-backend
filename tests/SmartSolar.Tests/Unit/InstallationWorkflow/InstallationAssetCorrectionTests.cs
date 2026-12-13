@@ -18,7 +18,8 @@ namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
 /// <summary>
 /// Installation equipment management (2026-11-30): the contracted equipment read from the signed quotation version, and the responsible technician's
-/// correction and removal of installation assets registered by mistake — validation, state freeze, project revision, approval staleness, audit, and the
+/// correction and removal of installation assets registered by mistake — validation, state freeze, project revision, the signed-equipment rule (2026-12-14: no
+/// substitution; a historical approval is history only and is superseded when the compared sets change), audit, and the
 /// contract / payment / package invariants. Handler level on the production handlers (SQLite); the PostgreSQL races are in
 /// <c>PostgresInstallationAssetCorrectionTests</c>, the HTTP contract in <c>InstallationAssetEndpointsTests</c>. Data is SYNTHETIC.
 /// </summary>
@@ -67,10 +68,22 @@ public sealed class InstallationAssetCorrectionTests
     /// Registrations beyond the authorized quantity made before the owner's quantity rule (2026-12-08), which the API now refuses: stored directly, the way such
     /// legacy rows exist in a database, so the corrections that fix them stay tested. The registration API's refusal of the same entries is asserted first.
     /// </summary>
-    internal static async Task<InstallationTechnicianView> LegacyOverRegisteredAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
+    internal static Task<InstallationTechnicianView> LegacyOverRegisteredAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
         params AssetInput[] assets)
+        => LegacyRegisteredAsync(ctx, projectId, technician, InstallationErrorCodes.AssetQuantityExceeded, "the 2026-12-08 quantity rule", assets);
+
+    /// <summary>
+    /// Registrations of a product the signed contract does not list, made before the signed-equipment rule (2026-12-14), which the API now refuses with
+    /// <see cref="InstallationErrorCodes.EquipmentNotContracted"/>: stored directly (the refusal is asserted first), so the corrections that repair them stay tested.
+    /// </summary>
+    internal static Task<InstallationTechnicianView> LegacyUncontractedAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
+        params AssetInput[] assets)
+        => LegacyRegisteredAsync(ctx, projectId, technician, InstallationErrorCodes.EquipmentNotContracted, "the 2026-12-14 signed-equipment rule", assets);
+
+    private static async Task<InstallationTechnicianView> LegacyRegisteredAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
+        string refusedToday, string rule, AssetInput[] assets)
     {
-        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await ctx.Installations().RegisterAssetsAsync(technician, projectId, assets, None)).ErrorCode);
+        Assert.Equal(refusedToday, (await ctx.Installations().RegisterAssetsAsync(technician, projectId, assets, None)).ErrorCode);
         var products = await ctx.Db.Products.AsNoTracking().ToDictionaryAsync(p => p.Id, p => p.WarrantyMonth);
         foreach (var a in assets)
         {
@@ -87,7 +100,7 @@ public sealed class InstallationAssetCorrectionTests
         ctx.Db.InstallationEvents.Add(new InstallationEvent
         {
             Id = Guid.NewGuid(), ProjectId = projectId, EventType = InstallationEventTypes.AssetsRegistered, ActorUserId = technician,
-            Detail = $"{assets.Sum(a => a.Units)} units in {assets.Length} entries (registered before the 2026-12-08 quantity rule)", CreatedAt = ctx.Clock.GetUtcNow(),
+            Detail = $"{assets.Sum(a => a.Units)} units in {assets.Length} entries (registered before {rule})", CreatedAt = ctx.Clock.GetUtcNow(),
         });
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
@@ -168,7 +181,7 @@ public sealed class InstallationAssetCorrectionTests
         var inverter = Assert.Single(view.Items, i => i.ProductId == s.Inverter.Id);
         Assert.Equal((10, 2m, 0m), (panel.InstalledQuantity, panel.RemainingQuantity, panel.ExcessQuantity));
         Assert.Equal((1m, 1, 0m, 0m), (inverter.ContractedQuantity, inverter.InstalledQuantity, inverter.RemainingQuantity, inverter.ExcessQuantity));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, view.Comparison.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, view.Comparison.Status);
         Assert.Empty(view.Uncontracted);
         Assert.Equal(await RevisionAsync(ctx, s.ProjectId), view.Revision);
 
@@ -197,13 +210,16 @@ public sealed class InstallationAssetCorrectionTests
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();
 
-        // Exactly the contracted panels and inverter, plus 3 batteries for 2 contracted.
+        // 2026-12-14: batteries are signed equipment too — 3 batteries for 2 contracted are refused; exactly the contracted panels, inverter and batteries register.
+        var tooMany = await s.Installs.RegisterAssetsAsync(s.Tech, s.ProjectId, [new AssetInput("BATTERY", battery.Id, "BYD", "BYD-X", null, null, null, 3)], None);
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, tooMany.ErrorCode);
+        Assert.Contains("Battery 5 kWh: contracted 2, already registered 0, requested 3.", JsonSerializer.Serialize(tooMany.Details));
         await RegisterAsync(s, Lot(s.Panel, "PANEL", 12), Serialised(s.Inverter, "INVERTER", "CE-INV-02"),
-            new AssetInput("BATTERY", battery.Id, "BYD", "BYD-X", null, null, null, 3));
+            new AssetInput("BATTERY", battery.Id, "BYD", "BYD-X", null, null, null, 2));
         var view = (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!;
 
         var b = Assert.Single(view.Items, i => i.ProductId == battery.Id);
-        Assert.Equal(("BATTERY", 2m, 3, 0m, 1m, 120, true, false), (b.AssetType, b.ContractedQuantity, b.InstalledQuantity, b.RemainingQuantity, b.ExcessQuantity, b.WarrantyMonths,
+        Assert.Equal(("BATTERY", 2m, 2, 0m, 0m, 120, true, true), (b.AssetType, b.ContractedQuantity, b.InstalledQuantity, b.RemainingQuantity, b.ExcessQuantity, b.WarrantyMonths,
             b.Registrable, b.ApprovalRelevant));
         var c = Assert.Single(view.Items, i => i.ProductId == cable.Id);
         // Cable and mounting are MATERIAL types: their actual use is recorded as consumption (decimal), not as installed assets; unrecorded = null.
@@ -212,11 +228,11 @@ public sealed class InstallationAssetCorrectionTests
         var m = Assert.Single(view.Items, i => i.ProductId == mounting.Id);
         Assert.Equal((false, false, ProductTrackingKinds.Material, 4m, (int?)null),
             (m.InCatalog, m.Registrable, m.TrackingKind, m.ContractedQuantity, m.WarrantyMonths));
-        Assert.Equal((ProductTrackingKinds.Equipment, (decimal?)3m, (decimal?)1m), (b.TrackingKind, b.ActualQuantity, b.QuantityDifference));
+        Assert.Equal((ProductTrackingKinds.Equipment, (decimal?)2m, (decimal?)0m), (b.TrackingKind, b.ActualQuantity, b.QuantityDifference));
         Assert.DoesNotContain(view.Items, i => i.ProductId == labor.Id);
         Assert.Equal(new[] { ExcludedLineReasons.Service, ExcludedLineReasons.NoCatalogProduct },
             view.ExcludedLines.Where(e => e.LineNumber >= 100).OrderBy(e => e.LineNumber).Select(e => e.Reason));
-        // The panel/inverter approval gate is not widened to batteries or materials: still a match.
+        // The panel/inverter comparison view is not widened to batteries or materials (they are checked by the signed-equipment rule): still a match.
         Assert.Equal(EquipmentComparisonStatuses.Matches, view.Comparison.Status);
         Assert.Equal(EquipmentComparisonStatuses.Matches, (await s.Installs.GetForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.Equipment!.Status);
     }
@@ -228,7 +244,7 @@ public sealed class InstallationAssetCorrectionTests
     {
         await using var s = await StartedAsync();
         var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(s.Panel, "PANEL", 15, "Roof A"), Serialised(s.Inverter, "INVERTER", "FIX-INV-01"));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
         Assert.Equal(3m, (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.Items.Single(i => i.ProductId == s.Panel.Id).ExcessQuantity);
         var lotId = PanelLot(registered, 15);
         var revision = await RevisionAsync(s.Ctx, s.ProjectId);
@@ -249,9 +265,8 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Contains("quantity: 15 → 12", audit.Detail);
         Assert.Contains("reason: Counted 15 instead of 12", audit.Detail);
         Assert.DoesNotContain("positionCode", audit.Detail);                              // unchanged fields are not listed
-        // No approval is needed for a difference that no longer exists; the completion proceeds; no money row changed.
-        Assert.Equal(InstallationErrorCodes.NoSubstitution,
-            (await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "not needed", None)).ErrorCode);
+        // The correction alone resolves the difference (no approval exists); the completion proceeds; no money row changed.
+        Assert.False(await s.Ctx.Db.EquipmentSubstitutions.AnyAsync(x => x.ProjectId == s.ProjectId));
         Assert.Equal(money, await MoneySnapshotAsync(s.Ctx, s.Paid.ContractId));
         await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "12 panels and the inverter installed.");   // owner serial rule 2026-12-08
     }
@@ -261,8 +276,8 @@ public sealed class InstallationAssetCorrectionTests
     {
         await using var s = await StartedAsync();
         var otherPanel = await ProductAsync(s.Ctx, "SOLAR_PANEL", "Longi", warranty: 144);
-        var registered = await RegisterAsync(s, Lot(otherPanel, "PANEL", 12), Serialised(s.Inverter, "INVERTER", "PID-INV-01"));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        var registered = await LegacyUncontractedAsync(s.Ctx, s.ProjectId, s.Tech, Lot(otherPanel, "PANEL", 12), Serialised(s.Inverter, "INVERTER", "PID-INV-01"));
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
         Assert.Equal(144, registered.Assets.Single(a => a.AssetType == "PANEL").WarrantyMonths);
 
         var corrected = await CorrectAsync(s, PanelLot(registered, 12), Lot(s.Panel, "PANEL", 12), "Selected the wrong panel model");
@@ -334,6 +349,10 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.ReasonRequired, (await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 11), reason: "  ")).ErrorCode);
         var longReason = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 11), reason: new string('x', InstallationLimits.MaxCorrectionReasonLength + 1));
         Assert.Equal((CommonErrorCodes.ValidationFailed, "reason"), (longReason.ErrorCode, Keys(longReason)));
+        // A valid catalog panel the signed contract does not list: refused (no substitution, 2026-12-14).
+        var uncontracted = await CorrectAsync(s, lot, Lot(await ProductAsync(s.Ctx, "SOLAR_PANEL", "Longi"), "PANEL", 12));
+        Assert.Equal((InstallationErrorCodes.EquipmentNotContracted, "productId"), (uncontracted.ErrorCode, Keys(uncontracted)));
+        Assert.Equal(409, OperationResultControllerBase.StatusFor(uncontracted.ErrorCode!));
         var unchanged = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12));
         Assert.Equal(InstallationErrorCodes.AssetUnchanged, unchanged.ErrorCode);
         Assert.Equal(409, OperationResultControllerBase.StatusFor(unchanged.ErrorCode!));
@@ -415,7 +434,7 @@ public sealed class InstallationAssetCorrectionTests
         await using var s = await StartedAsync();
         var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(s.Panel, "PANEL", 12, "Roof A"), Serialised(s.Inverter, "INVERTER", "RM-INV-01"),
             Lot(s.Panel, "PANEL", 3, "Roof B"));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
         var extra = PanelLot(registered, 3);
         var revision = await RevisionAsync(s.Ctx, s.ProjectId);
 
@@ -448,8 +467,8 @@ public sealed class InstallationAssetCorrectionTests
     {
         await using var s = await StartedAsync();
         var wrongInverter = await ProductAsync(s.Ctx, "INVERTER", "Sungrow", warranty: 60);
-        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 12), Serialised(wrongInverter, "INVERTER", "E2E3-INV"));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        var registered = await LegacyUncontractedAsync(s.Ctx, s.ProjectId, s.Tech, Lot(s.Panel, "PANEL", 12), Serialised(wrongInverter, "INVERTER", "E2E3-INV"));
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
 
         Assert.Equal(InstallationErrorCodes.ReasonRequired, (await RemoveAsync(s, registered.Assets.Single(a => a.AssetType == "INVERTER").AssetId, reason: null)).ErrorCode);
         var noRevision = await s.Installs.RemoveAssetAsync(s.Tech, s.ProjectId, registered.Assets.Single(a => a.AssetType == "INVERTER").AssetId, null, "x", None);
@@ -466,95 +485,100 @@ public sealed class InstallationAssetCorrectionTests
     // ================================================================== E/F. approval staleness, freeze, rework
 
     [Fact]
-    public async Task An_approval_is_superseded_only_when_the_panel_inverter_comparison_changes_and_stays_queryable()
+    public async Task A_historical_approval_authorizes_nothing_and_is_superseded_only_when_the_panel_inverter_comparison_changes()
     {
         await using var s = await StartedAsync();
         var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 11, "Roof A"), Serialised(s.Inverter, "INVERTER", "APR-INV"));
         var lot = PanelLot(registered, 11);
-        Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Panel broke in transport", None)).Succeeded);
-        var approvalId = (await s.Ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.ProjectId == s.ProjectId)).Id;
+        var approvalId = (await HistoricalSubstitution.SeedAsync(s.Ctx, s.ProjectId, s.Paid.ManagerId, registered.Equipment!.Fingerprint, "Panel broke in transport")).Id;
 
-        // Same product, type and units (only the position/model text): the fingerprint is the same, the approval stays valid.
-        var cosmetic = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 11, "Roof A-east") with { Model = "Tiger Neo 580" }, "Wrong position label");
+        // Same product, type and units (only the position/model text): the fingerprint is the same, the historical record stays as it was. It never
+        // authorized the difference: the open installation is still a contract mismatch and the completion is refused.
+        var cosmetic = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 11, "Roof A-east") with { Model = "Tiger Neo" }, "Wrong position label");
         Assert.True(cosmetic.Succeeded, cosmetic.Message);
-        Assert.Equal(EquipmentComparisonStatuses.Approved, cosmetic.Value!.Equipment!.Status);
+        Assert.Equal((EquipmentComparisonStatuses.Mismatch, "Panel broke in transport"), (cosmetic.Value!.Equipment!.Status, cosmetic.Value.Equipment.ManagerApproval!.Reason));
         Assert.Equal(EquipmentSubstitutionStatuses.InternallyApproved, (await s.Ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.Id == approvalId)).Status);
         Assert.DoesNotContain("superseded", (await s.Ctx.Db.InstallationEvents.AsNoTracking().SingleAsync(e => e.EventType == InstallationEventTypes.AssetCorrected)).Detail);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done", null, None)).ErrorCode);
 
-        // 11 → 10 units: the approved comparison is gone; the approval is superseded (kept), a new approval is required.
-        var fewer = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 10, "Roof A-east") with { Model = "Tiger Neo 580" }, "Counted again: 10");
+        // 11 → 10 units: the compared sets changed; the historical record is superseded (kept, audited) and the view no longer shows it as current.
+        var fewer = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 10, "Roof A-east"), "Counted again: 10");
         Assert.True(fewer.Succeeded, fewer.Message);
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, fewer.Value!.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, fewer.Value!.Equipment!.Status);
         Assert.Null(fewer.Value.Equipment.ManagerApproval);
         var stale = await s.Ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.Id == approvalId);
         Assert.Equal(EquipmentSubstitutionStatuses.Superseded, stale.Status);
         Assert.NotNull(stale.SupersededAt);
         Assert.Single(await s.Ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.EventType == InstallationEventTypes.AssetCorrected).ToListAsync(),
             e => e.Detail!.Contains($"approval {approvalId} superseded"));
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done", null, None)).ErrorCode);
         var history = (await s.Installs.GetForManagerAsync(s.ProjectId, None)).Value!.Equipment!.History!;
         Assert.Equal(EquipmentSubstitutionStatuses.Superseded, Assert.Single(history).Status);
 
-        // A fresh approval of the new comparison lets the completion through.
-        Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Two panels broke", None)).Succeeded);
-        // Owner serial rule 2026-12-08: the lot is replaced by serials before the completion, which supersedes that approval once more and is renewed.
-        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Done with 10 panels");
-        Assert.Equal(3, (await s.Installs.GetForManagerAsync(s.ProjectId, None)).Value!.Equipment!.History!.Count);
+        // Only the contracted quantity lets the completion through: the lot is corrected to 12, then replaced by serials (owner serial rule 2026-12-08).
+        Assert.True((await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12, "Roof A-east"), "The two panels arrived")).Succeeded);
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Done with 12 panels");
+        Assert.Single((await s.Installs.GetForManagerAsync(s.ProjectId, None)).Value!.Equipment!.History!);   // no new approval was ever created
     }
 
     [Fact]
-    public async Task A_genuine_substitution_still_needs_approval_after_a_correction_and_the_contract_stays_immutable()
+    public async Task A_legacy_uncontracted_product_cannot_be_kept_by_a_correction_and_the_contract_stays_immutable()
     {
         await using var s = await StartedAsync();
         var productB = await ProductAsync(s.Ctx, "SOLAR_PANEL", "Trina", warranty: 120);
-        var registered = await LegacyOverRegisteredAsync(s.Ctx, s.ProjectId, s.Tech, Lot(productB, "PANEL", 13), Serialised(s.Inverter, "INVERTER", "SUB-INV"));
+        var registered = await LegacyUncontractedAsync(s.Ctx, s.ProjectId, s.Tech, Lot(productB, "PANEL", 13), Serialised(s.Inverter, "INVERTER", "SUB-INV"));
         var lines = JsonSerializer.Serialize(await s.Ctx.Db.QuotationLines.AsNoTracking().OrderBy(l => l.LineNumber).ToListAsync());
-
-        // Corrected to 12 of product B: still product B, not the contracted A → approval required, completion blocked.
-        var corrected = await CorrectAsync(s, PanelLot(registered, 13), Lot(productB, "PANEL", 12), "13 was a typo");
-        Assert.True(corrected.Succeeded, corrected.Message);
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, corrected.Value!.Equipment!.Status);
-        var differences = corrected.Value.Equipment.Differences;
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
+        var differences = registered.Equipment.Differences;
         Assert.Contains(differences, d => d.ProductId == s.Panel.Id && d.ContractedQuantity == 12m && d.InstalledQuantity == 0);
-        Assert.Contains(differences, d => d.ProductId == productB.Id && d.ContractedQuantity == 0m && d.InstalledQuantity == 12);
+        Assert.Contains(differences, d => d.ProductId == productB.Id && d.ContractedQuantity == 0m && d.InstalledQuantity == 13);
         var view = (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!;
-        Assert.Equal(12, Assert.Single(view.Uncontracted).InstalledQuantity);
+        Assert.Equal(13, Assert.Single(view.Uncontracted).InstalledQuantity);
         Assert.Equal(12m, view.Items.Single(i => i.ProductId == s.Panel.Id).RemainingQuantity);
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done", null, None)).ErrorCode);
-        Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Product A out of stock", None)).Succeeded);
-        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Installed product B");   // owner serial rule 2026-12-08
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Done", null, None)).ErrorCode);
+
+        // Corrected to 12 of product B: still not the contracted product → refused, nothing changes.
+        var lot = PanelLot(registered, 13);
+        var keptB = await CorrectAsync(s, lot, Lot(productB, "PANEL", 12), "13 was a typo");
+        Assert.Equal(InstallationErrorCodes.EquipmentNotContracted, keptB.ErrorCode);
+        Assert.Equal(13, (await s.Ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == lot)).Quantity);
+
+        // Corrected to the 12 contracted panels: the contract matches and the installation completes; the signed quotation was never changed.
+        var corrected = await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12), "Installed the contracted panels");
+        Assert.True(corrected.Succeeded, corrected.Message);
+        Assert.Equal(EquipmentComparisonStatuses.Matches, corrected.Value!.Equipment!.Status);
+        await CompleteWithSerialsAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId, "Installed the contracted panels");   // owner serial rule 2026-12-08
         Assert.Equal(lines, JsonSerializer.Serialize(await s.Ctx.Db.QuotationLines.AsNoTracking().OrderBy(l => l.LineNumber).ToListAsync()));
+        Assert.False(await s.Ctx.Db.EquipmentSubstitutions.AnyAsync(x => x.ProjectId == s.ProjectId));
     }
 
     [Fact]
-    public async Task Completion_freezes_the_assets_rework_reopens_them_with_a_new_approval_and_round_and_the_handover_locks_them_for_good()
+    public async Task Completion_freezes_the_assets_rework_reopens_them_with_a_new_round_and_the_handover_locks_them_for_good()
     {
         await using var s = await StartedAsync();
-        // Owner serial rule 2026-12-08: the 11 installed panels are registered with their serials (a lot can no longer be completed).
+        // Owner serial rule 2026-12-08: the 12 contracted panels are registered with their serials (a lot can no longer be completed).
         Assert.True((await s.Installs.RegisterSerialBatchAsync(s.Tech, s.ProjectId,
-            new SerialBatchInput("PANEL", s.Panel.Id, s.Panel.Brand, s.Panel.Model ?? "Model", null, new SerialRangeInput("RW-PNL-", "01", "11")), None)).Succeeded);
+            new SerialBatchInput("PANEL", s.Panel.Id, s.Panel.Brand, s.Panel.Model ?? "Model", null, new SerialRangeInput("RW-PNL-", "01", "12")), None)).Succeeded);
         var registered = await RegisterAsync(s, Serialised(s.Inverter, "INVERTER", "RW-INV"));
         var lot = registered.Assets.Where(a => a.AssetType == "PANEL").OrderBy(a => a.SerialNumber).First().AssetId;   // one installed panel
-        Assert.True((await s.Installs.ApproveSubstitutionAsync(s.Paid.ManagerId, s.ProjectId, await RevisionAsync(s.Ctx, s.ProjectId), "Shortage", None)).Succeeded);
         Assert.True((await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Round 1", null, None)).Succeeded);
 
         // Waiting for the acceptance: frozen (409 INVALID_STATE), the contracted view says why.
-        Assert.Equal(InstallationErrorCodes.InvalidState, (await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12))).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.InvalidState, (await CorrectAsync(s, lot, Serialised(s.Panel, "PANEL", "RW-PNL-01") with { PositionCode = "Row 1" })).ErrorCode);
         Assert.Equal(InstallationErrorCodes.InvalidState, (await RemoveAsync(s, lot)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.InvalidState, (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.ModifyBlockedReason);
 
         // Returned to rework: the reported assignment's time was released, so a new schedule is needed first, then corrections reopen.
-        Assert.True((await InternalAcceptance.ReworkAsync(s.Ctx, s.ProjectId, "The 12th panel is now available", s.Paid.ManagerId)).Succeeded);
-        Assert.Equal(InstallationErrorCodes.ReworkScheduleRequired, (await CorrectAsync(s, lot, Lot(s.Panel, "PANEL", 12))).ErrorCode);
+        Assert.True((await InternalAcceptance.ReworkAsync(s.Ctx, s.ProjectId, "Panel RW-PNL-01 is labelled with the wrong row", s.Paid.ManagerId)).Succeeded);
+        Assert.Equal(InstallationErrorCodes.ReworkScheduleRequired,
+            (await CorrectAsync(s, lot, Serialised(s.Panel, "PANEL", "RW-PNL-01") with { PositionCode = "Row 1" })).ErrorCode);
         Assert.Equal(InstallationErrorCodes.ReworkScheduleRequired,
             (await s.Installs.GetContractedEquipmentForTechnicianAsync(s.Tech, s.ProjectId, None)).Value!.ModifyBlockedReason);
         await ReworkScheduledAsync(s.Ctx, s.ProjectId, s.Tech, s.Paid.ManagerId);
-        // Corrections reopen; the 12th panel is registered with its serial.
-        Assert.True((await CorrectAsync(s, lot, Serialised(s.Panel, "PANEL", "RW-PNL-01") with { PositionCode = "Row 1" }, "Position label")).Succeeded);
-        var corrected = await s.Installs.RegisterAssetsAsync(s.Tech, s.ProjectId, [Serialised(s.Panel, "PANEL", "RW-PNL-12")], None);
+        // Corrections reopen; the equipment still matches the signed contract.
+        var corrected = await CorrectAsync(s, lot, Serialised(s.Panel, "PANEL", "RW-PNL-01") with { PositionCode = "Row 1" }, "Position label");
         Assert.True(corrected.Succeeded, corrected.Message);
         Assert.Equal(EquipmentComparisonStatuses.Matches, corrected.Value!.Equipment!.Status);
-        Assert.Equal(EquipmentSubstitutionStatuses.Superseded, (await s.Ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(x => x.ProjectId == s.ProjectId)).Status);
+        Assert.False(await s.Ctx.Db.EquipmentSubstitutions.AnyAsync(x => x.ProjectId == s.ProjectId));
 
         // The new round needs its own evidence; the earlier round and its decision stay.
         Assert.Equal(InstallationErrorCodes.EvidenceRequired, (await s.Installs.ReportCompletionAsync(s.Tech, s.ProjectId, "Round 2", null, None)).ErrorCode);
@@ -563,7 +587,6 @@ public sealed class InstallationAssetCorrectionTests
         var accepted = await InternalAcceptance.AcceptAsync(s.Ctx, s.ProjectId, s.Paid.ManagerId);
         Assert.True(accepted.Succeeded, accepted.Message);
         Assert.Equal(new[] { AcceptanceDecisions.ReworkRequested, AcceptanceDecisions.Accepted }, accepted.Value!.Acceptances.OrderBy(a => a.Round).Select(a => a.Decision));
-
         // Handed over: the installation API never changes the inventory again (after-sales replacement is the path). The technician's assignment is
         // COMPLETED, so every technician mutation answers as the existing registration does: 404 (the project stays readable, not writable).
         var money = await MoneySnapshotAsync(s.Ctx, s.Paid.ContractId);
@@ -635,7 +658,7 @@ public sealed class InstallationAssetCorrectionTests
         var panel = w.Cart.Catalog.Panel.Id;
         var registered = await LegacyOverRegisteredAsync(ctx, projectId, flow.TechnicianId,
             new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", null, "ROOF", null, 13), new AssetInput("INVERTER", w.Cart.Catalog.Inverter.Id, "Huawei", "SUN2000", "PKG-INV-1", null, null));
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
         var money = await MoneySnapshotAsync(ctx, flow.ContractId);
         var lot = registered.Assets.Single(a => a.AssetType == "PANEL").AssetId;
         var revision = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Revision;

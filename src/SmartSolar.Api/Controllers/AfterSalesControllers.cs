@@ -729,10 +729,10 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
             : UnauthorizedFailure();
 
     /// <summary>
-    /// Approves the replacement device of an off-site device, with supporting evidence (verified SERVICE_EVIDENCE file uploaded by the approver). Free only when
-    /// the replacement eligibility re-evaluated now is ELIGIBLE (409 WARRANTY_REPLACEMENT_NOT_ELIGIBLE otherwise), or a paid chargeable replacement item.
+    /// Registers the physical replacement device of an off-site device (Manager: equipment management, no approval decision), with supporting evidence (verified
+    /// SERVICE_EVIDENCE file uploaded by the Manager). Free only when the backend finalized the entitlement as ELIGIBLE at the failed repair (409
+    /// WARRANTY_REPLACEMENT_NOT_ELIGIBLE otherwise), or a replacement item paid in the previous flow. Reason optional.
     /// </summary>
-    // Business V3 role split: the Manager approves manufacturer replacements.
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("pickup-items/{pickupItemId:guid}/replacement")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
@@ -797,7 +797,10 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
                 body.ExpectedRevision, body.CrossZoneAuthorized, body.CompanyCaused, body.AfterHoursAuthorized), cancellationToken))
             : UnauthorizedFailure();
 
-    // Business V3 role split: coverage is a technical decision of the Manager.
+    /// <summary>
+    /// Legacy exception only (2026-12-14): coverage of an item without contractual snapshot (or recorded before structured diagnosis), with a reason. Structured
+    /// items are decided automatically from the technician's facts: 409 AFTER_SALES_COVERAGE_DECIDED_AUTOMATICALLY.
+    /// </summary>
     [Authorize(Roles = RoleCodes.Manager)]
     [HttpPost("requests/{requestId:guid}/coverage")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]

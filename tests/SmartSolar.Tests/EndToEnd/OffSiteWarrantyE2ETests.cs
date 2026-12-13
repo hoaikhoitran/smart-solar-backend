@@ -92,9 +92,11 @@ public sealed class OffSiteWarrantyE2ETests
         var o = await OffSiteRepairTests.RepairVisitAsync(ctx);
         var receipt = await OffSiteRepairTests.PickedUpAsync(ctx, o);
         ctx.Clock.Now = Later(18).ToUniversalTime();
+        // 2026-12-14: the manufacturer could not repair it; the backend decides the free replacement at that failure, then the Manager registers the device.
+        await OffSiteRepairTests.NotRepairedAsync(ctx, o.H.ManagerId, receipt.Items[0].PickupItemId);
         var evidence = await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence);
         Assert.True((await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, receipt.Items[0].PickupItemId,
-            new ReplacementApprovalInput("Jinko", "Tiger Neo 550", "JK777001", "550 W, same frame", "Manufacturer swapped the defective panel", evidence), None)).Succeeded);
+            new ReplacementApprovalInput("Jinko", "Tiger Neo", "JK777001", "550 W, same frame", "Manufacturer swapped the defective panel", evidence), None)).Succeeded);
 
         var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
         Assert.True((await ctx.Pickups().VerifyReturnAsync(o.H.TechnicianId, visit, receipt.Items[0].PickupItemId,
@@ -245,14 +247,15 @@ public sealed class OffSiteWarrantyE2ETests
         Assert.True((await ctx.Pickups().AcknowledgeAsync(h.CustomerId, receipt.ReceiptId, "OK", None)).Succeeded);
         Assert.True((await ctx.Technician().ReportWorkAsync(h.TechnicianId, visit, "Taken to the manufacturer", [], [], null, None)).Succeeded);
 
-        // The manufacturer cannot repair it: the customer is informed; no replacement starts automatically (2026-12-12). The Manager records the actual
-        // replacement device (free when the contractual eligibility allows it), then the customer books the return.
+        // The manufacturer cannot repair it: the backend decides the free replacement at that failure (2026-12-14: no Manager approval of the entitlement) and
+        // informs the customer; the Manager records the actual replacement device, then the customer books the return.
         ctx.Clock.Now = Later(20).ToUniversalTime();
         var item = receipt.Items.Single().PickupItemId;
         Assert.True((await ctx.Pickups().RecordOutcomeAsync(h.ManagerId, item,
             new OffSiteOutcomeInput("NOT_REPAIRED", null, "Cells dead", await Photo(h.ManagerId), "Retained by the manufacturer under RMA"), None)).Succeeded);
         Assert.Contains(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == h.CustomerId).Select(n => n.Type).ToListAsync(),
-            t => t == "EQUIPMENT_NOT_REPAIRED");
+            t => t == "FREE_REPLACEMENT_ENTITLED");
+        Assert.Equal("WARRANTY", (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync(i => i.Id == item)).ReplacementFunding);
         Assert.True((await ctx.Pickups().ApproveReplacementAsync(h.ManagerId, item, new ReplacementApprovalInput("Jinko", "Tiger Neo", "JK900077", "550 W",
             "Manufacturer replacement for an unrepairable panel", await Photo(h.ManagerId)), None)).Succeeded);
 

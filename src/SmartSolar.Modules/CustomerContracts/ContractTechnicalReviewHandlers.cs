@@ -92,13 +92,26 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
     /// <summary>Supplement keys that would override agreed commercial or warranty terms are refused.</summary>
     private static readonly string[] ForbiddenKeys = ["price", "unitprice", "amount", "total", "totalamount", "discount", "tax", "quantity", "warranty", "warrantymonths", "terms"];
 
+    /// <summary>
+    /// Customer-side corporate particulars (2026-12-14, B2C: SmartSolar contracts with individual customers only): company name, customer tax code, business
+    /// registration and a company representative. Refused in new supplements and removed from an unsigned draft at finalization; SmartSolar's own legal
+    /// identity (company name, tax code, authorized signatory) is configuration, never a supplement, and is not affected. Signed content is never changed.
+    /// </summary>
+    internal static readonly string[] CorporateCustomerKeys =
+    [
+        "companyname", "businessname", "enterprisename", "taxcode", "taxnumber", "businessregistrationnumber", "representativename",
+        "representativetitle", "representativeposition", "representativephone", "representativeemail",
+    ];
+
+    private static bool IsCorporateKey(string key) => CorporateCustomerKeys.Contains(key.Replace("_", "").Replace("-", "").ToLowerInvariant());
+
     public async Task<OperationResult<ContractTechnicalReviewView>> GetAsync(ContractReviewer reviewer, Guid actorUserId, Guid contractId, CancellationToken cancellationToken)
     {
         var contract = await VisibleAsync(reviewer, actorUserId, contractId, cancellationToken);
         return contract is null ? NotFound() : OperationResult<ContractTechnicalReviewView>.Ok(await ViewAsync(contract, reviewer, cancellationToken));
     }
 
-    /// <summary>Technician: supplements contractual particulars (identity document, representative, site access…); a change after finalization un-finalizes it.</summary>
+    /// <summary>Technician: supplements the individual customer's missing particulars (identity number, site access…; never corporate particulars); a change after finalization un-finalizes it.</summary>
     public async Task<OperationResult<ContractTechnicalReviewView>> SupplementAsync(Guid technicianUserId, Guid contractId, int expectedRevision, JsonElement? supplement,
         CancellationToken cancellationToken)
     {
@@ -130,6 +143,13 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             if (await EditableAsync(c, token) is { } problem) return problem;
             if (await InvalidateFinalizationAsync(c, technicianUserId, "finalized again", now, token) is { } blocked) return blocked;
             if (await SurveyProblemAsync(c, token) is { } survey) return survey;
+            // 2026-12-14: the signed equipment must exist — at least one catalog physical equipment line (panel, inverter, battery, meter); custom lines
+            // without a catalog product never count. A contract that installs nothing cannot be signed (and could not be validated at installation).
+            if (!Catalog.Constants.ProductTypes.HasInstallationEquipment((await warranty.ListScheduleLinesAsync(c.QuotationId, token)).Where(l => l.ProductId is not null).Select(l => l.ProductType)))
+                return OperationResult<bool>.Fail(ContractErrorCodes.EquipmentRequired,
+                    "The contract's quotation lists no catalog equipment to install (solar panel, inverter, battery or meter). Revise the quotation through the "
+                    + "technician cart; the contract cannot be finalized without its equipment.",
+                    new { requiredTrackingKind = Catalog.Constants.ProductTrackingKinds.Equipment, equipmentTypes = Catalog.Constants.ProductTypes.TrackedEquipmentTypes });
             // 2026-12-13: the customer is identified by the account's full name and the 12-digit personal identification number (never logged). The name is
             // taken from the customer account at finalization (a client never supplies it); the signing content freezes it at the customer's signature.
             if ((await contracts.GetUserNamesAsync([c.CustomerUserId], token)).GetValueOrDefault(c.CustomerUserId)?.Trim() is { Length: > 0 } accountName
@@ -159,6 +179,13 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             {
                 c.Terms = corrected;
                 Event(c, "PAYMENT_CLAUSES_CORRECTED", c.Status, c.Status, technicianUserId, "legacy payment clause wording corrected before finalization", now);
+            }
+            // 2026-12-14 (B2C): customer-side corporate particulars of an unsigned draft are removed before the content is hashed (names of the keys audited,
+            // never their values). The draft is unsigned (EditableAsync); signed snapshots are never rewritten.
+            if (RemoveCorporateParticulars(c.SupplementJson) is { } cleaned)
+            {
+                Event(c, "CORPORATE_PARTICULARS_REMOVED", c.Status, c.Status, technicianUserId, $"removed before finalization: {string.Join(", ", cleaned.Removed)}", now);
+                c.SupplementJson = cleaned.Json;
             }
             c.CanonicalHash = ContractHandlers.CanonicalHash(c);
             var from = c.TechnicalReviewStatus;
@@ -272,6 +299,16 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
     private static string Fingerprint(CustomerContract c, IEnumerable<ContractWarrantyItem> schedule)
         => $"{c.CanonicalHash}:{ContractWarrantySchedule.Fingerprint(schedule)}";
 
+    /// <summary>The supplement without its corporate customer keys, or null when it has none.</summary>
+    private static (string? Json, IReadOnlyList<string> Removed)? RemoveCorporateParticulars(string? supplementJson)
+    {
+        if (string.IsNullOrWhiteSpace(supplementJson) || System.Text.Json.Nodes.JsonNode.Parse(supplementJson) is not System.Text.Json.Nodes.JsonObject supplement) return null;
+        var removed = supplement.Select(p => p.Key).Where(IsCorporateKey).ToList();
+        if (removed.Count == 0) return null;
+        foreach (var key in removed) supplement.Remove(key);
+        return (supplement.Count == 0 ? null : supplement.ToJsonString(Json), removed);
+    }
+
     private static (string? Json, string? Error) ValidateSupplement(JsonElement? supplement, string? customerSnapshot)
     {
         // Only MISSING particulars: a key the generated customer / site snapshot already holds is never re-entered or overridden.
@@ -301,6 +338,8 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             }
             if (known.Contains(property.Name))
                 return (null, $"'{property.Name}' is already in the contract's customer / site data; only missing particulars are supplemented.");
+            if (IsCorporateKey(property.Name))
+                return (null, $"'{property.Name}' cannot be supplemented: SmartSolar contracts with individual customers only (no company name, tax code or company representative).");
             if (ForbiddenKeys.Contains(property.Name.Replace("_", "").ToLowerInvariant()))
                 return (null, $"'{property.Name}' cannot be supplemented: agreed prices, quantities and warranty terms come from the quotation and policies.");
             if (property.Value.ValueKind != JsonValueKind.String || property.Value.GetString()!.Trim().Length is 0 or > 500)

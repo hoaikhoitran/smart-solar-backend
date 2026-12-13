@@ -53,6 +53,14 @@ public static class ProductTypes
             : ProductTrackingKinds.Material;
     }
 
+    /// <summary>
+    /// An installation contract installs physical equipment (owner decision 2026-12-14): at least one catalog line of a tracked equipment type (EQUIPMENT
+    /// tracking kind: SOLAR_PANEL, INVERTER, BATTERY, METER). Services and materials alone are not an installation; custom lines without a catalog product
+    /// never count. A Flow 2 replacement purchase of a single device satisfies it.
+    /// </summary>
+    public static bool HasInstallationEquipment(IEnumerable<string?> productTypes)
+        => productTypes.Any(t => !string.IsNullOrWhiteSpace(t) && TrackingKindOf(t) == ProductTrackingKinds.Equipment);
+
     /// <summary>Product types are compared and stored upper-cased.</summary>
     public static string Normalize(string productType) => productType.Trim().ToUpperInvariant();
 }

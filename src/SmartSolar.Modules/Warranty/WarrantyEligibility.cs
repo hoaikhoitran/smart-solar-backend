@@ -87,7 +87,12 @@ public sealed record WarrantyCandidate(string WarrantyType, string Result, Guid?
 public sealed record WarrantyEvaluation(Guid? AssetId, Guid FaultId, string FaultCode, string FaultName, string Result, string? WarrantyType, Guid? PolicySnapshotId,
     DateTimeOffset? WarrantyStartsAt, DateTimeOffset? WarrantyEndsAt, bool? WithinPeriod, bool? FaultCovered, bool? ConditionsSatisfied,
     IReadOnlyList<string> ReasonCodes, string Explanation, IReadOnlyList<string> RemedyScope, IReadOnlyList<string> MissingConditions,
-    IReadOnlyList<WarrantyCandidate> Candidates, DateTimeOffset IncidentAt, DateTimeOffset EvaluatedAt);
+    IReadOnlyList<WarrantyCandidate> Candidates, DateTimeOffset IncidentAt, DateTimeOffset EvaluatedAt, bool? ContractHasWarrantySchedule = null)
+{
+    /// <summary>A historical contract signed before structured warranty: its installation contract has no warranty schedule at all (2026-12-14: the only
+    /// case a Manager may decide coverage under the legacy rules). Null on evaluations stored before this field existed (re-evaluate).</summary>
+    public bool IsHistoricalContract => ContractHasWarrantySchedule == false;
+}
 
 public static class EligibilityResults
 {

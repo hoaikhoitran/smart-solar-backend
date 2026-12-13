@@ -50,11 +50,12 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
         "20261210070547_WarrantyExtensionMvp", "20261210081831_ChecklistEvidenceOptional", "20261210102909_CashReceiptServicePackage",
         "20261211072726_BusinessV3StructuredWarranty", "20261211155912_ContractSignBeforeDepositAndDirectCash",
         "20261212060559_SimplifiedInstallationStartAndNoRefund", "20261212125321_WarrantyReplacementOffSiteReturnPackageQuantity",
-        "20261212150027_ReplacementPurchaseAndPackageDisclosure", "20261212192454_OverdueNotificationTracking", LatestMigration,
+        "20261212150027_ReplacementPurchaseAndPackageDisclosure", "20261212192454_OverdueNotificationTracking", "20261212194100_FinalSchemaCleanup",
+        LatestMigration,
     ];
 
-    /// <summary>The newest migration (final destructive schema cleanup, 2026-12-13).</summary>
-    public const string LatestMigration = "20261212194100_FinalSchemaCleanup";
+    /// <summary>The newest migration (B2C cleanup, 2026-12-14: the customer's corporate columns are dropped; prepared, not applied to any shared database).</summary>
+    public const string LatestMigration = "20261213142632_RemoveCorporateCustomerFields";
 
     /// <summary>The irreversible migration right after <see cref="LastReversibleMigration"/>.</summary>
     public const string IrreversibleMigration = "20261203185505_LegacySchemaCleanup";

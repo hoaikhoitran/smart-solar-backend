@@ -29,9 +29,12 @@ public static class EquipmentComparisonStatuses
     public const string Matches = "MATCHES";
     /// <summary>The accepted quotation lists no catalog panel / inverter (legacy or custom lines): nothing to compare against.</summary>
     public const string NotComparable = "NOT_COMPARABLE";
-    /// <summary>Differences without a Manager approval: completion cannot be reported or accepted.</summary>
-    public const string ApprovalRequired = "SUBSTITUTION_APPROVAL_REQUIRED";
-    /// <summary>A Manager approved exactly these differences (internal decision; no customer step since 2026-11-18).</summary>
+    /// <summary>
+    /// The installed panels / inverters differ from the signed contract: completion cannot be reported or accepted until the contracted equipment is
+    /// installed (2026-12-14: post-signing substitution is not supported; there is no approval).
+    /// </summary>
+    public const string Mismatch = "CONTRACT_MISMATCH";
+    /// <summary>History only: a COMPLETED installation handed over with differences a Manager had approved (before 2026-12-14). Never shown for an open installation.</summary>
     public const string Approved = "SUBSTITUTION_APPROVED";
     /// <summary>
     /// A project handed over before the equipment check existed, with differences nobody approved: shown as history, never as a pending
@@ -43,60 +46,15 @@ public static class EquipmentComparisonStatuses
 public sealed partial class InstallationHandlers
 {
     /// <summary>
-    /// Manager approves the differences between installed and contracted equipment (substitution, other quantity) with a reason, while the
-    /// work is in progress or in rework, or while a completion waits for the internal acceptance. The decision is internal and final
-    /// (INTERNALLY_APPROVED, actor + reason + exact comparison fingerprint): the customer is informed — the technician discusses it on site —
-    /// and approves nothing in the app (2026-11-18).
-    /// </summary>
-    public async Task<OperationResult<InstallationStaffView>> ApproveSubstitutionAsync(Guid managerUserId, Guid projectId, int expectedRevision, string? reason,
-        CancellationToken cancellationToken)
-    {
-        var why = Trim(reason, 400);
-        if (why is null) return OperationResult<InstallationStaffView>.Fail(InstallationErrorCodes.ReasonRequired, "Explain why the installed equipment differs from the contract.");
-        var result = await MutateAsync(projectId, expectedRevision, null, async (p, now, token) =>
-        {
-            if (!InstallationStatuses.IsStarted(p.Status) && p.Status != InstallationStatuses.PendingCustomerAcceptance)
-                return Fail(InstallationErrorCodes.InvalidState, "Substitutions are approved before the handover, while work or the internal acceptance is open.");
-            var comparison = await EquipmentComparisonAsync(p, token);
-            if (comparison.Status is EquipmentComparisonStatuses.Matches or EquipmentComparisonStatuses.NotComparable)
-                return Fail(InstallationErrorCodes.NoSubstitution, "The installed equipment does not differ from the contract.");
-            if (comparison.ManagerApproval is not null) return Fail(InstallationErrorCodes.InvalidState, "These differences are already approved.");
-            // A substitution replaces contracted units; it never raises the authorized quantity (owner rule 2026-12-08).
-            if (await AuthorizedQuantityProblemAsync(p, [], token) is { } exceeded) return exceeded;
-            // An approval of an earlier comparison no longer describes the installation: it ends (kept), then the new record is written.
-            if (await unitOfWork.GetActiveSubstitutionAsync(projectId, true, token) is { } stale)
-            {
-                End(stale, EquipmentSubstitutionStatuses.Superseded, now);
-                await unitOfWork.SaveChangesAsync(token);
-            }
-            var substitution = new EquipmentSubstitution
-            {
-                Id = Guid.NewGuid(), ProjectId = projectId, ContractId = p.ContractId, QuotationId = await unitOfWork.GetContractQuotationIdAsync(p.ContractId, token),
-                Fingerprint = comparison.Fingerprint, Status = EquipmentSubstitutionStatuses.InternallyApproved, ManagerUserId = managerUserId,
-                ManagerReason = why, ManagerApprovedAt = now, CreatedAt = now, UpdatedAt = now,
-            };
-            unitOfWork.Add(substitution);
-            foreach (var d in comparison.Differences)
-                unitOfWork.Add(new EquipmentSubstitutionItem
-                {
-                    Id = Guid.NewGuid(), SubstitutionId = substitution.Id, ProductId = d.ProductId == Guid.Empty ? null : d.ProductId, ProductType = d.ProductType,
-                    Name = Trim(d.Name, 255), ContractedQuantity = d.ContractedQuantity, InstalledQuantity = d.InstalledQuantity,
-                });
-            Event(projectId, InstallationEventTypes.SubstitutionApproved, managerUserId, null, null, $"fp:{comparison.Fingerprint}; {why}", now);
-            unitOfWork.AddNotification(p.CustomerUserId, CustomerNotificationTypes.EquipmentSubstitutionRecorded,
-                $"Thiết bị lắp đặt khác với hợp đồng đã được SmartSolar phê duyệt nội bộ: {why}. Chi tiết có trong hồ sơ bàn giao.", now);
-            return OperationResult<bool>.Ok(true);
-        }, cancellationToken);
-        return await ThenAsync(result, () => StaffViewAsync(projectId, cancellationToken));
-    }
-
-    /// <summary>
     /// PANEL / INVERTER assets registered by the installation itself (not by a later after-sales replacement, whatever their status now), per
     /// catalog product, against the accepted quotation's panels and inverters: the comparison of a handed-over project never changes afterwards.
     /// </summary>
     private async Task<EquipmentComparisonView> EquipmentComparisonAsync(InstallationProject p, CancellationToken cancellationToken)
     {
-        var contracted = await unitOfWork.GetContractedEquipmentAsync(p.ContractId, cancellationToken);
+        // The comparison (and the fingerprint of historical approvals) covers panels and inverters, as it always did; the signed-equipment rules cover every
+        // tracked type (SignedEquipmentDifferencesAsync).
+        var contracted = (await unitOfWork.GetContractedEquipmentAsync(p.ContractId, cancellationToken))
+            .Where(c => c.ProductType is Catalog.Constants.ProductTypes.SolarPanel or Catalog.Constants.ProductTypes.Inverter).ToList();
         // Units, not rows: a serialised device counts 1, a lot confirmed by quantity counts its quantity.
         var installed = (await unitOfWork.GetAssetsAsync(p.Id, cancellationToken))
             .Where(a => a.ServiceRequestId is null && a.AssetType is AssetTypes.Panel or AssetTypes.Inverter)
@@ -122,8 +80,10 @@ public sealed partial class InstallationHandlers
         // Legacy rows may carry the customer's approval; it is shown as history, it is no longer required.
         var customer = current is { Status: EquipmentSubstitutionStatuses.Approved, CustomerApprovedAt: { } approvedAt }
             ? new InstallationApprovalStep(current.CustomerUserId, null, approvedAt) : null;
-        var status = manager is null && p.Status == InstallationStatuses.Completed ? EquipmentComparisonStatuses.NotCheckedAtHandover
-            : manager is null ? EquipmentComparisonStatuses.ApprovalRequired
+        // Owner decision 2026-12-14 (Option B): an open installation that differs from the contract is a mismatch, whatever was approved before; the
+        // approval is shown as audit history only (managerApproval). A handed-over installation keeps its historical label.
+        var status = p.Status != InstallationStatuses.Completed ? EquipmentComparisonStatuses.Mismatch
+            : manager is null ? EquipmentComparisonStatuses.NotCheckedAtHandover
             : EquipmentComparisonStatuses.Approved;
         return new(status, differences, fingerprint, manager, customer);
     }

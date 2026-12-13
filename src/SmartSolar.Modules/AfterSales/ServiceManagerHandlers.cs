@@ -54,13 +54,13 @@ public sealed class ServiceManagerHandlers(
     // ================================================================== queries
 
     public async Task<IReadOnlyList<ServiceRequestSummary>> ListAsync(string? status, string? kind, CancellationToken cancellationToken)
-        => (await data.ListRequestsAsync(new RequestFilter(Status: status, Kind: kind), cancellationToken)).Select(views.Summary).ToList();
+        => (await views.SummariesAsync(await data.ListRequestsAsync(new RequestFilter(Status: status, Kind: kind), cancellationToken), cancellationToken)).ToList();
 
     /// <summary>One page of requests (SQL paging; newest first) with the same filters.</summary>
     public async Task<Common.Paging.PagedResult<ServiceRequestSummary>> PageAsync(string? status, string? kind, Common.Paging.PageRequest page, CancellationToken cancellationToken)
     {
         var (rows, total) = await data.PageRequestsAsync(new RequestFilter(Status: status, Kind: kind), page.Skip, page.PageSize, cancellationToken);
-        return page.Result(rows.Select(views.Summary).ToList(), total);
+        return page.Result((await views.SummariesAsync(rows, cancellationToken)).ToList(), total);
     }
 
     /// <summary>
@@ -278,9 +278,10 @@ public sealed class ServiceManagerHandlers(
     // ================================================================== coverage and claims
 
     /// <summary>
-    /// Sets the coverage of the diagnosed items. Warranty priority: installation warranty or a previous paid repair's warranty first
-    /// (free), then disaster protection (only after the claim was approved), otherwise chargeable. Free items are authorized at once;
-    /// the others wait for a Sales quotation.
+    /// Legacy exception path (2026-12-14): sets the coverage of items the automatic entitlement evaluation cannot decide because no contractual snapshot exists
+    /// (contracts signed before structured warranty, items recorded before structured diagnosis), under the legacy rules with a reason. Every other item is
+    /// decided automatically (<see cref="AutomaticCoverage"/>) and refused here with AFTER_SALES_COVERAGE_DECIDED_AUTOMATICALLY. Free items are authorized at
+    /// once; the others wait for a quotation.
     /// </summary>
     public async Task<OperationResult<ServiceRequestView>> DecideCoverageAsync(Guid managerUserId, Guid requestId, IReadOnlyList<CoverageDecision> decisions,
         CancellationToken cancellationToken, int? expectedRevision = null)
@@ -302,129 +303,22 @@ public sealed class ServiceManagerHandlers(
                 var item = items.FirstOrDefault(i => i.Id == decision.ItemId);
                 if (item is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.ItemNotFound, "Item was not found.");
                 if (item.Status != ItemStatuses.Open) return Bad("Only items still open can be decided.");
-                var problem = decision.Coverage switch
+                // 2026-12-14: the backend decides structured items from the technician's facts (AutomaticCoverage). A Manager decision remains only for legacy
+                // records that no fact can resolve (no contractual snapshot / an item recorded before structured diagnosis), with a recorded reason.
+                // Strictly historical contracts only (no warranty schedule at all): a new contract never enters this fallback.
+                if (diagnosis is not null)
                 {
-                    ItemCoverages.InstallationWarranty when request.InstallationWarrantyEndsAt is null
-                        => "No installation warranty duration is recorded for this contract (signed before warranty options existed); decide the item as chargeable or follow the legacy-contract policy.",
-                    ItemCoverages.InstallationWarranty when !request.WithinInstallationWarranty => "The installation warranty had ended when the fault was reported.",
-                    ItemCoverages.RepairWarranty when !request.WithinRepairWarranty => "No paid-repair warranty covered this installation when the fault was reported.",
-                    ItemCoverages.DisasterProtection when claim?.Status != ClaimStatuses.Approved => "Approve the disaster-protection claim first.",
-                    ItemCoverages.ManufacturerWarranty => null,
-                    ItemCoverages.WarrantyExtension => null,
-                    ItemCoverages.Chargeable or ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.DisasterProtection => null,
-                    _ => "Unknown coverage.",
-                };
-                if (problem is not null) return Bad(problem);
-                // Business V3: a structured diagnosis is re-evaluated on the server and the coverage must be supported by its contractual evaluation.
-                if (diagnosis is not null && await diagnosis.CoverageProblemAsync(request, item, decision.Coverage, decision.Reason, token,
-                        decision.RepairMethod?.Trim().ToUpperInvariant()) is { } unsupported)
-                    return unsupported;
-                if (item.DiagnosisState is not null)
-                {
-                    var method = decision.RepairMethod?.Trim().ToUpperInvariant() ?? item.RepairMethod;
-                    if (method is null || !RepairMethods.All.Contains(method))
-                        return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed,
-                            $"Item {item.Id}: confirm the repair method ({string.Join(", ", RepairMethods.All)}).");
-                    item.RepairMethod = method;
-                    item.RepairMethodApprovedByUserId = managerUserId;
-                    item.RepairMethodApprovedAt = now;
+                    if (item.DiagnosisState is not null && await diagnosis.EvaluateItemAsync(request, item, token) is { } current) WarrantyDiagnosisService.Store(item, current);
+                    var legacy = item.DiagnosisState is null
+                        ? await diagnosis.IsHistoricalContractAsync(request, token)
+                        : WarrantyDiagnosisService.NeedsLegacyDecision(item);
+                    if (!legacy)
+                        return OperationResult<bool>.Fail(AfterSalesErrorCodes.CoverageDecidedAutomatically,
+                            $"Item {item.Id}: the coverage is decided automatically from the technician's inspection facts and the contract snapshot "
+                            + "(no Manager approval); a Manager decides coverage only for historical contracts without a warranty schedule. Missing facts are "
+                            + "supplied by the technician.");
                 }
-                item.CoverageDecidedByUserId = managerUserId;
-                item.CoverageDecidedAt = now;
-                // A covered (free) V3 repair commits its repair warranty now from the active repair policy; without one, none is committed (recorded).
-                if (diagnosis is not null && item.DiagnosisState is not null && !ItemCoverages.NeedsQuotation(decision.Coverage) && decision.Coverage != ItemCoverages.Pending
-                    && await diagnosis.SnapshotRepairPolicyAsync(request, item, now, token) is { } noRepairPolicy)
-                    AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "REPAIR_POLICY_MISSING", managerUserId,
-                        $"item {item.Id}: {noRepairPolicy.Message} No repair warranty is committed for this covered repair.", now);
-                var asset = item.AssetId is { } linked ? await data.FindAssetAsync(linked, false, token) : null;
-                // Manufacturer warranty (owner policy 2026-12-08): free for the customer when the item's device has a dated catalog warranty (it starts at the
-                // customer's acceptance of the installation) that covered the fault's report time. Unknown or unverified warranties are never assumed.
-                if (decision.Coverage == ItemCoverages.ManufacturerWarranty)
-                {
-                    if (asset is not { WarrantySource: EquipmentWarrantySources.CatalogProduct, WarrantyEndsAt: { } warrantyEnd })
-                        return OperationResult<bool>.Fail(AfterSalesErrorCodes.WarrantySourceUnverified,
-                            "The item's device has no dated, verified manufacturer warranty (it starts at the customer's acceptance of the installation, for the catalog duration).");
-                    if (request.CreatedAt >= warrantyEnd) return Bad("The manufacturer warranty had ended when the fault was reported.");
-                }
-
-if (decision.Coverage == ItemCoverages.WarrantyExtension)
-{
-    if (asset is null ||
-        asset.AssetType != AssetTypes.Panel ||
-        asset.ProjectId != request.ProjectId)
-    {
-        return Bad(
-            "The item must reference a panel of this installation.");
-    }
-
-    var allocations =
-        await data.ListCoverageAllocationsForAssetAsync(
-            asset.Id, false, token);
-
-    var covered = false;
-
-    foreach (var allocation in allocations)
-    {
-        if (allocation.Kind != ServicePackageKinds.WarrantyExtension ||
-            allocation.UnitCount != 1)
-        {
-            continue;
-        }
-
-        var subscription = await data.FindSubscriptionAsync(
-            allocation.SubscriptionId, false, token);
-
-        if (subscription is null)
-            continue;
-
-        if (subscription.Kind == ServicePackageKinds.WarrantyExtension &&
-            subscription.CustomerUserId == request.CustomerUserId &&
-            subscription.ProjectId == request.ProjectId &&
-            subscription.CoverageScope == CoverageScopes.Panel &&
-            subscription.PaidAt is { } paidAt &&
-            paidAt <= request.CreatedAt &&
-            subscription.Status is
-                (SubscriptionStatuses.Active or
-                 SubscriptionStatuses.Expired or
-                 SubscriptionStatuses.Paid) &&
-            subscription.StartsAt is { } startsAt &&
-            subscription.EndsAt is { } endsAt &&
-            startsAt <= request.CreatedAt &&
-            endsAt > request.CreatedAt)
-        {
-            covered = true;
-            break;
-        }
-    }
-
-    if (!covered)
-    {
-        return Bad(
-            "No warranty extension covered this fault.");
-    }
-}
-
-                // Disaster protection (2026-12-10): an approved claim covers only equipment its own term protects (never unrelated or uncovered items).
-                if (decision.Coverage == ItemCoverages.DisasterProtection && await DisasterCoverageProblemAsync(request, claim!, asset, token) is { } disasterProblem)
-                    return Bad(disasterProblem);
-                // Snapshot of the equipment-warranty facts the decision was made with (later catalog or asset changes do not rewrite it).
-                item.EquipmentWarrantyMonths = asset?.WarrantyMonths;
-                item.EquipmentWarrantySource = asset?.WarrantySource;
-                item.EquipmentWarrantyEndsAt = asset?.WarrantyEndsAt;
-                item.Coverage = decision.Coverage;
-                item.CoverageReason = Text.Trim(decision.Reason, 1000);
-                if (!ItemCoverages.NeedsQuotation(item)) item.Status = ItemStatuses.Authorized;
-                item.UpdatedAt = now;
-                // The decision names the category it used; the item's equipment (manufacturer) warranty is recorded as a separate fact, so an
-                // ended installation warranty is never mistaken for an ended equipment warranty. Who handles a manufacturer claim is not defined yet.
-                var equipment = asset is null ? "no installed asset linked"
-                    : asset.WarrantyMonths is { } months
-                        ? asset.WarrantyEndsAt is { } ends
-                            ? $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), {asset.WarrantyStartsAt:yyyy-MM-dd} → {ends:yyyy-MM-dd} UTC"
-                            : $"equipment warranty {months} months ({asset.WarrantySource ?? "unknown source"}), start not determined, asset registered {asset.RegisteredAt:yyyy-MM-dd} UTC"
-                        : "equipment warranty unknown (no catalog warranty)";
-                AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "COVERAGE_DECIDED", managerUserId,
-                    $"item {item.Id}: {item.Coverage}{(item.ChargeableRemedies is { } payable ? $" (partial: payable {payable})" : "")}; {item.CoverageReason}; considered: {equipment}", now);
+                if (await CoverageApplication.ApplyAsync(data, diagnosis, request, item, decision, claim, managerUserId, now, token) is { } refused) return refused;
             }
             // Work already on site (a supplementary item found during repair) does not change the request status until the report.
             if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
@@ -434,29 +328,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             AfterSalesHistory.Notify(data, request.CustomerUserId, "COVERAGE_DECIDED", $"The diagnosis of {request.RequestNumber} was reviewed.", now, requestId);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
-    }
-
-    /// <summary>
-    /// Why an item cannot be covered by the request's approved disaster claim: the term must be this customer's paid term of this installation, in force at
-    /// the incident for the claimed disaster type (waiting period included), and the item's equipment must be of this installation; a PANEL-scope term
-    /// (full-contract or legacy partial) covers only the panel rows allocated to it. Null = coverable.
-    /// </summary>
-    private async Task<string?> DisasterCoverageProblemAsync(ServiceRequest request, DisasterClaim claim, Installations.InstalledAsset? asset, CancellationToken token)
-    {
-        var term = claim.SubscriptionId is { } termId ? await data.FindSubscriptionAsync(termId, false, token) : null;
-        var installation = await data.GetInstallationAsync(request.ProjectId, token);
-        if (term is null || term.Kind != ServicePackageKinds.DisasterProtection || term.CustomerUserId != request.CustomerUserId
-            || installation is null || term.ContractId != installation.ContractId)
-            return "The approved claim has no disaster-protection term of this customer's installation.";
-        if (term.StartsAt is null || term.Status is not (SubscriptionStatuses.Active or SubscriptionStatuses.Expired))
-            return "The disaster-protection term of the claim is not a paid term that has started.";
-        if (AfterSalesRules.DisasterIneligibility(term, claim.DisasterType, claim.IncidentOccurredAt, request.CreatedAt) is { } ineligible) return ineligible;
-        if (asset is not null && asset.ProjectId != request.ProjectId) return "The item's equipment does not belong to this installation.";
-        if (term.CoverageScope != CoverageScopes.Panel) return null;
-        if (asset is null) return "Per-panel disaster protection covers only its allocated panels: link the item to the damaged panel.";
-        return (await data.ListCoverageAllocationsAsync([term.Id], token)).Any(a => a.InstalledAssetId == asset.Id)
-            ? null
-            : $"{PanelCoverageRules.Describe(asset)} is not covered by the disaster-protection term of this claim.";
     }
 
     /// <summary>
@@ -487,6 +358,9 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             AfterSalesHistory.Notify(data, request.CustomerUserId, "CLAIM_DECIDED",
                 approve ? $"Your disaster-protection claim for {request.RequestNumber} was approved." : $"Your disaster-protection claim for {request.RequestNumber} was rejected: {why}",
                 now, requestId);
+            // 2026-12-14: items waiting for the claim are decided automatically now (disaster protection of the approved claim, or the remaining warranty /
+            // chargeable evaluation after a rejection); the claim assessment itself stays a Manager decision.
+            await AutomaticCoverage.RunAsync(data, diagnosis, request, managerUserId, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
     }
@@ -643,6 +517,19 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.EquipmentOffSite, "The device is in an off-site repair; its data cannot be corrected until it is returned.");
         var manufacturer = Text.Trim(input.Manufacturer, 100) ?? asset.Manufacturer;
         var serial = Text.Trim(input.SerialNumber, 100) ?? asset.SerialNumber;
+        // The signed equipment agreement (2026-12-14): a device of a catalog product keeps that product's manufacturer and model — a correction may only fix
+        // them TO the catalog values (never record another product); serial, position and specifications stay correctable.
+        if (asset.ProductId is { } productId && (await data.GetCatalogProductsAsync([productId], cancellationToken)).TryGetValue(productId, out var catalog))
+        {
+            static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+            var model = Text.Trim(input.Model, 100) ?? asset.Model;
+            var errors = new Dictionary<string, string[]>();
+            if (input.Manufacturer is not null && !Same(manufacturer, catalog.Brand)) errors["manufacturer"] = [$"The manufacturer is the catalog product's ({catalog.Brand})."];
+            if (input.Model is not null && catalog.Model is { Length: > 0 } catalogModel && !Same(model, catalogModel))
+                errors["model"] = [$"The model is the catalog product's ({catalogModel})."];
+            if (errors.Count > 0)
+                return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.ValidationFailed, "The device's product is fixed by the signed contract.", errors);
+        }
         // A lot confirmed by count has no single serial number: devices of a lot are identified when they are replaced, never retyped here.
         if (serial is not null && asset.SerialNumber is null && asset.Quantity > 1)
             return OperationResult<AssetView>.Fail(AfterSalesErrorCodes.ValidationFailed, $"This row confirms {asset.Quantity} units without serial numbers; it cannot carry one serial number.");
@@ -675,8 +562,9 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
     /// <summary>
     /// Records the verified, product-specific activation (start) date of an asset's manufacturer warranty, with the verified document that
     /// proves it and a reason. Only for a duration that comes from the catalog product (never from an unverified legacy value). The end is
-    /// start + catalog months in the business calendar. Recorded once: a correction process is not defined. This makes eligibility a fact;
-    /// it does not decide coverage, which stays refused until the claim handling and payer are approved.
+    /// start + catalog months in the business calendar. Recorded once: a correction process is not defined. This records a verified fact only
+    /// (2026-12-14): it never invents a warranty or decides coverage — the automatic entitlement evaluation decides it when re-run
+    /// (<c>POST /api/manager/after-sales/requests/{id}/entitlement-evaluation</c> or the technician's re-evaluation / next fact).
     /// </summary>
     public async Task<OperationResult<AssetView>> RecordWarrantyActivationAsync(Guid managerUserId, Guid assetId, DateTimeOffset? activatedAt, Guid? evidenceFileId,
         string? reason, CancellationToken cancellationToken)

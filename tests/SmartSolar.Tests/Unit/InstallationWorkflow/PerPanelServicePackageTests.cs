@@ -124,8 +124,8 @@ public sealed class PerPanelServicePackageTests
     }
 
     /// <summary>
-    /// Deposit (cash, Manager-confirmed), paper signed, schedule confirmed, installation started, <paramref name="assets"/> registered (a Manager approves
-    /// the substitution when they differ from the contract), completion reported. Returns the project id.
+    /// Deposit (cash, Manager-confirmed), paper signed, schedule confirmed, installation started, <paramref name="assets"/> registered (they must be exactly the
+    /// signed equipment since 2026-12-14: no substitution), completion reported. Returns the project id.
     /// </summary>
     internal static async Task<Guid> CompletedWithAssetsAsync(World w, Agreed flow, Func<Guid, Guid, IReadOnlyList<AssetInput>> assets)
     {
@@ -139,11 +139,6 @@ public sealed class PerPanelServicePackageTests
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, flow.TechnicianId);
         var registered = await ctx.Installations().RegisterAssetsAsync(flow.TechnicianId, projectId, assets(w.Cart.Catalog.Panel.Id, w.Cart.Catalog.Inverter.Id), None);
         Assert.True(registered.Succeeded, registered.Message);
-        if (registered.Value!.Equipment?.Status == EquipmentComparisonStatuses.ApprovalRequired)
-        {
-            var revision = (await ctx.Installations().GetForManagerAsync(projectId, None)).Value!.Revision;
-            Assert.True((await ctx.Installations().ApproveSubstitutionAsync(flow.Manager.Id, projectId, revision, "Fewer panels fit the roof than quoted", None)).Succeeded);
-        }
         var reported = await ctx.Installations().ReportCompletionAsync(flow.TechnicianId, projectId, "Array and inverter commissioned.", null, None);
         Assert.True(reported.Succeeded, reported.Message);
         return projectId;
@@ -590,8 +585,15 @@ public sealed class PerPanelServicePackageTests
         await using var _ = w.After;
         var ctx = w.Ctx;
         var manager = await ctx.Scheduling.SeedStaffAsync("Reconciliation manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
-        var projectId = await CompletedWithAssetsAsync(w, flow, (panel, inverter) => Serialised(panel, inverter, 9));
+        // 2026-12-14: an installation with fewer panels than signed can no longer be completed, so this is the HISTORICAL case — a project handed over
+        // with 9 of 10 panels before the signed-equipment rule (the completion refusal itself is SerialBatchRegistrationTests); the handed-over state is reproduced
+        // in the database.
+        var projectId = await CompletedWithAssetsAsync(w, flow, (panel, inverter) => Serialised(panel, inverter, 10));
         await AcceptAsync(ctx, flow, projectId);
+        var removed = await ctx.Db.InstalledAssets.FirstAsync(a => a.ProjectId == projectId && a.AssetType == AssetTypes.Panel);
+        ctx.Db.InstalledAssets.Remove(removed);
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
         await PayCashAsync(ctx, flow, 2);
         ctx.Db.ChangeTracker.Clear();
 

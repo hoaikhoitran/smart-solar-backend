@@ -74,7 +74,9 @@ public sealed class SameVisitRepairTests
 
         // Act / Assert: the conditions are checked, and the Manager cannot book another visit while the technician waits.
         Assert.Equal(AfterSalesErrorCodes.PartsUnavailable, (await tech.ContinueWithRepairAsync(h.TechnicianId, visitId, 60, partsAvailable: false, None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.RepairTimeInsufficient, (await tech.ContinueWithRepairAsync(h.TechnicianId, visitId, 240, partsAvailable: true, None)).ErrorCode);
+        // 2026-12-14: no estimated repair time is asked for; the time is insufficient once the interval reserved for the visit has ended.
+        ctx.Clock.Now = Later(3, 12).ToUniversalTime();
+        Assert.Equal(AfterSalesErrorCodes.RepairTimeInsufficient, (await tech.ContinueWithRepairAsync(h.TechnicianId, visitId, null, partsAvailable: true, None)).ErrorCode);
         var waiting = (await ctx.Manager().GetAsync(requestId, None)).Value!;
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, requestId,
             new ScheduleVisitInput(h.TechnicianId, Later(6), null, null, waiting.Revision), None)).ErrorCode);

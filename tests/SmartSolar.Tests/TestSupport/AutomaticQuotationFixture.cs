@@ -41,6 +41,8 @@ public static class AutomaticQuotationFixture
         product.Name = name;
         product.Unit = unit;
         product.UnitPrice = price;
+        // A realistic catalog identity: an installed device must carry its catalog product's manufacturer and model (2026-12-14).
+        if (type == ProductTypes.Inverter) (product.Brand, product.Model) = ("Huawei", "SUN2000");
         return product;
     }
 

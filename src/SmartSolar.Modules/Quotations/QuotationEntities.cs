@@ -216,6 +216,8 @@ public static class QuotationEventTypes
 public static class QuotationErrorCodes
 {
     public const string NotFound = "QUOTATION_NOT_FOUND";
+    /// <summary>An installation quotation without any catalog physical equipment line (panel, inverter, battery, meter) cannot be issued (409).</summary>
+    public const string EquipmentRequired = "QUOTATION_EQUIPMENT_REQUIRED";
     public const string SurveyNotCompleted = "QUOTATION_SURVEY_NOT_COMPLETED";
     public const string DraftExists = "QUOTATION_DRAFT_EXISTS";
     public const string ActiveExists = "QUOTATION_ACTIVE_EXISTS";

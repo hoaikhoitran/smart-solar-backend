@@ -136,7 +136,7 @@ public sealed class SerialBatchRegistrationTests
         // 8 registered, 5 more would make 13 > 12 contracted.
         var over = await installs.RegisterSerialBatchAsync(tech, projectId, Range(panel, "PANEL", "JK", "009", "013"), None);
         Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, over.ErrorCode);
-        Assert.Contains("Authorized 12, already registered 8, requested 5.", ((Dictionary<string, string[]>)over.Details!).Single().Value[0]);
+        Assert.Contains("contracted 12, already registered 8, requested 5.", ((Dictionary<string, string[]>)over.Details!).Single().Value[0]);
         Assert.Equal(8, (await PanelsAsync(ctx, projectId)).Count);
         // The remaining 4 fit exactly.
         Assert.True((await installs.RegisterSerialBatchAsync(tech, projectId, Range(panel, "PANEL", "JK", "009", "012"), None)).Succeeded);
@@ -185,12 +185,14 @@ public sealed class SerialBatchRegistrationTests
                  })
             Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, refused.ErrorCode);
         Assert.Equal(12, (await PanelsAsync(ctx, projectId)).Count);
-        // Other equipment types have no contracted quantity and are not limited here.
-        Assert.True((await installs.RegisterAssetsAsync(tech, projectId, [new AssetInput("METER", null, "EVN", "M1", "MTR-1", null, null)], None)).Succeeded);
+        // 2026-12-14: a meter is tracked equipment too, and this contract lists none; untracked equipment (OTHER) is not limited here.
+        Assert.Equal(InstallationErrorCodes.EquipmentNotContracted,
+            (await installs.RegisterAssetsAsync(tech, projectId, [new AssetInput("METER", null, "EVN", "M1", "MTR-1", null, null)], None)).ErrorCode);
+        Assert.True((await installs.RegisterAssetsAsync(tech, projectId, [new AssetInput("OTHER", null, "EVN", "Isolator", "ISO-1", null, null)], None)).Succeeded);
     }
 
     [Fact]
-    public async Task A_different_product_stays_a_pending_difference_within_the_total_and_blocks_completion_until_a_manager_approves()
+    public async Task A_different_product_is_refused_by_a_serial_batch_and_the_completion_needs_the_contracted_units()
     {
         var (ctx, paid, projectId, tech, _, panel, inverter) = await StartedAsync();
         await using var _ = ctx;
@@ -198,51 +200,50 @@ public sealed class SerialBatchRegistrationTests
         var installs = ctx.Installations();
         var other = await OtherPanelAsync(ctx, panel);
 
-        // 10 contracted + 2 of another product = 12: registered, but pending (not valid installed equipment until approved).
+        // 10 contracted panels, then 2 of another catalog product: the batch is refused (2026-12-14, no substitution) and nothing of it is stored.
         Assert.True((await installs.RegisterSerialBatchAsync(tech, projectId, Range(panel, "PANEL", "JK", "01", "10"), None)).Succeeded);
-        var pending = await installs.RegisterSerialBatchAsync(tech, projectId, List(other, "PANEL", "TR-1", "TR-2"), None);
-        Assert.True(pending.Succeeded, pending.Message);
+        var refused = await installs.RegisterSerialBatchAsync(tech, projectId, List(other, "PANEL", "TR-1", "TR-2"), None);
+        Assert.Equal(InstallationErrorCodes.EquipmentNotContracted, refused.ErrorCode);
+        Assert.Equal(0, await ctx.Db.InstalledAssets.CountAsync(a => a.ProjectId == projectId && a.ProductId == other.Id));
         Assert.True((await installs.RegisterAssetsAsync(tech, projectId, [InstallationLotRegistrationTests.Serialised(inverter, "INVERTER", "INV-S")], None)).Succeeded);
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, (await installs.GetForTechnicianAsync(tech, projectId, None)).Value!.Equipment!.Status);
-        // A 13th unit of the other product is refused like any other: a substitution replaces units, it never adds to them.
-        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await installs.RegisterSerialBatchAsync(tech, projectId, List(other, "PANEL", "TR-3"), None)).ErrorCode);
-        // Unapproved equipment cannot satisfy the completion.
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).ErrorCode);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, (await installs.GetForTechnicianAsync(tech, projectId, None)).Value!.Equipment!.Status);
+        // 10 of 12 contracted panels cannot be completed.
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).ErrorCode);
 
-        var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
-        Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Two Trina panels replace two Jinko out of stock", None)).Succeeded);
+        // The two missing contracted panels complete the signed equipment; the contract and its money never changed.
+        Assert.True((await installs.RegisterSerialBatchAsync(tech, projectId, Range(panel, "PANEL", "JK", "11", "12"), None)).Succeeded);
         Assert.True((await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).Succeeded);
-        // The contract and its money never change because of the substitution.
         var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == paid.ContractId);
         Assert.Equal(12m, await ctx.Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == contract.QuotationId && l.ProductId == panel.Id).SumAsync(l => l.Quantity));
     }
 
     [Fact]
-    public async Task The_quantity_is_validated_again_at_substitution_approval_and_at_completion()
+    public async Task The_quantity_is_validated_again_at_completion_when_a_count_was_raised_outside_registration()
     {
-        var (ctx, paid, projectId, tech, _, panel, inverter) = await StartedAsync();
+        var (ctx, _, projectId, tech, _, panel, inverter) = await StartedAsync();
         await using var _ = ctx;
         await AddCompletionEvidenceAsync(ctx, projectId, tech);
         var installs = ctx.Installations();
-        var other = await OtherPanelAsync(ctx, panel);
+        Assert.True((await installs.RegisterSerialBatchAsync(tech, projectId, Range(panel, "PANEL", "JK", "01", "11"), None)).Succeeded);
         Assert.True((await installs.RegisterAssetsAsync(tech, projectId,
-            [InstallationLotRegistrationTests.Lot(panel, "PANEL", 11), InstallationLotRegistrationTests.Lot(other, "PANEL", 1), InstallationLotRegistrationTests.Serialised(inverter, "INVERTER", "INV-Q")], None)).Succeeded);
-        // A count raised outside registration (e.g. a legacy row or a corrected lot): the approval and the completion both refuse it.
-        await ctx.Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.ProductId == other.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.Quantity, 3));
-        var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
-        var approval = await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Mixed brands", None);
-        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, approval.ErrorCode);
-        Assert.Contains("Authorized 12, already registered 14", System.Text.Json.JsonSerializer.Serialize(approval.Details));
-        Assert.Equal(0, await ctx.Db.EquipmentSubstitutions.CountAsync(s => s.ProjectId == projectId));
+            [InstallationLotRegistrationTests.Lot(panel, "PANEL", 1), InstallationLotRegistrationTests.Serialised(inverter, "INVERTER", "INV-Q")], None)).Succeeded);
+        var raised = (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.ProjectId == projectId && a.ProductId == panel.Id && a.SerialNumber == null)).Id;
 
-        // Back to 1: approved; then raised again behind the approval: the completion refuses it.
-        await ctx.Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.ProductId == other.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.Quantity, 1));
-        revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
-        Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Mixed brands", None)).Succeeded);
-        await ctx.Db.InstalledAssets.Where(a => a.ProjectId == projectId && a.ProductId == panel.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.Quantity, 12));
+        // A count raised outside registration (a legacy lot): the completion refuses it and a further unit is refused at registration.
+        await ctx.Db.InstalledAssets.Where(a => a.Id == raised).ExecuteUpdateAsync(u => u.SetProperty(a => a.Quantity, 3));
         var completion = await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None);
-        Assert.Contains(completion.ErrorCode, new[] { InstallationErrorCodes.AssetQuantityExceeded, InstallationErrorCodes.SubstitutionApprovalRequired });
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, completion.ErrorCode);
+        Assert.Contains("\"InstalledQuantity\":14", System.Text.Json.JsonSerializer.Serialize(completion.Details));
+        var more = await installs.RegisterSerialBatchAsync(tech, projectId, List(panel, "PANEL", "JK-13"), None);
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, more.ErrorCode);
+        Assert.Contains("contracted 12, already registered 14, requested 1.", System.Text.Json.JsonSerializer.Serialize(more.Details));
         Assert.Equal(InstallationStatuses.InProgress, (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Status);
+
+        // Back to the contracted count, the lot identified by its serial (owner serial rule 2026-12-08): the completion goes through.
+        await ctx.Db.InstalledAssets.Where(a => a.Id == raised).ExecuteUpdateAsync(u => u.SetProperty(a => a.Quantity, 1));
+        Assert.Equal(InstallationErrorCodes.SerialsRequired, (await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).ErrorCode);
+        await InstallationLotRegistrationTests.SerialiseLotsAsync(ctx, projectId, tech);
+        Assert.True((await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).Succeeded);
     }
 
     [Fact]

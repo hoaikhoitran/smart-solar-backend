@@ -188,9 +188,10 @@ public sealed class PostgresIntegrityHardeningTests
         Assert.True((await ctx.Installations().StartProjectAsync(second.TechnicianId, secondProject, None)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, secondProject, second.TechnicianId);
         Assert.True((await ctx.Installations().RegisterAssetsAsync(second.TechnicianId, secondProject,
-            PerPanelServicePackageTests.Serialised(w2.Cart.Catalog.Panel.Id, w2.Cart.Catalog.Inverter.Id, 9), None, "hardening-key-0001")).Succeeded);
-        var revision = (await ctx.Installations().GetForManagerAsync(secondProject, None)).Value!.Revision;
-        Assert.True((await ctx.Installations().ApproveSubstitutionAsync(second.Manager.Id, secondProject, revision, "One panel short", None)).Succeeded);
+            PerPanelServicePackageTests.Serialised(w2.Cart.Catalog.Panel.Id, w2.Cart.Catalog.Inverter.Id, 10), None, "hardening-key-0001")).Succeeded);
+        // The equipment-substitution table keeps its historical rows (approvals made before 2026-12-14, history only): one is seeded for the data shape.
+        var fingerprint = (await ctx.Installations().GetForManagerAsync(secondProject, None)).Value!.Equipment!.Fingerprint;
+        await HistoricalSubstitution.SeedAsync(ctx, secondProject, second.Manager.Id, fingerprint, "One panel short (historical)");
         Assert.True((await ctx.Installations().ReportCompletionAsync(second.TechnicianId, secondProject, "Done", null, None)).Succeeded);
         await PaymentPlanFlow.AcceptAsync(ctx, second, secondProject);
         var online = await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Customer, second.CustomerId, second.ContractId, 2, "ONLINE", None);

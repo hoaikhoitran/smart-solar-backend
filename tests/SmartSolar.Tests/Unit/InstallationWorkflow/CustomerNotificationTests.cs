@@ -157,8 +157,9 @@ public sealed class CustomerNotificationTests
     }
 
     [Fact]
-    public async Task A_manager_approved_equipment_substitution_informs_the_customer_without_asking_anything()
+    public async Task An_equipment_difference_is_corrected_by_SmartSolar_and_never_produces_a_substitution_notice_for_the_customer()
     {
+        // 2026-12-14: post-signing substitution was removed. EQUIPMENT_SUBSTITUTION_RECORDED stays a history type only: nothing creates it any more.
         var ctx = InstallationWorkflowTestContext.Create();
         await using var _ = ctx;
         var (paid, project, tech, _) = await InstallationTests.ScheduledAsync(ctx);
@@ -168,16 +169,19 @@ public sealed class CustomerNotificationTests
         var quotationId = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == project.ContractId)).QuotationId;
         var lines = await ctx.Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId).ToListAsync();
         var panel = lines.Single(l => l.Quantity == 12m).ProductId!.Value;
+        var inverterId = lines.Single(l => l.Quantity == 1m).ProductId!.Value;
+        var inverter = await ctx.Db.Products.AsNoTracking().SingleAsync(p => p.Id == inverterId);
         var otherInverter = await QuotationTests.InverterAsync(ctx, "SUN-OTHER", 14_000_000m);
-        var assets = Enumerable.Range(1, 12).Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"SUB-PNL-{i:00}", null, null))
-            .Append(new AssetInput("INVERTER", otherInverter.Id, "Huawei", "SUN-OTHER", "SUB-INV-01", null, null)).ToList();
-        Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, assets, None)).Succeeded);
-        var staff = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-        Assert.Empty(await OfAsync(ctx, paid.CustomerId, CustomerNotificationTypes.EquipmentSubstitutionRecorded));
 
-        var approved = await installs.ApproveSubstitutionAsync(paid.ManagerId, project.ProjectId, staff.Revision, "Contracted model out of stock; same rating", None);
-        Assert.True(approved.Succeeded, approved.Message);
-        Assert.Contains("out of stock", Assert.Single(await OfAsync(ctx, paid.CustomerId, CustomerNotificationTypes.EquipmentSubstitutionRecorded)).Message);
+        // Another inverter model is refused; 11 of 12 panels is a mismatch that blocks the completion report.
+        Assert.Equal(InstallationErrorCodes.EquipmentNotContracted, (await installs.RegisterAssetsAsync(tech, project.ProjectId,
+            [new AssetInput("INVERTER", otherInverter.Id, "Huawei", "SUN-OTHER", "SUB-INV-01", null, null)], None)).ErrorCode);
+        Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, Enumerable.Range(1, 11)
+            .Select(i => new AssetInput("PANEL", panel, "Jinko", "Tiger Neo", $"SUB-PNL-{i:00}", null, null))
+            .Append(new AssetInput("INVERTER", inverter.Id, inverter.Brand!, inverter.Model!, "SUB-INV-02", null, null)).ToList(), None)).Succeeded);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Installed", null, None)).ErrorCode);
+
+        Assert.Empty(await OfAsync(ctx, paid.CustomerId, CustomerNotificationTypes.EquipmentSubstitutionRecorded));
         Assert.Equal(0, await ctx.Db.AfterSalesNotifications.AsNoTracking().CountAsync(n => n.Type == "EQUIPMENT_SUBSTITUTION_APPROVAL_REQUIRED"));
     }
 }

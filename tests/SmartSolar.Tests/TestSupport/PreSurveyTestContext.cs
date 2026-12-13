@@ -255,8 +255,7 @@ public sealed class PreSurveyTestContext : IAsyncDisposable
     {
         Id = Guid.NewGuid(),
         UserId = userId,
-        CustomerType = CustomerType.Business,
-        CompanyName = "Existing Company"
+        Note = "Existing customer"
     };
 
     public static PropertySite NewPropertySite(

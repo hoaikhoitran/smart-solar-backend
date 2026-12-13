@@ -377,16 +377,23 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         Assert.True((await installs.StartProjectAsync(leader, projectId, None)).Succeeded);
         await InstallationTests.AddCompletionEvidenceAsync(ctx, projectId, leader);
         Assert.True((await InstallationTests.RegisterPanelAndInverterAsync(ctx, projectId, leader)).Succeeded);
-        var catalogPanel = await ctx.ProductAsync("PG-ASSET-PNL", 2_000_000m);
-        // Owner rule 2026-12-08: a substitute replaces a contracted unit, never adds one — one contracted panel is removed first (existing correction).
-        var contractedPanel = (await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == "PANEL").OrderBy(a => a.SerialNumber).FirstAsync()).Id;
+        // A damaged contracted panel is replaced on site by another unit of the same contracted product (a different serial is fine; another product is
+        // refused since 2026-12-14): the existing removal, then the registration of the new unit.
+        var contracted = await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == "PANEL").OrderBy(a => a.SerialNumber).FirstAsync();
+        var panelProduct = await ctx.Db.Products.AsNoTracking().SingleAsync(p => p.Id == contracted.ProductId);
         var beforeRemoval = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).Revision;
-        Assert.True((await installs.RemoveAssetAsync(leader, projectId, contractedPanel, beforeRemoval, "Replaced on site by another catalog panel", None)).Succeeded);
+        Assert.True((await installs.RemoveAssetAsync(leader, projectId, contracted.Id, beforeRemoval, "Damaged during mounting, replaced by another unit", None)).Succeeded);
         Assert.True((await installs.RegisterAssetsAsync(leader, projectId,
-            [new AssetInput("PANEL", catalogPanel.Id, "Jinko", "Tiger Neo 550", "JK-CATALOG-001", "R2-C1", null)], None)).Succeeded);
-        // The different, uncontracted panel is a substitution: the Manager's internal approval before the report, then the internal acceptance.
-        var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
-        Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Extra panel agreed on site", None)).Succeeded);
+            [new AssetInput("PANEL", panelProduct.Id, panelProduct.Brand!, panelProduct.Model!, "JK-CATALOG-001", "R2-C1", null)], None)).Succeeded);
+        // The equipment-substitution tables keep historical rows (approvals made before 2026-12-14, history only): one is seeded for the data shape.
+        var fingerprint = (await installs.GetForManagerAsync(projectId, None)).Value!.Equipment!.Fingerprint;
+        var historical = await HistoricalSubstitution.SeedAsync(ctx, projectId, paid.ManagerId, fingerprint, "Extra panel agreed on site (historical)");
+        ctx.Db.EquipmentSubstitutionItems.Add(new EquipmentSubstitutionItem
+        {
+            Id = Guid.NewGuid(), SubstitutionId = historical.Id, ProductId = panelProduct.Id, ProductType = "SOLAR_PANEL", Name = panelProduct.Name, ContractedQuantity = 12m, InstalledQuantity = 12,
+        });
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
         Assert.True((await installs.ReportCompletionAsync(leader, projectId, "All panels installed.", null, None)).Succeeded);
         var accepted = await InternalAcceptance.AcceptAsync(ctx, projectId, paid.ManagerId);
         Assert.True(accepted.Succeeded, accepted.Message);

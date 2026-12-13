@@ -19,7 +19,9 @@ public sealed record InstallationSiteInfo(Guid PropertySiteId, string PropertyNa
     decimal? Latitude, decimal? Longitude, string CustomerName, string? CustomerPhone);
 
 /// <summary>The catalog facts an installed asset is checked against.</summary>
-public sealed record AssetCatalogProduct(Guid ProductId, string ProductType, int? WarrantyMonths);
+/// <param name="Brand">The catalog manufacturer (brand) the installed device must carry (2026-12-14).</param>
+/// <param name="Model">The catalog model, when the catalog states one.</param>
+public sealed record AssetCatalogProduct(Guid ProductId, string ProductType, int? WarrantyMonths, string? Brand = null, string? Model = null);
 
 /// <summary>A SOLAR_PANEL or INVERTER product and its quantity in the contract's accepted quotation.</summary>
 public sealed record ContractedEquipment(Guid ProductId, string ProductType, string Name, decimal Quantity);

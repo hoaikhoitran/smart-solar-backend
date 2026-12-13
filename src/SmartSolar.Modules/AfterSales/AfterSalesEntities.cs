@@ -980,4 +980,16 @@ public static class AfterSalesErrorCodes
     public const string CoveredComponentCharged = "AFTER_SALES_COVERED_COMPONENT_CHARGED";
     /// <summary>The actor does not hold the role this decision belongs to (403).</summary>
     public const string RoleNotAuthorized = "FORBIDDEN";
+    /// <summary>
+    /// 2026-12-14: a structured item with a contractual snapshot is decided by the backend from the technician's facts; a Manager coverage decision is only
+    /// for legacy records (no snapshot / unstructured items) (409).
+    /// </summary>
+    public const string CoverageDecidedAutomatically = "AFTER_SALES_COVERAGE_DECIDED_AUTOMATICALLY";
+    /// <summary>The free-replacement entitlement was finalized when the failed repair was recorded: its facts no longer change (409).</summary>
+    public const string ReplacementEntitlementFinalized = "AFTER_SALES_REPLACEMENT_ENTITLEMENT_FINALIZED";
+    /// <summary>The replacement product is not the same type of equipment as the replaced device, or not the catalog product typed (409).</summary>
+    public const string ReplacementProductIncompatible = "AFTER_SALES_REPLACEMENT_PRODUCT_INCOMPATIBLE";
+    /// <summary>A free replacement is the original device's catalog product, which cannot be identified (no product on the asset) or is no longer in the
+    /// catalog: blocked and reported, never substituted (409; details.reason ORIGINAL_PRODUCT_UNKNOWN / ORIGINAL_PRODUCT_UNAVAILABLE).</summary>
+    public const string ReplacementProductBlocked = "AFTER_SALES_REPLACEMENT_PRODUCT_BLOCKED";
 }

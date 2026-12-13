@@ -35,9 +35,7 @@ public sealed class ServiceCustomerHandlers(
         var endsAt = WarrantyEnd(installation);
         // Each device with its serial; a device away for off-site repair shows UNDER_REPAIR and its label (Đang bảo hành / Đang sửa chữa).
         var assets = await views.AssetsWithOffSiteAsync(await data.ListAssetsAsync(projectId, false, cancellationToken), cancellationToken);
-        var subscriptions = new List<SubscriptionView>();
-        foreach (var s in await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken))
-            subscriptions.Add(await views.SubscriptionAsync(s, cancellationToken));
+        var subscriptions = await views.SubscriptionsAsync(await data.ListSubscriptionsForContractAsync(installation.ContractId, false, cancellationToken), cancellationToken);
         var underWarranty = endsAt is { } end && end > time.GetUtcNow();
         var status = installation.HandoverAt is null ? InstallationWarrantyStatuses.NotHandedOver
             : installation.WarrantyMonths is null ? InstallationWarrantyStatuses.NotRecorded
@@ -190,7 +188,7 @@ public sealed class ServiceCustomerHandlers(
     }
 
     public async Task<IReadOnlyList<ServiceRequestSummary>> ListAsync(Guid customerUserId, CancellationToken cancellationToken)
-        => (await data.ListRequestsAsync(new RequestFilter(CustomerUserId: customerUserId), cancellationToken)).Select(views.Summary).ToList();
+        => (await views.SummariesAsync(await data.ListRequestsAsync(new RequestFilter(CustomerUserId: customerUserId), cancellationToken), cancellationToken)).ToList();
 
     public async Task<OperationResult<ServiceRequestView>> GetAsync(Guid customerUserId, Guid requestId, CancellationToken cancellationToken)
         => await OwnedAsync(customerUserId, requestId, cancellationToken) is { } request
@@ -624,7 +622,7 @@ public sealed class ServiceCustomerHandlers(
     public async Task<Common.Paging.PagedResult<ServiceRequestSummary>> PageAsync(Guid customerUserId, Common.Paging.PageRequest page, CancellationToken cancellationToken)
     {
         var (rows, total) = await data.PageRequestsAsync(new RequestFilter(CustomerUserId: customerUserId), page.Skip, page.PageSize, cancellationToken);
-        return page.Result(rows.Select(views.Summary).ToList(), total);
+        return page.Result((await views.SummariesAsync(rows, cancellationToken)).ToList(), total);
     }
 
     /// <summary>

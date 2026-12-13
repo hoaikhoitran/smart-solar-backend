@@ -74,9 +74,11 @@ public sealed partial class InstallationHandlers
             if (decision == CustomerAcceptanceDecisions.Accept)
             {
                 // No paperwork gate (2026-12-12): the legal-document checklist was retired; older checklist rows are history only.
-                if (await EquipmentComparisonAsync(p, token) is { Status: EquipmentComparisonStatuses.ApprovalRequired } comparison)
-                    return OperationResult<bool>.Fail(InstallationErrorCodes.SubstitutionApprovalRequired,
-                        "The installed equipment differs from the contract and SmartSolar has not approved the difference yet.", new { differences = comparison.Differences });
+                // Re-checked at acceptance: the handover is exactly the contracted equipment (a historical substitution approval authorizes nothing).
+                if (await SignedEquipmentDifferencesAsync(p, token) is { Count: > 0 } differences)
+                    return OperationResult<bool>.Fail(InstallationErrorCodes.ContractedEquipmentMismatch,
+                        "The installed equipment is not exactly the contracted equipment; SmartSolar corrects the installation before the handover.",
+                        new { differences });
                 pending.Decision = AcceptanceDecisions.Accepted;
                 p.Status = InstallationStatuses.Completed;
                 p.CompletedAt = now;

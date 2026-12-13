@@ -607,13 +607,14 @@ public sealed class InstallationTests
         Assert.Equal(CommonErrorCodes.ValidationFailed, (await installs.ReportCompletionAsync(tech, project.ProjectId, new string('x', 8001), null, None)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.EvidenceRequired, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
         await AddCompletionEvidenceAsync(ctx, project.ProjectId, tech);
-        Assert.Equal(InstallationErrorCodes.AssetsRequired, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
+        // 2026-12-14: the contract lists catalog equipment, so the completion is checked against exactly that equipment (nothing installed = a mismatch).
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
         Assert.Equal(InstallationErrorCodes.AssetProductInvalid,
             (await installs.RegisterAssetsAsync(tech, project.ProjectId, [new AssetInput("PANEL", null, "Jinko", "Tiger Neo", "ONLY-PANEL", null, null)], None)).ErrorCode);
         var quotationId = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == project.ContractId)).QuotationId;
         var contractedPanel = (await ctx.Db.QuotationLines.AsNoTracking().SingleAsync(l => l.QuotationId == quotationId && l.Quantity == 12m)).ProductId;
         Assert.True((await installs.RegisterAssetsAsync(tech, project.ProjectId, [new AssetInput("PANEL", contractedPanel, "Jinko", "Tiger Neo", "ONLY-PANEL", null, null)], None)).Succeeded);
-        Assert.Equal(InstallationErrorCodes.AssetsRequired, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, (await installs.ReportCompletionAsync(tech, project.ProjectId, "Done", null, None)).ErrorCode);
 
         // Owner rule 2026-12-08: 1 + 12 panels would exceed the 12 authorized; the single panel is removed first (existing correction), then the set fits.
         Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await RegisterPanelAndInverterAsync(ctx, project.ProjectId, tech)).ErrorCode);
@@ -627,11 +628,10 @@ public sealed class InstallationTests
         Assert.Equal(CommonErrorCodes.ValidationFailed, (await installs.RegisterAssetsAsync(tech, project.ProjectId,
             [new AssetInput("ROOF", null, "X", "Y", "Z", null, 12)], None)).ErrorCode);
 
-        // D-05 (owner rule 2026-12-08): an extra panel can no longer be registered, so the installation matches the contract and needs no substitution approval.
-        var manager = (await ctx.Db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == project.ProjectId)).ManagerUserId!.Value;
-        var revision = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Revision;
-        Assert.Equal(InstallationErrorCodes.ReasonRequired, (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, revision, " ", None)).ErrorCode);
-        Assert.Equal(InstallationErrorCodes.NoSubstitution, (await installs.ApproveSubstitutionAsync(manager, project.ProjectId, revision, "One spare panel", None)).ErrorCode);
+        // D-05 (2026-12-14): the installation is exactly the signed contract; an extra panel or a device the contract does not list cannot be added.
+        Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, (await installs.RegisterAssetsAsync(tech, project.ProjectId,
+            [new AssetInput("PANEL", contractedPanel, "Jinko", "Tiger Neo", "SPARE-PANEL", null, null)], None)).ErrorCode);
+        Assert.Equal(EquipmentComparisonStatuses.Matches, (await installs.GetForManagerAsync(project.ProjectId, None)).Value!.Equipment!.Status);
 
         var reported = (await installs.ReportCompletionAsync(tech, project.ProjectId, "All panels installed and commissioned.", null, None)).Value!;
         Assert.Equal(InstallationStatuses.PendingCustomerAcceptance, reported.Status);

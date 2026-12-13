@@ -51,8 +51,9 @@ public sealed class InstallationLotRegistrationTests
     }
 
     /// <summary>
-    /// Completion under the owner's serial rule (2026-12-08): the report is first refused while lots remain (asserted), the lots are replaced by serials, a
-    /// substitution approval superseded by that replacement is renewed by the Manager (same equipment), then the report succeeds.
+    /// Completion under the owner's serial rule (2026-12-08): the report is first refused while lots remain (asserted), the lots are replaced by serials of the
+    /// same contracted products, which still match the signed contract (2026-12-14: there is no substitution approval), then the report succeeds.
+    /// <paramref name="managerUserId"/> is unused since the approval was removed; kept so the callers read unchanged.
     /// </summary>
     internal static async Task<OperationResult<InstallationTechnicianView>> CompleteWithSerialsAsync(InstallationWorkflowTestContext ctx, Guid projectId, Guid technician,
         Guid managerUserId, string report)
@@ -60,8 +61,7 @@ public sealed class InstallationLotRegistrationTests
         Assert.Equal(InstallationErrorCodes.SerialsRequired, (await ctx.Installations().ReportCompletionAsync(technician, projectId, report, null, None)).ErrorCode);
         await SerialiseLotsAsync(ctx, projectId, technician);
         var staff = (await ctx.Installations().GetForManagerAsync(projectId, None)).Value!;
-        if (staff.Equipment?.Status == EquipmentComparisonStatuses.ApprovalRequired)
-            Assert.True((await ctx.Installations().ApproveSubstitutionAsync(managerUserId, projectId, staff.Revision, "Same equipment, now registered with serials", None)).Succeeded);
+        Assert.NotEqual(EquipmentComparisonStatuses.Mismatch, staff.Equipment?.Status);
         var completed = await ctx.Installations().ReportCompletionAsync(technician, projectId, report, null, None);
         Assert.True(completed.Succeeded, completed.Message);
         return completed;
@@ -192,20 +192,18 @@ public sealed class InstallationLotRegistrationTests
 
         // 11 of 12 panels confirmed: the comparison shows the shortfall in units and the report is blocked exactly as for serialised assets.
         var registered = (await installs.RegisterAssetsAsync(tech, projectId, [Lot(panel, "PANEL", 11), Serialised(inverter, "INVERTER", "HW-SHORT-01")], None)).Value!;
-        Assert.Equal(EquipmentComparisonStatuses.ApprovalRequired, registered.Equipment!.Status);
+        Assert.Equal(EquipmentComparisonStatuses.Mismatch, registered.Equipment!.Status);
         var difference = Assert.Single(registered.Equipment.Differences);
         Assert.Equal((panel.Id, 12m, 11), (difference.ProductId, difference.ContractedQuantity, difference.InstalledQuantity));
         var blocked = await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None);
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, blocked.ErrorCode);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, blocked.ErrorCode);
         Assert.Contains("\"InstalledQuantity\":11", JsonSerializer.Serialize(blocked.Details));
 
-        // A Manager approval of the 11/12 comparison is superseded when the last panel is registered (here with its serial): the count then matches.
-        var revision = (await installs.GetForManagerAsync(projectId, None)).Value!.Revision;
-        Assert.True((await installs.ApproveSubstitutionAsync(paid.ManagerId, projectId, revision, "Panel damaged in transport", None)).Succeeded);
+        // Registering the last contracted panel (here with its serial) makes the count match; no approval exists or is needed.
         var completed = (await installs.RegisterAssetsAsync(tech, projectId, [Serialised(panel, "PANEL", "JK-LAST-12")], None)).Value!;
         Assert.Equal(EquipmentComparisonStatuses.Matches, completed.Equipment!.Status);
         Assert.Equal(12, completed.Assets.Where(a => a.AssetType == "PANEL").Sum(a => a.Quantity));
-        Assert.Equal(EquipmentSubstitutionStatuses.Superseded, (await ctx.Db.EquipmentSubstitutions.AsNoTracking().SingleAsync(s => s.ProjectId == projectId)).Status);
+        Assert.False(await ctx.Db.EquipmentSubstitutions.AnyAsync(s => s.ProjectId == projectId));
         // Owner rule 2026-12-08: the 11 units confirmed by count still need their serials before the completion.
         Assert.Equal(InstallationErrorCodes.SerialsRequired, (await installs.ReportCompletionAsync(tech, projectId, "Installed", null, None)).ErrorCode);
         await SerialiseLotsAsync(ctx, projectId, tech);
@@ -219,7 +217,7 @@ public sealed class InstallationLotRegistrationTests
         var (panel2, inverter2) = await ContractedAsync(ctx2, project2.ContractId);
         var over = await ctx2.Installations().RegisterAssetsAsync(tech2, project2.ProjectId, [Lot(panel2, "PANEL", 13), Serialised(inverter2, "INVERTER", "HW-OVER-01")], None);
         Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, over.ErrorCode);
-        Assert.Contains("Authorized 12, already registered 0, requested 13.", System.Text.Json.JsonSerializer.Serialize(over.Details));
+        Assert.Contains("contracted 12, already registered 0, requested 13.", System.Text.Json.JsonSerializer.Serialize(over.Details));
         Assert.Equal(0, await ctx2.Db.InstalledAssets.CountAsync(a => a.ProjectId == project2.ProjectId));
     }
 
@@ -256,8 +254,17 @@ public sealed class InstallationLotRegistrationTests
         var (ctx, _, projectId, contractId, tech, _) = await StartedAsync();
         await using var _ = ctx;
         var installs = ctx.Installations();
-        var (panel, _) = await ContractedAsync(ctx, contractId);
+        var (panel, inverter) = await ContractedAsync(ctx, contractId);
 
+        // A contract with signed catalog equipment: nothing installed is a difference from the contract for every contracted product (installed 0).
+        var unsigned = await installs.ReportCompletionAsync(tech, projectId, "Done", null, None);
+        Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch, unsigned.ErrorCode);
+        var details = JsonSerializer.Serialize(unsigned.Details);
+        Assert.Contains(panel.Id.ToString(), details);
+        Assert.Contains(inverter.Id.ToString(), details);
+
+        // A historical contract without catalog equipment lines: the generic rule names the missing types (nothing else can be validated).
+        await HistoricalContract.WithoutCatalogEquipmentAsync(ctx, contractId);
         var nothing = await installs.ReportCompletionAsync(tech, projectId, "Done", null, None);
         Assert.Equal(InstallationErrorCodes.AssetsRequired, nothing.ErrorCode);
         Assert.Equal(409, OperationResultControllerBase.StatusFor(nothing.ErrorCode!));
@@ -269,11 +276,10 @@ public sealed class InstallationLotRegistrationTests
         Assert.Contains("\"missing\":[\"INVERTER\"]", JsonSerializer.Serialize(noInverter.Details));
         Assert.True((await installs.GetForTechnicianAsync(tech, projectId, None)).Value!.RequiresPanelAndInverterAssets);
 
-        // The requirement is a configuration: switched off, the view says so and the report (12 panels, contracted inverter still missing →
-        // a substitution) proceeds to the substitution rule instead.
+        // The requirement is a configuration: switched off, the view says so and the report proceeds to the next rule (the lot still needs serials).
         ctx.InstallationOptions.RequirePanelAndInverterAssets = false;
         var relaxed = ctx.Installations();
         Assert.False((await relaxed.GetForTechnicianAsync(tech, projectId, None)).Value!.RequiresPanelAndInverterAssets);
-        Assert.Equal(InstallationErrorCodes.SubstitutionApprovalRequired, (await relaxed.ReportCompletionAsync(tech, projectId, "Done", null, None)).ErrorCode);
+        Assert.Equal(InstallationErrorCodes.SerialsRequired, (await relaxed.ReportCompletionAsync(tech, projectId, "Done", null, None)).ErrorCode);
     }
 }

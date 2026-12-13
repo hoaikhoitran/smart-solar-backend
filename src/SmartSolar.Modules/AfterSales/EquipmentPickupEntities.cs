@@ -221,11 +221,13 @@ public static class OffSiteLabels
 /// <summary>Why a started replacement is not approved yet (derived, not stored).</summary>
 public static class ReplacementBlockers
 {
-    /// <summary>Warranty-covered: waiting for the Manager to record and approve the actual replacement device.</summary>
+    /// <summary>Free replacement entitled (decided by the backend): waiting for the Manager to register the physical replacement device.</summary>
     public const string AwaitingReplacementDevice = "AWAITING_REPLACEMENT_DEVICE";
+    /// <summary>2026-12-14: the free-replacement entitlement lacks facts or evidence: the technician supplies them (nothing granted or charged meanwhile).</summary>
+    public const string EntitlementInformationRequired = "ENTITLEMENT_INFORMATION_REQUIRED";
     /// <summary>Not warranty-covered (chargeable / disaster support): who pays for a replacement is not defined; a Manager must resolve it outside this flow.</summary>
     public const string FinancialEligibilityUnresolved = "FINANCIAL_ELIGIBILITY_UNRESOLVED";
-    /// <summary>Repair failed and no free replacement is eligible (yet): a Manager confirms the replacement facts, proposes a chargeable replacement or authorizes the unrepaired return.</summary>
+    /// <summary>Repair failed and no free replacement is due (final): a Manager authorizes the unrepaired return; a new device is sold through Flow 2. Previously: a Manager confirms the replacement facts, proposes a chargeable replacement or authorizes the unrepaired return.</summary>
     public const string ResolutionRequired = "RESOLUTION_REQUIRED";
 }
 

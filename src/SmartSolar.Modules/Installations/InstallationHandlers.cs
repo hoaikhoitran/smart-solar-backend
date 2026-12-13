@@ -607,13 +607,18 @@ public sealed partial class InstallationHandlers(
                 return OperationResult<bool>.Fail(InstallationErrorCodes.DuplicateSerial, $"Serial {clash.Item2} from {clash.Item1} is already registered.");
             if (await AuthorizedQuantityProblemAsync(p, assets, token) is { } exceeded) return exceeded;
             // Business V3: each device is linked to its contract warranty line (same catalog product) and takes the contractual duration; a contract
-            // without a schedule (legacy) keeps the catalog behaviour and no link.
-            var schedule = warranty is null ? [] : (await warranty.ListContractItemsAsync(p.ContractId, token))
-                .Where(i => i.Category == Warranty.WarrantyCategories.Manufacturer && i.ProductId is not null).OrderBy(i => i.LineNumber).ToList();
+            // without a schedule (legacy) keeps the catalog behaviour and no link. 2026-12-14: equipment of a type the contract has a warranty line for
+            // must name its catalog product, otherwise it could never be linked (and after-sales could never evaluate it).
+            var schedule = await ManufacturerScheduleAsync(p.ContractId, token);
+            var unlinkable = new Dictionary<string, string[]>();
+            for (var i = 0; i < assets.Count; i++)
+                if (UnlinkableProblem(assets[i].AssetType.Trim().ToUpperInvariant(), assets[i].ProductId, schedule) is { } why) unlinkable[$"assets[{i}].productId"] = [why];
+            if (unlinkable.Count > 0)
+                return OperationResult<bool>.Fail(InstallationErrorCodes.AssetProductInvalid, "One or more assets do not match the catalog.", unlinkable);
             foreach (var a in assets)
             {
-                var line = a.ProductId is { } lineProduct ? schedule.FirstOrDefault(i => i.ProductId == lineProduct) : null;
-                var contractual = line is { Status: Warranty.ContractWarrantyItemStatuses.Snapshotted, DurationMonths: { } contractMonths } ? contractMonths : (int?)null;
+                var line = WarrantyLineFor(a.ProductId, schedule);
+                var contractual = ContractualMonths(line);
                 unitOfWork.Add(new InstalledAsset
                 {
                     Id = Guid.NewGuid(), ProjectId = projectId, AssetType = a.AssetType.Trim().ToUpperInvariant(), ProductId = a.ProductId,
@@ -723,11 +728,18 @@ public sealed partial class InstallationHandlers(
             : !AssetMatchesProduct(type, product.ProductType) ? $"is a {product.ProductType}, not a {type}"
             : null;
         if (problem is not null) errors[$"{prefix}productId"] = [$"Product {productId} {problem}."];
+        // The signed equipment agreement (2026-12-14): a tracked device carries its catalog product's manufacturer and model (no other device recorded as it).
+        else if (IsTracked(type) && product!.Brand is { } brand && !SameText(a.Manufacturer, brand))
+            errors[$"{prefix}manufacturer"] = [$"The manufacturer is the catalog product's ({brand.Trim()})."];
+        else if (IsTracked(type) && product!.Model is { Length: > 0 } model && !SameText(a.Model, model))
+            errors[$"{prefix}model"] = [$"The model is the catalog product's ({model.Trim()})."];
         else if (a.WarrantyMonths is { } months && months != product!.WarrantyMonths)
             errors[$"{prefix}warrantyMonths"] = [$"The warranty comes from the catalog product ({product.WarrantyMonths?.ToString() ?? "none"} months); leave it empty."];
     }
 
-    /// <summary>PANEL / INVERTER assets must reference a product of that catalog type; other assets must not reference a priced service.</summary>
+    private static bool SameText(string? a, string b) => string.Equals(a?.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>PANEL / INVERTER / BATTERY / METER assets must reference a product of that catalog type; OTHER assets neither a priced service nor tracked equipment.</summary>
     private static bool AssetMatchesProduct(string assetType, string productType)
     {
         var type = Catalog.Constants.ProductTypes.Normalize(productType);
@@ -735,7 +747,10 @@ public sealed partial class InstallationHandlers(
         {
             AssetTypes.Panel => type == Catalog.Constants.ProductTypes.SolarPanel,
             AssetTypes.Inverter => type == Catalog.Constants.ProductTypes.Inverter,
-            _ => !Catalog.Constants.ProductTypes.IsService(type),
+            // 2026-12-14: tracked equipment has its own product type (a battery row can no longer name a panel product and take the panel's warranty line).
+            "BATTERY" => type == Catalog.Constants.ProductTypes.Battery,
+            "METER" => type == Catalog.Constants.ProductTypes.Meter,
+            _ => !Catalog.Constants.ProductTypes.IsService(type) && Warranty.WarrantyCatalogHandlers.AssetScopeOf(type) is null,
         };
     }
 
@@ -756,14 +771,20 @@ public sealed partial class InstallationHandlers(
             if (!(await unitOfWork.GetEvidenceAsync(projectId, token)).Any(e => e.Round == round))
                 return Fail(InstallationErrorCodes.EvidenceRequired, $"Add at least one verified photo for round {round} before reporting completion.");
             var assets = await unitOfWork.GetAssetsAsync(projectId, token);
+            // 2026-12-14: a contract that lists catalog equipment is completed with exactly that equipment (SignedEquipmentDifferencesAsync below), which may be
+            // a single device (a Flow 2 replacement purchase). The generic "one panel and one inverter" rule stays for historical contracts without catalog
+            // equipment lines, where nothing else is validated.
+            var signedEquipment = (await unitOfWork.GetContractedEquipmentAsync(p.ContractId, token)).Count > 0;
             var missing = new[] { AssetTypes.Panel, AssetTypes.Inverter }.Where(type => !assets.Any(a => a.AssetType == type)).ToList();
-            if (options.RequirePanelAndInverterAssets && missing.Count > 0)
+            if (options.RequirePanelAndInverterAssets && !signedEquipment && missing.Count > 0)
                 return OperationResult<bool>.Fail(InstallationErrorCodes.AssetsRequired, "Register the installed panels and inverter before reporting completion.", new { missing });
             if ((await unitOfWork.GetAcceptancesAsync(projectId, false, token)).Any(a => a.Decision == AcceptanceDecisions.Pending))
                 return Fail(InstallationErrorCodes.InvalidState, "A completion report is already waiting for its acceptance.");
-            if (await EquipmentComparisonAsync(p, token) is { Status: EquipmentComparisonStatuses.ApprovalRequired } comparison)
-                return OperationResult<bool>.Fail(InstallationErrorCodes.SubstitutionApprovalRequired,
-                    "The installed panels / inverters differ from the contract. A Manager must approve the substitution first.", new { differences = comparison.Differences });
+            // The signed equipment agreement (2026-12-14): exactly the contracted products and quantities are installed; no substitution or override.
+            if (await SignedEquipmentDifferencesAsync(p, token) is { Count: > 0 } differences)
+                return OperationResult<bool>.Fail(InstallationErrorCodes.ContractedEquipmentMismatch,
+                    "The installed equipment is not exactly the contracted equipment (products and quantities). Install the contracted equipment and correct "
+                    + "the registrations; the contract is not changed.", new { differences });
             // Re-checked at completion (corrections of lots could otherwise raise the count after registration).
             if (await AuthorizedQuantityProblemAsync(p, [], token) is { } exceeded) return exceeded;
             // Owner rule 2026-12-08: a count-only lot is temporary; every installed panel and inverter is completed with its own actual serial
@@ -955,6 +976,26 @@ public sealed partial class InstallationHandlers(
     private static bool SameZone(SiteCoverage a, SiteCoverage b) => a.Zone?.Id == b.Zone?.Id;
 
     private static IReadOnlySet<Guid>? Ignore(InstallationAssignment? current) => current is null ? null : new HashSet<Guid> { current.Id };
+
+    /// <summary>The contract's manufacturer warranty lines that name a catalog product (empty for a legacy contract or without the warranty unit of work).</summary>
+    private async Task<IReadOnlyList<Warranty.ContractWarrantyItem>> ManufacturerScheduleAsync(Guid contractId, CancellationToken token)
+        => warranty is null ? [] : (await warranty.ListContractItemsAsync(contractId, token))
+            .Where(i => i.Category == Warranty.WarrantyCategories.Manufacturer && i.ProductId is not null).OrderBy(i => i.LineNumber).ToList();
+
+    /// <summary>The warranty line a device belongs to: the contract line of the same catalog product (null: legacy contract, no product, or a product the
+    /// contract does not list — only historical registrations; a non-contracted tracked device is refused since 2026-12-14).</summary>
+    private static Warranty.ContractWarrantyItem? WarrantyLineFor(Guid? productId, IReadOnlyList<Warranty.ContractWarrantyItem> schedule)
+        => productId is { } id ? schedule.FirstOrDefault(i => i.ProductId == id) : null;
+
+    /// <summary>The contractual duration of a snapshotted line (null when the line recorded no policy).</summary>
+    private static int? ContractualMonths(Warranty.ContractWarrantyItem? line)
+        => line is { Status: Warranty.ContractWarrantyItemStatuses.Snapshotted, DurationMonths: { } months } ? months : null;
+
+    /// <summary>A device without a catalog product although the contract has a manufacturer warranty line for its equipment type: it could never be linked.</summary>
+    private static string? UnlinkableProblem(string assetType, Guid? productId, IReadOnlyList<Warranty.ContractWarrantyItem> schedule)
+        => productId is null && schedule.Any(i => Warranty.WarrantyCatalogHandlers.AssetScopeOf(i.ProductType) == assetType)
+            ? $"A {assetType} of this contract must reference its catalog product: the contract has a manufacturer warranty line for this equipment."
+            : null;
 
     /// <summary>The contractual (policy snapshot) duration replaces the catalog duration; its start keeps the existing acceptance / activation rule.</summary>
     private static InstalledAsset WithContractualWarranty(InstalledAsset asset, int months)

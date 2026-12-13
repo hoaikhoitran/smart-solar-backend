@@ -9,8 +9,9 @@ namespace SmartSolar.Tests.Integration.InstallationWorkflow;
 
 /// <summary>
 /// Installation asset correction and removal on a real PostgreSQL (every migration applied): concurrent callers on their own connections are serialised
-/// by the technician-profile lock and the project revision token, so exactly one conflicting mutation commits; an approval is never left describing
-/// equipment that changed; a failing audit insert rolls the whole correction back. Data is SYNTHETIC.
+/// by the technician-profile lock and the project revision token, so exactly one conflicting mutation commits; a mismatched installation is never
+/// completed; a historical substitution approval (history only since 2026-12-14) is never left active on equipment that changed; a failing audit
+/// insert rolls the whole correction back. Data is SYNTHETIC.
 /// </summary>
 public sealed class PostgresInstallationAssetCorrectionTests
 {
@@ -51,6 +52,13 @@ public sealed class PostgresInstallationAssetCorrectionTests
             else Assert.True(registered.Succeeded, registered.Message);
         }
         return world;
+    }
+
+    /// <summary>A substitution approval of the current comparison recorded before 2026-12-14 (history only; it authorizes nothing).</summary>
+    private static async Task<EquipmentSubstitution> HistoricalApprovalAsync(World w, string reason)
+    {
+        var fingerprint = (await w.Ctx.Installations(w.Database.NewContext()).GetForManagerAsync(w.ProjectId, None)).Value!.Equipment!.Fingerprint;
+        return await HistoricalSubstitution.SeedAsync(w.Ctx, w.ProjectId, w.Paid.ManagerId, fingerprint, reason);
     }
 
     private static async Task<Guid> LotAsync(World w, int quantity)
@@ -109,18 +117,14 @@ public sealed class PostgresInstallationAssetCorrectionTests
     [PostgresFact]
     public async Task A_removal_racing_the_completion_report_never_changes_equipment_under_a_submitted_report()
     {
-        // Owner rule 2026-12-08: an approved substitution replaces contracted units within the authorized total (9 contracted + 3 of another product),
-        // it no longer adds panels. Final serial rule (2026-12-09): every panel is registered with its serial (a count-only lot would refuse the completion
-        // for a reason unrelated to the race), and the raced removal targets one serialised Trina panel.
+        // The signed equipment (12 contracted panels + the inverter), every panel registered with its serial (final serial rule 2026-12-09); the raced
+        // removal targets one serialised panel.
         await using var w = await StartedAsync();
-        var other = await SmartSolar.Tests.Unit.InstallationWorkflow.InstallationAssetCorrectionTests.ProductAsync(w.Ctx, "SOLAR_PANEL", "Trina", warranty: 120);
         Assert.True((await w.Ctx.Installations().RegisterAssetsAsync(w.Tech, w.ProjectId,
-            [.. Enumerable.Range(1, 9).Select(i => Serialised(w.Panel, "PANEL", $"PGC-JK-{i:00}")), .. Enumerable.Range(1, 3).Select(i => Serialised(other, "PANEL", $"PGC-TR-{i:00}")),
-             Serialised(w.Inverter, "INVERTER", "PGC-INV-3")], None)).Succeeded);
-        Assert.True((await w.Ctx.Installations().ApproveSubstitutionAsync(w.Paid.ManagerId, w.ProjectId, await w.RevisionAsync(), "Three Trina panels replace three Jinko", None)).Succeeded);
+            [.. Enumerable.Range(1, 12).Select(i => Serialised(w.Panel, "PANEL", $"PGC-JK-{i:00}")), Serialised(w.Inverter, "INVERTER", "PGC-INV-3")], None)).Succeeded);
         Guid extra;
         await using (var lookup = w.Database.NewContext())
-            extra = await lookup.InstalledAssets.Where(a => a.ProjectId == w.ProjectId && a.SerialNumber == "PGC-TR-01").Select(a => a.Id).SingleAsync();
+            extra = await lookup.InstalledAssets.Where(a => a.ProjectId == w.ProjectId && a.SerialNumber == "PGC-JK-12").Select(a => a.Id).SingleAsync();
         var revision = await w.RevisionAsync();
 
         var results = await PostgresRace.RaceAsync(w.Database, 2, (db, i) => i == 0
@@ -131,41 +135,38 @@ public sealed class PostgresInstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.StaleRevision, Assert.Single(results, r => !r.Succeeded).ErrorCode);
         await using var db = w.Database.NewContext();
         var project = await db.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == w.ProjectId);
-        var lotExists = await db.InstalledAssets.AnyAsync(a => a.Id == extra);
-        var approval = await db.EquipmentSubstitutions.AsNoTracking().SingleAsync(s => s.ProjectId == w.ProjectId);
+        var panelExists = await db.InstalledAssets.AnyAsync(a => a.Id == extra);
         if (results[1].Succeeded)
-            Assert.Equal((InstallationStatuses.PendingCustomerAcceptance, true, EquipmentSubstitutionStatuses.InternallyApproved), (project.Status, lotExists, approval.Status));
+            Assert.Equal((InstallationStatuses.PendingCustomerAcceptance, true), (project.Status, panelExists));
         else
-            Assert.Equal((InstallationStatuses.InProgress, false, EquipmentSubstitutionStatuses.Superseded), (project.Status, lotExists, approval.Status));
+        {
+            // The removal won: 11 of 12 panels is a contract mismatch, and the completion stays refused.
+            Assert.Equal((InstallationStatuses.InProgress, false), (project.Status, panelExists));
+            Assert.Equal(InstallationErrorCodes.ContractedEquipmentMismatch,
+                (await w.Ctx.Installations(w.Database.NewContext()).ReportCompletionAsync(w.Tech, w.ProjectId, "11 panels installed", null, None)).ErrorCode);
+        }
+        Assert.False(await db.EquipmentSubstitutions.AnyAsync(s => s.ProjectId == w.ProjectId));
     }
 
     [PostgresFact]
-    public async Task An_approval_racing_a_correction_is_never_left_on_a_stale_comparison()
+    public async Task A_completion_racing_a_correction_never_completes_a_mismatch_and_a_historical_approval_is_never_left_on_a_stale_comparison()
     {
         await using var w = await StartedAsync(x => Lot(x.Panel, "PANEL", 11), x => Serialised(x.Inverter, "INVERTER", "PGC-INV-4"));
+        var approval = await HistoricalApprovalAsync(w, "Short one panel");
         var lot = await LotAsync(w, 11);
         var revision = await w.RevisionAsync();
 
         var results = await PostgresRace.RaceAsync(w.Database, 2, async (db, i) => i == 0
-            ? (await w.Ctx.Installations(db).ApproveSubstitutionAsync(w.Paid.ManagerId, w.ProjectId, revision, "Short one panel", None)).ErrorCode
+            ? (await w.Ctx.Installations(db).ReportCompletionAsync(w.Tech, w.ProjectId, "11 panels installed", revision, None)).ErrorCode
             : (await w.Ctx.Installations(db).UpdateAssetAsync(w.Tech, w.ProjectId, lot, new AssetCorrectionInput(revision, Lot(w.Panel, "PANEL", 12), "found the 12th"), None)).ErrorCode);
 
-        Assert.Single(results, code => code is null);
-        Assert.Single(results, code => code == InstallationErrorCodes.StaleRevision);
-        // Whatever won, an active approval (if any) describes exactly the current equipment.
+        // The correction always commits; the completion is refused either as stale or because 11 of 12 panels is not the signed equipment.
+        Assert.Null(results[1]);
+        Assert.Contains(results[0], new[] { InstallationErrorCodes.StaleRevision, InstallationErrorCodes.ContractedEquipmentMismatch });
         var view = (await w.Ctx.Installations(w.Database.NewContext()).GetForManagerAsync(w.ProjectId, None)).Value!;
+        Assert.Equal((InstallationStatuses.InProgress, EquipmentComparisonStatuses.Matches), (view.Status, view.Equipment!.Status));
         await using var db = w.Database.NewContext();
-        var active = await db.EquipmentSubstitutions.AsNoTracking().Where(s => s.ProjectId == w.ProjectId && s.Status == EquipmentSubstitutionStatuses.InternallyApproved).ToListAsync();
-        if (results[0] is null)
-        {
-            Assert.Equal(view.Equipment!.Fingerprint, Assert.Single(active).Fingerprint);
-            Assert.Equal(EquipmentComparisonStatuses.Approved, view.Equipment.Status);
-        }
-        else
-        {
-            Assert.Empty(active);
-            Assert.Equal(EquipmentComparisonStatuses.Matches, view.Equipment!.Status);
-        }
+        Assert.Equal(EquipmentSubstitutionStatuses.Superseded, (await db.EquipmentSubstitutions.AsNoTracking().SingleAsync(s => s.Id == approval.Id)).Status);
     }
 
     [PostgresFact]
@@ -195,7 +196,7 @@ public sealed class PostgresInstallationAssetCorrectionTests
     public async Task A_failing_audit_insert_rolls_back_the_asset_the_approval_and_the_revision()
     {
         await using var w = await StartedAsync(x => Lot(x.Panel, "PANEL", 11), x => Serialised(x.Inverter, "INVERTER", "PGC-INV-6"));
-        Assert.True((await w.Ctx.Installations().ApproveSubstitutionAsync(w.Paid.ManagerId, w.ProjectId, await w.RevisionAsync(), "Short one panel", None)).Succeeded);
+        await HistoricalApprovalAsync(w, "Short one panel");   // history only; its supersession must roll back with the correction
         var lot = await LotAsync(w, 11);
         var revision = await w.RevisionAsync();
         await using (var db = w.Database.NewContext())

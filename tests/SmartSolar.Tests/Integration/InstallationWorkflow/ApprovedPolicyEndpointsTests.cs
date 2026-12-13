@@ -53,25 +53,25 @@ public sealed class ApprovedPolicyEndpointsTests
                 HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
+    /// <summary>
+    /// 2026-12-14: post-signing equipment substitution was removed. The Manager's approval route is no longer served to anyone (the customer's step was
+    /// retired on 2026-11-18); the installed equipment must be exactly the signed contract's.
+    /// </summary>
     [Fact]
-    public async Task Only_a_manager_approves_a_substitution_and_the_customer_step_is_retired()
+    public async Task Substitution_approval_endpoints_are_removed_for_every_role()
     {
         using var factory = Enabled(new FakeStorageObjectVerifier(), new FakeRagServiceClient());
         var id = Guid.NewGuid();
         var body = new { expectedRevision = 1, reason = "Out of stock" };
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().PostAsJsonAsync(ManagerSubstitution(id), body)).StatusCode);
+        Gone(await factory.CreateClient().PostAsJsonAsync(ManagerSubstitution(id), body));
         Gone(await factory.CreateClient().PostAsync(CustomerSubstitution(id), null));
-        foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
-            Assert.Equal(HttpStatusCode.Forbidden, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(ManagerSubstitution(id), body)).StatusCode);
-        foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician })
+        foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
+        {
+            Gone(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(ManagerSubstitution(id), body));
             Gone(await CatalogEndpointsTests.ClientFor(factory, role).PostAsync(CustomerSubstitution(id), null));
-
-        var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager);
-        await AssertFailureAsync(await manager.PostAsJsonAsync(ManagerSubstitution(id), new { reason = "x" }), HttpStatusCode.BadRequest, "VALIDATION_FAILED");
-        await AssertFailureAsync(await manager.PostAsJsonAsync(ManagerSubstitution(id), body), HttpStatusCode.NotFound, InstallationErrorCodes.ProjectNotFound);
-        // The customer's substitution agreement was retired (2026-11-18): the Manager's approval is internal and final.
-        await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer).PostAsync(CustomerSubstitution(id), null),
+        }
+        await AssertFailureAsync(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager).PostAsJsonAsync(ManagerSubstitution(id), body),
             HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
