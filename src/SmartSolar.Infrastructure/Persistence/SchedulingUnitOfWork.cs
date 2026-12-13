@@ -308,6 +308,14 @@ public sealed class SchedulingUnitOfWork : ISchedulingUnitOfWork
         => (await _db.TechnicianAppointments.AsNoTracking().Where(a => a.SurveyRequestId == surveyRequestId).ToListAsync(cancellationToken))
             .OrderBy(a => a.BookedAt).ThenBy(a => a.CreatedAt).Select(Snapshot).ToList();
 
+    public async Task<SmartSolar.Modules.Scheduling.PreSurveyAppointments.CustomerSurveyResultRow?> GetCompletedSurveyResultAsync(Guid surveyRequestId,
+        CancellationToken cancellationToken)
+        => await _db.OnSiteSurveyReports.AsNoTracking()
+            .Where(r => r.SurveyRequestId == surveyRequestId && r.Status == SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed && r.CompletedAt != null)
+            .Select(r => new SmartSolar.Modules.Scheduling.PreSurveyAppointments.CustomerSurveyResultRow(r.InstallationFeasibility, r.FireSafetySuitability,
+                r.StructuralSuitability, r.ElectricalSuitability, r.FeasibilityReasons, r.CompletedAt!.Value, r.Version))
+            .FirstOrDefaultAsync(cancellationToken);
+
     private static readonly string[] TechnicianVisibleStatuses = [AppointmentStatuses.Accepted, AppointmentStatuses.Assigned, AppointmentStatuses.Completed];
 
     public async Task<IReadOnlyList<TechnicianAppointmentRow>> ListTechnicianAppointmentsAsync(

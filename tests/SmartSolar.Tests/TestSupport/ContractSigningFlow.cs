@@ -26,11 +26,30 @@ public static class ContractSigningFlow
                     ?? (await ctx.Scheduling.SeedStaffAsync("Admin of the signing fixture", RoleCodes.Admin)).Id;
         await SeedPoliciesAsync(ctx, contract.QuotationId, admin);
         await CompleteSurveyAssessmentAsync(ctx, contract.SurveyRequestId);
+        await IdentityAsync(ctx, contractId);
         if (!await ctx.Db.ContractSignatories.AsNoTracking().AnyAsync(s => s.UserId == managerUserId && s.RevokedAt == null))
         {
             var authorized = await ctx.ContractSigning().AuthorizeSignatoryAsync(admin, new SignatoryInput(managerUserId, "Giám đốc kỹ thuật (fixture)", "UQ-TEST-01"), None);
             Assert.True(authorized.Succeeded, authorized.ErrorCode + " " + authorized.Message);
         }
+    }
+
+    /// <summary>Synthetic personal identification number (12 digits, a leading zero kept) required before finalization (2026-12-13).</summary>
+    public const string SyntheticIdentityNumber = "001099012345";
+
+    /// <summary>Supplements the customer's identity number unless one is present (direct row update before finalization, like the other fixture steps).</summary>
+    public static async Task IdentityAsync(InstallationWorkflowTestContext ctx, Guid contractId, string number = SyntheticIdentityNumber)
+    {
+        var contract = await ctx.Db.CustomerContracts.SingleAsync(c => c.Id == contractId);
+        if (ContractCustomerIdentity.IdentityNumber(contract.SupplementJson) is null)
+        {
+            var supplement = contract.SupplementJson is null ? new System.Text.Json.Nodes.JsonObject()
+                : (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(contract.SupplementJson)!;
+            supplement[ContractCustomerIdentity.IdentityNumberKey] = number;
+            contract.SupplementJson = supplement.ToJsonString();
+            await ctx.Db.SaveChangesAsync();
+        }
+        ctx.Db.ChangeTracker.Clear();
     }
 
     /// <summary>An ACTIVE manufacturer policy for every warranty-relevant product of the quotation and the installation workmanship policy.</summary>

@@ -21,7 +21,7 @@ public static class PaymentDueRules
     public static PaymentObligation For(ContractInstallment i, int balanceDueHours) => i.Kind switch
     {
         InstallmentKinds.Deposit => new(i.Sequence, i.Kind, i.Amount, AfterBothSignatures,
-            "Sau khi khách hàng và đại diện SmartSolar ký hợp đồng"),
+            "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng"),
         InstallmentKinds.Balance => new(i.Sequence, i.Kind, i.Amount, WithinHoursAfterAcceptance,
             $"Trong vòng {balanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình"),
         _ => new(i.Sequence, i.Kind, i.Amount),

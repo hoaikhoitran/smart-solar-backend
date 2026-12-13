@@ -255,6 +255,7 @@ public sealed class ContractSigningAndCashV4EndpointsTests
         var adminUser = await ctx.Scheduling.SeedStaffAsync("Signatory admin", RoleCodes.Admin);
         await ContractSigningFlow.SeedPoliciesAsync(ctx, contract.QuotationId, adminUser.Id);
         await ContractSigningFlow.CompleteSurveyAssessmentAsync(ctx, contract.SurveyRequestId);
+        await ContractSigningFlow.IdentityAsync(ctx, flow.ContractId);
         await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
         var admin = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Admin, adminUser.Id);
         var manager = CatalogEndpointsTests.ClientFor(factory, RoleCodes.Manager, flow.Manager.Id);

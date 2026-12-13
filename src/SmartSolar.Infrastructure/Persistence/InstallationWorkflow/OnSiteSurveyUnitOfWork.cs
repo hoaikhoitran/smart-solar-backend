@@ -7,6 +7,9 @@ namespace SmartSolar.Infrastructure.Persistence.InstallationWorkflow;
 
 public sealed class OnSiteSurveyUnitOfWork(AppDbContext db) : TransactionalUnitOfWork(db), IOnSiteSurveyUnitOfWork
 {
+    public Task<Guid?> GetSurveyRequestCustomerUserIdAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => Db.SurveyRequests.AsNoTracking().Where(s => s.Id == surveyRequestId).Select(s => (Guid?)s.PropertySite.Customer.UserId).FirstOrDefaultAsync(cancellationToken);
+
     public async Task<SurveyAppointmentContext?> GetActiveAppointmentAsync(Guid appointmentId, CancellationToken cancellationToken)
     {
         var row = await Db.TechnicianAppointments.AsNoTracking()

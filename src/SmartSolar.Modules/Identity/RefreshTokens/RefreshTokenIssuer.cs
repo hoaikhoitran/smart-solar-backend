@@ -25,10 +25,22 @@ public sealed class RefreshTokenIssuer
         _options = options;
     }
 
-    public IssuedRefreshToken Issue(Guid userId, DateTimeOffset now)
+    /// <summary>At login: starts a session that ends <see cref="RefreshTokenOptions.SessionLifetime"/> later.</summary>
+    public IssuedRefreshToken Issue(Guid userId, DateTimeOffset now) => IssueUntil(userId, now.Add(_options.SessionLifetime));
+
+    /// <summary>
+    /// At rotation: the new token keeps the session's absolute end. A token issued before the absolute session existed (up to 14 days) is capped at
+    /// <paramref name="now"/> + the session lifetime once, so every session ends within the lifetime of its first refresh after the upgrade.
+    /// </summary>
+    public IssuedRefreshToken Rotate(Guid userId, DateTimeOffset sessionExpiresAt, DateTimeOffset now)
+    {
+        var cap = now.Add(_options.SessionLifetime);
+        return IssueUntil(userId, sessionExpiresAt < cap ? sessionExpiresAt : cap);
+    }
+
+    private IssuedRefreshToken IssueUntil(Guid userId, DateTimeOffset expiresAt)
     {
         var token = _tokenFactory.Create();
-        var expiresAt = now.AddDays(_options.LifetimeDays);
 
         _unitOfWork.AddRefreshToken(new RefreshToken
         {

@@ -1,3 +1,4 @@
+using SmartSolar.Modules.Common.Notifications;
 using SmartSolar.Modules.Common.Persistence;
 
 namespace SmartSolar.Modules.OnSiteSurveys;
@@ -11,8 +12,11 @@ public sealed record SurveyAppointmentContext(
 /// <summary>What the bill-of-materials check needs about a catalog product (never its price).</summary>
 public sealed record SurveyCatalogProduct(Guid ProductId, string ProductType, string Unit, bool IsActive);
 
-public interface IOnSiteSurveyUnitOfWork : ITransactionalUnitOfWork
+public interface IOnSiteSurveyUnitOfWork : ITransactionalUnitOfWork, IInAppNotificationWriter
 {
+    /// <summary>The customer account that owns the survey request's property (the recipient of the survey result), or null.</summary>
+    Task<Guid?> GetSurveyRequestCustomerUserIdAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
     /// <summary>The non-deleted catalog products among <paramref name="productIds"/> (unknown ids are simply absent).</summary>
     Task<IReadOnlyList<SurveyCatalogProduct>> GetCatalogProductsAsync(IReadOnlyCollection<Guid> productIds, CancellationToken cancellationToken);
 

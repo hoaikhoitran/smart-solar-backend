@@ -170,7 +170,7 @@ public sealed class ContractSignBeforeDepositTests
         // Changing the finalized (unsigned) content un-finalizes it: the package the customer read can no longer be signed.
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
         var supplemented = await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
-            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A"}""").RootElement, None);
+            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A","identityNumber":"001099012345"}""").RootElement, None);   // the full set of particulars
         Assert.True(supplemented.Succeeded, supplemented.ErrorCode + " " + supplemented.Message);
         Assert.Equal(ContractTechnicalReviewStatuses.Draft, supplemented.Value!.Review.Status);
         var image = await ctx.VerifiedFileAsync(flow.CustomerId, FilePurposes.ContractSignature, "png");
@@ -228,7 +228,7 @@ public sealed class ContractSignBeforeDepositTests
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
         // No warranty policy yet.
         var missing = await ctx.ContractReviews().SubmitAsync(flow.TechnicianId, flow.ContractId, revision, None);
-        Assert.Contains(missing.ErrorCode, new[] { ContractErrorCodes.WarrantyPolicyMissing, ContractErrorCodes.SurveyNotFeasible });
+        Assert.Contains(missing.ErrorCode, new[] { ContractErrorCodes.WarrantyPolicyMissing, ContractErrorCodes.SurveyNotFeasible, ContractErrorCodes.CustomerIdentityInvalid });
         await ContractSigningFlow.PrepareAsync(ctx, flow.ContractId, flow.Manager.Id);
         var other = await ctx.Scheduling.SeedTechnicianAsync("Other technician", SchedulingTestContext.BinhTan);
         Assert.Equal(ContractErrorCodes.NotFound, (await ctx.ContractReviews().SubmitAsync(other.Id, flow.ContractId, revision, None)).ErrorCode);

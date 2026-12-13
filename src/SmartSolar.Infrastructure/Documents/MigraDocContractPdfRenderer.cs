@@ -20,9 +20,10 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     private static readonly CultureInfo Vi = CultureInfo.GetCultureInfo("vi-VN");
     private static readonly object FontLock = new();
 
-    /// <summary>v2 (2026-12-13): customer-facing Vietnamese layout — readable warranty references, corrected payment timing, clean signature block, simple
-    /// footer. Integrity data (document / signature SHA-256, approval revision, signing session) stays in the stored package and PDF metadata, not on pages.</summary>
-    public string Version => "contract-pdf-v2 (PDFsharp-MigraDoc 6.2.4, Noto Sans)";
+    /// <summary>v3 (2026-12-13): customer identity in the parties section (account name + personal identification number), warranty and free replacement
+    /// as separate policies per equipment item, no internal policy version / source / template identifiers. Integrity data (document / signature SHA-256,
+    /// approval revision, signing session) and the policy references stay in the stored package, the signing content and the PDF metadata, not on pages.</summary>
+    public string Version => "contract-pdf-v3 (PDFsharp-MigraDoc 6.2.4, Noto Sans)";
 
     public MigraDocContractPdfRenderer() => EnsureFonts();
 
@@ -64,13 +65,15 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             Line(section, $"Hợp đồng được lập theo báo giá lần {r.QuotationVersion}" + (r.SurveyVersion is { } sv ? $" và biên bản khảo sát kỹ thuật lần {sv}." : "."));
 
         Heading(section, "1. Các bên tham gia hợp đồng");
-        var parties = Grid(section, 4.2, 12.8);
+        var parties = Grid(section, 5.4, 11.6);
         Row(parties, "Bên A (bên bán)", c.Company.LegalName);
         Row(parties, "Địa chỉ", c.Company.Address);
         if (!string.IsNullOrWhiteSpace(c.Company.TaxCode)) Row(parties, "Mã số thuế", c.Company.TaxCode!);
         if (!string.IsNullOrWhiteSpace(c.Company.Phone) || !string.IsNullOrWhiteSpace(c.Company.Email))
             Row(parties, "Liên hệ", string.Join(" · ", new[] { c.Company.Phone, c.Company.Email }.Where(x => !string.IsNullOrWhiteSpace(x))));
-        Row(parties, "Bên B (khách hàng)", Str(c.Customer, "customerName") ?? "-");
+        Row(parties, "Bên B", "Khách hàng (bên mua)");
+        Row(parties, ContractCustomerIdentity.FullNameLabel, Str(c.Customer, "customerName") ?? "-");
+        if (ContractCustomerIdentity.IdentityNumber(c.Supplement) is { } identity) Row(parties, ContractCustomerIdentity.IdentityNumberLabel, identity);
         var customerContact = string.Join(" · ", new[] { Str(c.Customer, "customerPhone"), Str(c.Customer, "customerEmail") }.Where(x => x is not null));
         if (customerContact.Length > 0) Row(parties, "Liên hệ", customerContact);
         Row(parties, "Địa chỉ lắp đặt", string.Join(", ", new[] { Str(c.Customer, "propertyName"), Str(c.Customer, "streetLine"), Str(c.Customer, "district"),
@@ -134,51 +137,57 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         }
         KeepTogether(pay);
 
-        Heading(section, "5. Bảo hành");
+        Heading(section, "5. Bảo hành và đổi mới miễn phí");
         if (c.InstallationWarrantyMonths is { } months) Line(section, $"Bảo hành thi công lắp đặt: {months} tháng.");
         foreach (var w in c.WarrantySchedule)
         {
+            var workmanship = w.Category == "INSTALLATION_WORKMANSHIP";
             var p = section.AddParagraph();
-            p.Format.SpaceBefore = Unit.FromPoint(5);
+            p.Format.SpaceBefore = Unit.FromPoint(6);
             p.Format.KeepWithNext = true;
-            p.AddFormattedText(w.Category == "INSTALLATION_WORKMANSHIP" ? "Bảo hành thi công lắp đặt" : w.Name, TextFormat.Bold);
-            var g = Grid(section, 4.4, 12.6);
-            if (w.Category != "INSTALLATION_WORKMANSHIP")
-            {
-                Row(g, "Sản phẩm", $"{w.Name}{(w.Quantity > 0 ? $" — số lượng {w.Quantity.ToString("0.##", Vi)}" : "")}");
-                if (w.Manufacturer is { } maker) Row(g, "Nhà sản xuất", maker);
-                if (w.Model is { } model) Row(g, "Model", model);
-                if (w.ProductType is { } type && ContractPresentation.ProductType(type) is var typeLabel && typeLabel != ContractPresentation.UnknownCode)
-                    Row(g, "Loại thiết bị", typeLabel);
-            }
-            Row(g, "Loại bảo hành", ContractPresentation.WarrantyCategory(w.Category));
-            Row(g, "Bên bảo hành", w.ProviderName ?? ContractPresentation.WarrantyProvider(w.Provider));
+            p.AddFormattedText(workmanship ? "Bảo hành thi công lắp đặt" : w.Name, TextFormat.Bold);
+            SubHeading(section, "Chính sách bảo hành");
+            var g = Grid(section, 4.6, 12.4);
+            Row(g, "Thiết bị được bảo hành", workmanship ? "Công việc thi công, lắp đặt hệ thống" : Device(w));
+            Row(g, "Đơn vị bảo hành", w.ProviderName ?? ContractPresentation.WarrantyProvider(w.Provider));
             if (w.Status == "POLICY_MISSING")
             {
-                Row(g, "Chính sách bảo hành", "Chưa có chính sách bảo hành tại thời điểm lập hợp đồng");
-                KeepTogether(g);
+                Row(g, "Thời hạn bảo hành", "Chưa có chính sách bảo hành tại thời điểm lập hợp đồng");
+                KeepHead(g);
                 continue;
             }
             Row(g, "Thời hạn bảo hành", w.DurationMonths is { } d ? $"{d} tháng" : "-");
-            Row(g, "Thời điểm bắt đầu", ContractPresentation.StartRule(w.StartRule));
-            if (w.PolicyVersion is { } version) Row(g, "Chính sách bảo hành", $"Phiên bản {version}");
-            if (!string.IsNullOrWhiteSpace(w.SourceReference)) Row(g, "Nguồn chính sách", w.SourceReference!);
-            Row(g, "Lỗi được bảo hành", w.CoveredFaults.Count == 0 ? "-" : string.Join("; ", w.CoveredFaults.Select(f => f.Name)));
-            if (w.ExcludedFaults.Count > 0) Row(g, "Lỗi không được bảo hành", string.Join("; ", w.ExcludedFaults.Select(f => f.Name)));
+            Row(g, "Thời điểm bắt đầu bảo hành", ContractPresentation.StartRule(w.StartRule));
+            var scope = new List<string>();
+            if (w.CoveredFaults.Count > 0) scope.Add("Lỗi được bảo hành: " + string.Join("; ", w.CoveredFaults.Select(f => f.Name)));
+            if (w.RemedyScope.Count > 0) scope.Add("Phương thức khắc phục: " + string.Join(", ", w.RemedyScope.Select(ContractPresentation.Remedy)));
+            Row(g, "Phạm vi bảo hành", scope.Count == 0 ? "-" : string.Join("\n", scope));
             if (w.Conditions is { } cond) Row(g, "Điều kiện bảo hành", cond);
-            if (w.Exclusions is { } x) Row(g, "Trường hợp loại trừ", x);
-            if (w.RequiredEvidence is { } ev) Row(g, "Bằng chứng cần cung cấp", ev);
-            Row(g, "Phương thức khắc phục", w.RemedyScope.Count == 0 ? "-" : string.Join(", ", w.RemedyScope.Select(ContractPresentation.Remedy)));
-            // Free manufacturer replacement: shown only as agreed in the snapshot (its own period from the same warranty start).
-            if (w.ReplacementDurationMonths is { } replacement)
+            var excluded = new List<string>();
+            if (w.ExcludedFaults.Count > 0) excluded.Add(string.Join("; ", w.ExcludedFaults.Select(f => f.Name)));
+            if (w.Exclusions is { } x) excluded.Add(x);
+            if (excluded.Count > 0) Row(g, "Trường hợp không được bảo hành", string.Join("\n", excluded));
+            if (w.RequiredEvidence is { } ev) Row(g, "Hồ sơ và bằng chứng cần thiết", ev);
+            KeepHead(g);
+            if (workmanship || w.Category != "MANUFACTURER") continue;
+
+            // Free replacement: only as agreed in the frozen snapshot (never inferred from the warranty period, a failed repair or the catalog).
+            SubHeading(section, "Chính sách đổi mới miễn phí");
+            var free = Grid(section, 4.6, 12.4);
+            if (w.ReplacementTermsModel == "INDEPENDENT" && w.ReplacementDurationMonths is { } replacement)
             {
-                Row(g, "Đổi mới miễn phí", $"{replacement} tháng kể từ ngày bắt đầu bảo hành (độc lập với thời hạn bảo hành)");
-                Row(g, "Lỗi được đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
-                if (w.ReplacementConditions is { } rc) Row(g, "Điều kiện đổi mới", rc);
-                if (w.ReplacementExclusions is { } rx) Row(g, "Trường hợp không được đổi mới", rx);
+                Row(free, "Thời hạn đổi mới miễn phí", $"{replacement} tháng, tính từ thời điểm bắt đầu bảo hành của thiết bị (độc lập với thời hạn bảo hành)");
+                Row(free, "Các lỗi được đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
+                Row(free, "Điều kiện đổi mới", w.ReplacementConditions ?? "Lỗi do nhà sản xuất được xác nhận, có đủ bằng chứng và được SmartSolar phê duyệt.");
+                if (w.ReplacementExclusions is { } rx) Row(free, "Trường hợp không được đổi mới", rx);
             }
-            else if (w.Category == "MANUFACTURER" && w.ReplacementTermsModel == "INDEPENDENT") Row(g, "Đổi mới miễn phí", "Không áp dụng");
-            KeepTogether(g);
+            else if (w.ReplacementTermsModel == "INDEPENDENT")
+                Row(free, "Đổi mới miễn phí", "Không áp dụng: hợp đồng không có thỏa thuận đổi mới miễn phí cho thiết bị này.");
+            else
+                Row(free, "Đổi mới miễn phí", w.RemedyScope.Contains("REPLACEMENT")
+                    ? "Không có thời hạn đổi mới riêng. Việc thay thế thiết bị được thực hiện theo phương thức khắc phục \"Thay thế\" của chính sách bảo hành nêu trên."
+                    : "Không áp dụng: chính sách bảo hành của thiết bị không có phương thức thay thế.");
+            KeepHead(free);
         }
 
         Heading(section, "6. Điều khoản hợp đồng");
@@ -190,14 +199,18 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 // Clause titles (upper case lines) are kept with the clause that follows.
                 if (text == text.ToUpper(Vi) && text.Any(char.IsLetter)) { clause.Format.Font.Bold = true; clause.Format.SpaceBefore = Unit.FromPoint(4); clause.Format.KeepWithNext = true; }
             }
-        if (c.Supplement is { ValueKind: JsonValueKind.Object } supplement && supplement.EnumerateObject().Any())
+        // Other supplemented particulars; the identity number is printed with the parties (section 1) and a name never comes from the supplement.
+        var particulars = c.Supplement is { ValueKind: JsonValueKind.Object } supplement
+            ? supplement.EnumerateObject().Where(x => !ContractCustomerIdentity.IsIdentityKey(x.Name) && !ContractCustomerIdentity.IsNameKey(x.Name)).ToList()
+            : [];
+        if (particulars.Count > 0)
         {
             var label = section.AddParagraph("Thông tin bổ sung");
             label.Format.Font.Bold = true;
             label.Format.SpaceBefore = Unit.FromPoint(4);
             label.Format.KeepWithNext = true;
             var sup = Grid(section, 5.2, 11.8);
-            foreach (var property in supplement.EnumerateObject()) Row(sup, ContractPresentation.SupplementLabel(property.Name), property.Value.ToString());
+            foreach (var property in particulars) Row(sup, ContractPresentation.SupplementLabel(property.Name), property.Value.ToString());
         }
 
         Signatures(section, m, signatureImages);
@@ -317,6 +330,25 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
 
     private static void Line(Section section, string text) => section.AddParagraph(text);
 
+    private static void SubHeading(Section section, string text)
+    {
+        var p = section.AddParagraph(text);
+        p.Format.Font.Bold = true;
+        p.Format.Font.Italic = true;
+        p.Format.SpaceBefore = Unit.FromPoint(3);
+        p.Format.SpaceAfter = Unit.FromPoint(1);
+        p.Format.KeepWithNext = true;
+    }
+
+    private static string Device(ContractWarrantyItemView w)
+    {
+        var parts = new List<string> { w.Name };
+        if (w.Manufacturer is { } maker) parts.Add($"nhà sản xuất {maker}");
+        if (w.Model is { } model) parts.Add($"model {model}");
+        if (w.Quantity > 0) parts.Add($"số lượng {w.Quantity.ToString("0.##", Vi)}");
+        return string.Join(" — ", parts);
+    }
+
     private static void Style(Table table)
     {
         table.Borders.Width = 0.4;
@@ -357,6 +389,12 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     private static void KeepTogether(Table table)
     {
         if (table.Rows.Count is > 1 and <= 12) table.Rows[0].KeepWith = table.Rows.Count - 1;
+    }
+
+    /// <summary>A long key-value table may continue on the next page (rows never split); its first rows stay with the heading above it.</summary>
+    private static void KeepHead(Table table)
+    {
+        if (table.Rows.Count > 1) table.Rows[0].KeepWith = Math.Min(2, table.Rows.Count - 1);
     }
 
     private static Row Cells(Table table, params string[] values)

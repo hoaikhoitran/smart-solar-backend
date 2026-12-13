@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using SmartSolar.Modules.Common.Notifications;
 using SmartSolar.Modules.Common.Persistence;
 using SmartSolar.Modules.Common.Results;
 using SmartSolar.Modules.Files;
@@ -215,10 +216,20 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The appointment is no longer accepted or assigned to you.");
             if (!await unitOfWork.TryCompleteSurveyRequestAsync(report.SurveyRequestId, token))
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The survey request is not in the Scheduled state.");
+            // A failed survey is told to the customer in the same transaction (persisted result + one notification; a repeated completion returns early).
+            await NotifyNotFeasibleAsync(report, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         // Since 2026-11-17 no quotation is generated here: the technician builds it as a cart (POST /api/technician/survey-requests/{id}/quotation).
         return completed;
+    }
+
+    private async Task NotifyNotFeasibleAsync(OnSiteSurveyReport report, DateTimeOffset now, CancellationToken token)
+    {
+        if (report.InstallationFeasibility != OnSiteSurveyVocabulary.NotFeasible) return;
+        if (await unitOfWork.GetSurveyRequestCustomerUserIdAsync(report.SurveyRequestId, token) is not { } customer) return;
+        var failed = OnSiteSurveyVocabulary.FailedCriteria(report.FireSafetySuitability, report.StructuralSuitability, report.ElectricalSuitability);
+        unitOfWork.AddNotification(customer, CustomerNotificationTypes.SurveyNotFeasible, OnSiteSurveyVocabulary.NotFeasibleMessage(failed, report.FeasibilityReasons), now);
     }
 
     /// <summary>Correction after completion: changed fields are applied, the previous values are recorded and Version is incremented.</summary>
@@ -286,8 +297,11 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
                     AddedAt = now, AmendmentId = amendment.Id,
                 });
             }
+            var feasibilityBefore = report.InstallationFeasibility;
             ApplyData(report, merged);
             report.Version++;
+            // An amendment that turns the result NOT_FEASIBLE informs the customer once (never for an unchanged NOT_FEASIBLE result).
+            if (feasibilityBefore != OnSiteSurveyVocabulary.NotFeasible) await NotifyNotFeasibleAsync(report, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         if (!amended.Succeeded) return amended;

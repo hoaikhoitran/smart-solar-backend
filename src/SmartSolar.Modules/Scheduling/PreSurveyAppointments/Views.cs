@@ -84,7 +84,22 @@ public sealed record CustomerSurveyRequestView(
 
 public sealed record CustomerAppointmentHistoryItem(Guid AppointmentId, DateTimeOffset StartsAt, DateTimeOffset EndsAt, string Status, DateTimeOffset BookedAt);
 
-public sealed record CustomerSurveyRequestDetailView(CustomerSurveyRequestView Request, IReadOnlyList<CustomerAppointmentHistoryItem> History);
+public sealed record CustomerSurveyRequestDetailView(CustomerSurveyRequestView Request, IReadOnlyList<CustomerAppointmentHistoryItem> History,
+    CustomerSurveyResultView? SurveyResult = null);
+
+/// <summary>A failed (or passed) survey criterion as the customer sees it.</summary>
+public sealed record CustomerSurveyCriterionView(string Criterion, string Label);
+
+/// <summary>
+/// The completed on-site survey result for the customer (2026-12-13): conclusion, failed criteria, the technician's explanation (the reason stated for a
+/// NOT_FEASIBLE result; never internal notes) and the completion time. Null until the survey is completed.
+/// </summary>
+public sealed record CustomerSurveyResultView(string Result, string ResultLabel, IReadOnlyList<CustomerSurveyCriterionView> FailedCriteria, string? Explanation,
+    DateTimeOffset CompletedAt, int Version);
+
+/// <summary>Persistence row of a completed survey for the customer view.</summary>
+public sealed record CustomerSurveyResultRow(string? Feasibility, string? FireSafetySuitability, string? StructuralSuitability, string? ElectricalSuitability,
+    string? FeasibilityReasons, DateTimeOffset CompletedAt, int Version);
 
 public sealed record AvailableTechnicianView(
     Guid TechnicianUserId,

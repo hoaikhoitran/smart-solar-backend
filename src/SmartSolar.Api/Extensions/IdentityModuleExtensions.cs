@@ -69,10 +69,10 @@ public static class IdentityModuleExtensions
         var refreshTokenOptions = new RefreshTokenOptions();
         configuration.GetSection(RefreshTokenOptions.SectionName).Bind(refreshTokenOptions);
 
-        if (refreshTokenOptions.LifetimeDays <= 0)
+        if (refreshTokenOptions.SessionLifetimeHours <= 0)
         {
             throw new InvalidOperationException(
-                $"'{RefreshTokenOptions.SectionName}:LifetimeDays' must be greater than zero.");
+                $"'{RefreshTokenOptions.SectionName}:SessionLifetimeHours' must be greater than zero.");
         }
 
         services.AddSingleton(refreshTokenOptions);

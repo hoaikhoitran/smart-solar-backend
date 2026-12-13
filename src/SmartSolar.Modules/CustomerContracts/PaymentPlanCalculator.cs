@@ -125,36 +125,70 @@ public static class PaymentPlanCalculator
     private static readonly System.Globalization.CultureInfo Vi = System.Globalization.CultureInfo.GetCultureInfo("vi-VN");
 
     /// <summary>
-    /// Payment and ownership clauses generated into the contract text (business wording; the terms version stays on the contract for Legal, it is not
-    /// printed). They state facts of this contract only and decide nothing legal (no forfeiture, penalty or repossession is stated). 2026-12-13: the deposit
-    /// is payable after BOTH signatures (V4), cash is handed to and confirmed by the installation's technician (V4), amounts in Vietnamese format.
+    /// Payment and ownership clauses generated into the contract text (business wording; the terms version stays on the contract for audit, it is never
+    /// printed). They state facts of this contract only: no forfeiture, penalty, refund right or repossession is stated. Template 2026-12-13 (V4): legal basis
+    /// by law number and title (no legal approval is claimed), the deposit after BOTH signatures, cash confirmed by the assigned technician, the 70 % within the
+    /// balance window after the customer's acceptance with late payment recorded as late, no internal legal-review notes. Amounts come from the installment split.
     /// </summary>
     public static string Clauses(InstallmentSplit split, PaymentPlanOptions options) =>
         $"""
+        {LegalBasis}
         ĐIỀU KHOẢN THANH TOÁN
         1. Tổng giá trị hợp đồng: {split.Total.ToString("N0", Vi)} VND, thanh toán 2 đợt.
-        2. Đợt 1 – đặt cọc {split.DepositPercent:0}%: {split.Deposit.ToString("N0", Vi)} VND, thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng. Khoản này là khoản thanh toán trước một phần giá trị hợp đồng; tính chất pháp lý (có hay không phải là đặt cọc theo Điều 328 BLDS 2015) theo kết luận của bộ phận pháp chế.
-        3. Đợt 2 – {100m - split.DepositPercent:0}% còn lại: {split.Balance.ToString("N0", Vi)} VND, thanh toán trong vòng {options.EffectiveBalanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình trên hệ thống.
-        4. Hình thức: chuyển khoản qua mã QR PayOS, hoặc tiền mặt trả trực tiếp cho kỹ thuật viên SmartSolar phụ trách công trình và được xác nhận trên hệ thống.
-        ĐIỀU KIỆN NGHIỆM THU
-        5. Khách hàng nghiệm thu hoặc yêu cầu sửa chữa (kèm lý do) trên ứng dụng sau khi kỹ thuật viên báo hoàn thành; kỹ thuật viên không nghiệm thu thay khách hàng.
+        2. Đợt 1 – đặt cọc {split.DepositPercent:0}%: {split.Deposit.ToString("N0", Vi)} VND{DepositTiming} Khoản này là khoản thanh toán trước một phần giá trị hợp đồng.
+        3. Đợt 2 – {100m - split.DepositPercent:0}% còn lại: {split.Balance.ToString("N0", Vi)} VND, thanh toán trong vòng {options.EffectiveBalanceDueHours} giờ kể từ khi khách hàng nghiệm thu công trình trên hệ thống.{LatePayment}
+        {PaymentMethod}
+        {Procedure}
         BẢO LƯU QUYỀN SỞ HỮU
-        6. Thiết bị thuộc quyền sở hữu của SmartSolar cho đến khi khách hàng thanh toán đủ hai đợt (bảo lưu quyền sở hữu theo Điều 331–332 BLDS 2015 — nội dung chờ pháp chế phê duyệt). Việc chậm thanh toán được xử lý theo thỏa thuận và quy định pháp luật; hệ thống không tự động thu hồi tài sản hay khấu trừ khoản đã thanh toán.
+        6. Thiết bị thuộc quyền sở hữu của SmartSolar cho đến khi khách hàng thanh toán đủ hai đợt. Việc chậm thanh toán được xử lý theo thỏa thuận và quy định pháp luật; hệ thống không tự động thu hồi tài sản hay khấu trừ khoản đã thanh toán.
         """;
 
+    /// <summary>Laws the contract is made under (numbers and titles verified on official sources, 2026-12-13); no article-level legal conclusion is stated.</summary>
+    public const string LegalBasis =
+        "CĂN CỨ PHÁP LÝ\n"
+        + "Bộ luật Dân sự số 91/2015/QH13; Luật Giao dịch điện tử số 20/2023/QH15; Luật Bảo vệ quyền lợi người tiêu dùng số 19/2023/QH15; "
+        + "Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15; và thỏa thuận của các bên.";
+
+    private const string DepositTiming = ", thanh toán sau khi khách hàng ký hợp đồng và đại diện có thẩm quyền của SmartSolar ký xác nhận trên hệ thống.";
+    private const string LatePayment = " Khoản thanh toán sau thời hạn này vẫn được ghi nhận là thanh toán trễ hạn.";
+    private const string PaymentMethod = "4. Hình thức: Khách hàng thanh toán bằng hình thức chuyển khoản thông qua mã QR PayOS hoặc tiền mặt. Khoản thanh toán tiền mặt được "
+        + "nhân viên kỹ thuật được phân công xác nhận trên hệ thống SmartSolar theo quy trình thanh toán của công ty.";
+    private const string Procedure = "TRÌNH TỰ THỰC HIỆN VÀ NGHIỆM THU\n"
+        + "5. Kỹ thuật viên lập và hoàn tất hợp đồng; khách hàng ký; đại diện có thẩm quyền của SmartSolar ký xác nhận; khách hàng thanh toán đợt 1. "
+        + "Việc lắp đặt bắt đầu khi khoản đặt cọc đã được xác nhận và kết quả khảo sát kỹ thuật đủ điều kiện lắp đặt. Sau khi kỹ thuật viên báo hoàn thành, "
+        + "khách hàng nghiệm thu hoặc yêu cầu sửa chữa (kèm lý do) trên ứng dụng; kỹ thuật viên không nghiệm thu thay khách hàng.";
+
     /// <summary>
-    /// Corrects the known legacy sentences of the generated payment clauses in an UNSIGNED draft that is being finalized (2026-12-13): the technical terms
-    /// version is removed from the heading, the deposit timing says "after both parties sign" (V4) instead of "before signing the paper contract", and the
-    /// payment-method sentence states the V4 direct technician cash confirmation. Amounts, the legal-review notes and every other clause are kept exactly.
-    /// Signed or frozen content is never passed here.
+    /// Brings the generated payment clauses of an UNSIGNED draft that is being finalized to the current template wording (2026-12-13), whichever earlier
+    /// template generated them: the technical terms version leaves the heading, the deposit is due after both signatures, cash is confirmed by the assigned
+    /// technician, late payment is stated as recorded late, internal legal-review notes are removed and the legal basis is added. Amounts, the package
+    /// breakdown and every clause the technician wrote stay exactly as they are. Idempotent. Signed or frozen content is never passed here.
     /// </summary>
     public static string ModernizeLegacyClauses(string terms)
     {
+        if (!terms.Contains("ĐIỀU KHOẢN THANH TOÁN", StringComparison.Ordinal)) return terms;
         var text = System.Text.RegularExpressions.Regex.Replace(terms, @"ĐIỀU KHOẢN THANH TOÁN \([A-Z0-9_]+\)", "ĐIỀU KHOẢN THANH TOÁN");
-        text = text.Replace(", thanh toán trước khi ký hợp đồng giấy.", ", thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng.", StringComparison.Ordinal);
-        text = text.Replace("4. Hình thức: chuyển khoản qua mã QR PayOS hoặc tiền mặt có phiếu thu của SmartSolar. Nhân viên kỹ thuật không được nhận xác nhận thanh toán thay công ty.",
-            "4. Hình thức: chuyển khoản qua mã QR PayOS, hoặc tiền mặt trả trực tiếp cho kỹ thuật viên SmartSolar phụ trách công trình và được xác nhận trên hệ thống.",
-            StringComparison.Ordinal);
+        foreach (var old in new[] { ", thanh toán trước khi ký hợp đồng giấy.", ", thanh toán sau khi khách hàng và đại diện SmartSolar ký hợp đồng." })
+            text = text.Replace(old, DepositTiming, StringComparison.Ordinal);
+        text = text.Replace("; tính chất pháp lý (có hay không phải là đặt cọc theo Điều 328 BLDS 2015) theo kết luận của bộ phận pháp chế.", ".", StringComparison.Ordinal);
+        text = System.Text.RegularExpressions.Regex.Replace(text,
+            @"(trong vòng \d+ giờ kể từ (?:thời điểm |khi )khách hàng nghiệm thu công trình trên hệ thống\.)(?! Khoản thanh toán sau thời hạn)", "$1" + LatePayment);
+        foreach (var old in new[]
+                 {
+                     "4. Hình thức: chuyển khoản qua mã QR PayOS hoặc tiền mặt có phiếu thu của SmartSolar. Nhân viên kỹ thuật không được nhận xác nhận thanh toán thay công ty.",
+                     "4. Hình thức: chuyển khoản qua mã QR PayOS, hoặc tiền mặt trả trực tiếp cho kỹ thuật viên SmartSolar phụ trách công trình và được xác nhận trên hệ thống.",
+                 })
+            text = text.Replace(old, PaymentMethod, StringComparison.Ordinal);
+        text = text.Replace("ĐIỀU KIỆN NGHIỆM THU\n5. Khách hàng nghiệm thu hoặc yêu cầu sửa chữa (kèm lý do) trên ứng dụng sau khi kỹ thuật viên báo hoàn thành; "
+                            + "kỹ thuật viên không nghiệm thu thay khách hàng.", Procedure, StringComparison.Ordinal);
+        text = text.Replace(" (bảo lưu quyền sở hữu theo Điều 331–332 BLDS 2015 — nội dung chờ pháp chế phê duyệt)", "", StringComparison.Ordinal);
+        text = text.Replace(" Giá gói là giá bán cuối cùng theo danh mục; việc áp dụng thuế đối với gói dịch vụ chờ bộ phận tài chính/pháp chế xác nhận.",
+            " Giá gói là giá bán cuối cùng theo danh mục.", StringComparison.Ordinal);
+        if (!text.Contains("CĂN CỨ PHÁP LÝ", StringComparison.Ordinal))
+        {
+            var at = text.IndexOf("ĐIỀU KHOẢN THANH TOÁN", StringComparison.Ordinal);
+            text = text[..at] + LegalBasis + "\n" + text[at..];
+        }
         return text;
     }
 
@@ -168,6 +202,6 @@ public static class PaymentPlanCalculator
                + items + "\n"
                + "8. Gói dịch vụ được thanh toán trong chính hai đợt nêu tại mục 2–3 (không có khoản thu riêng). Gói chỉ có hiệu lực sau khi hợp đồng được thanh toán đủ, "
                + "công trình đã bàn giao và số tấm pin thực tế lắp đặt đã được đối chiếu; thời hạn bắt đầu không sớm hơn thời điểm muộn hơn giữa ngày thanh toán đủ và ngày bàn giao; "
-               + "gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định. Giá gói là giá bán cuối cùng theo danh mục; việc áp dụng thuế đối với gói dịch vụ chờ bộ phận tài chính/pháp chế xác nhận.";
+               + "gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định. Giá gói là giá bán cuối cùng theo danh mục.";
     }
 }

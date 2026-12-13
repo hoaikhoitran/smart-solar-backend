@@ -110,6 +110,37 @@ public static class OnSiteSurveyStatuses
 
 public static class OnSiteSurveyVocabulary
 {
+    public const string NotFeasible = "NOT_FEASIBLE";
+
+    /// <summary>Customer-facing label of a stored conclusion.</summary>
+    public static string FeasibilityLabel(string? feasibility) => feasibility switch
+    {
+        "FEASIBLE" => "Đủ điều kiện lắp đặt",
+        "FEASIBLE_WITH_CONDITIONS" => "Đủ điều kiện lắp đặt, kèm điều kiện",
+        NotFeasible => "Không đủ điều kiện lắp đặt",
+        _ => "Chưa có kết luận",
+    };
+
+    /// <summary>The three criteria (API name, customer-facing label), in display order.</summary>
+    public static readonly IReadOnlyList<(string Criterion, string Label)> Criteria =
+        [("fireSafetySuitability", "Phòng cháy chữa cháy"), ("structuralSuitability", "Kết cấu mái"), ("electricalSuitability", "Khả năng đấu nối điện")];
+
+    /// <summary>The criteria assessed NOT_SUITABLE (API name, customer-facing label).</summary>
+    public static IReadOnlyList<(string Criterion, string Label)> FailedCriteria(string? fireSafety, string? structural, string? electrical)
+    {
+        var values = new[] { fireSafety, structural, electrical };
+        return Criteria.Where((_, i) => string.Equals(values[i]?.Trim(), "NOT_SUITABLE", StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>The customer notification of a NOT_FEASIBLE result: the failed criteria and the technician's own explanation (at most 500 characters).</summary>
+    public static string NotFeasibleMessage(IReadOnlyList<(string Criterion, string Label)> failed, string? reason)
+    {
+        var text = "Kết quả khảo sát cho thấy địa điểm chưa đủ điều kiện lắp đặt hệ thống điện mặt trời."
+                   + (failed.Count > 0 ? $" Tiêu chí chưa đạt: {string.Join(", ", failed.Select(f => f.Label))}." : "")
+                   + $" Lý do: {reason?.Trim()}";
+        return text.Length <= 500 ? text : text[..497] + "...";
+    }
+
     public static readonly IReadOnlyList<string> RoofConditions = ["GOOD", "FAIR", "POOR"];
     /// <summary>Stored conclusions (FEASIBLE_WITH_CONDITIONS = history before 2026-12-12; the conclusion is derived as FEASIBLE / NOT_FEASIBLE now).</summary>
     public static readonly IReadOnlyList<string> Feasibility = ["FEASIBLE", "FEASIBLE_WITH_CONDITIONS", "NOT_FEASIBLE"];

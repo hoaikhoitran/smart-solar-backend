@@ -44,13 +44,16 @@ public sealed class JwtAccessTokenService : IAccessTokenService
             SecurityAlgorithms.HmacSha256);
     }
 
-    public AccessToken Generate(UserAccount userAccount, IReadOnlyCollection<string> roleCodes)
+    public AccessToken Generate(UserAccount userAccount, IReadOnlyCollection<string> roleCodes, DateTimeOffset? sessionExpiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(userAccount);
         ArgumentNullException.ThrowIfNull(roleCodes);
 
         var issuedAt = DateTimeOffset.UtcNow;
         var expiresAt = issuedAt.AddMinutes(_options.AccessTokenLifetimeMinutes);
+        // Never beyond the absolute login session: ends ClockSkewSeconds before it, so validation (which tolerates that skew) rejects it after the session.
+        if (sessionExpiresAt?.AddSeconds(-JwtOptions.ClockSkewSeconds) is { } sessionEnd && sessionEnd < expiresAt)
+            expiresAt = sessionEnd > issuedAt ? sessionEnd : issuedAt.AddSeconds(1);
 
         var claims = new List<Claim>
         {

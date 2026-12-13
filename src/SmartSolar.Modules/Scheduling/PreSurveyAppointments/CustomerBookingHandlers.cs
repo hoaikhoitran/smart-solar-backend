@@ -692,7 +692,20 @@ public sealed class CustomerSurveyRequestQueries(ISchedulingUnitOfWork unitOfWor
                 TimeZoneInfo.ConvertTime(a.StartsAt, calendar.TimeZone), TimeZoneInfo.ConvertTime(a.EndsAt, calendar.TimeZone), a.Status, a.BookedAt))
             .ToList();
         var policy = await policies.GetAsync(cancellationToken);
-        return SchedulingResult<CustomerSurveyRequestDetailView>.Ok(new CustomerSurveyRequestDetailView(Map(row, policy, time.GetUtcNow()), history));
+        return SchedulingResult<CustomerSurveyRequestDetailView>.Ok(new CustomerSurveyRequestDetailView(Map(row, policy, time.GetUtcNow()), history,
+            Result(await unitOfWork.GetCompletedSurveyResultAsync(surveyRequestId, cancellationToken))));
+    }
+
+    /// <summary>Customer-facing survey result: the explanation is shown only for a NOT_FEASIBLE result (the reason the technician stated for the customer).</summary>
+    private CustomerSurveyResultView? Result(CustomerSurveyResultRow? r)
+    {
+        if (r is null) return null;
+        var failed = OnSiteSurveys.OnSiteSurveyVocabulary.FailedCriteria(r.FireSafetySuitability, r.StructuralSuitability, r.ElectricalSuitability)
+            .Select(f => new CustomerSurveyCriterionView(f.Criterion, f.Label)).ToList();
+        var result = r.Feasibility ?? "";
+        return new CustomerSurveyResultView(result, OnSiteSurveys.OnSiteSurveyVocabulary.FeasibilityLabel(r.Feasibility), failed,
+            result == OnSiteSurveys.OnSiteSurveyVocabulary.NotFeasible ? r.FeasibilityReasons : null,
+            TimeZoneInfo.ConvertTime(r.CompletedAt, calendar.TimeZone), r.Version);
     }
 
     private CustomerSurveyRequestView Map(CustomerSurveyRequestRow r, SchedulingPolicySnapshot policy, DateTimeOffset now) => new(

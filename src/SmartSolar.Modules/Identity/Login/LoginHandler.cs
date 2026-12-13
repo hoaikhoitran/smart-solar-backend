@@ -88,8 +88,9 @@ public sealed class LoginHandler
         user.UpdatedAt = now;
 
         var roleCodes = await _unitOfWork.GetRoleCodesAsync(user.Id, cancellationToken);
-        var accessToken = _accessTokens.Generate(user, roleCodes);
+        // The login starts the absolute session (24 h by default); the access token never outlives it.
         var refreshToken = _refreshTokens.Issue(user.Id, now);
+        var accessToken = _accessTokens.Generate(user, roleCodes, refreshToken.ExpiresAt);
 
         _logger.LogInformation("User {UserId} signed in.", user.Id);
 
