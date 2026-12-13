@@ -36,14 +36,16 @@ public sealed record StaffSubscriptionView(
     string PaymentSource, bool PaymentVerified, StaffSubscriptionPaymentView? Payment,
     IReadOnlyList<int> VisitMonths, IReadOnlyList<string> CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit, decimal? TermLimit,
     decimal SupportReserved, decimal SupportConsumed, decimal? SupportAvailable,
-    IReadOnlyList<StaffCoveredPanelView> CoveredPanels);
+    IReadOnlyList<StaffCoveredPanelView> CoveredPanels, string? EntitlementState = null, DateTimeOffset? WaitingPeriodEndsAt = null);
 
 /// <summary>
 /// Read-only customer subscription visibility for Manager/Admin (2026-12-10). Separate from the customer-scoped handlers (no ownership shortcut) and it
 /// changes nothing: no payment confirmation, activation or coverage change happens here.
 /// </summary>
-public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Scheduling.Domain.WorkingCalendar calendar)
+public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Scheduling.Domain.WorkingCalendar calendar, TimeProvider? time = null)
 {
+    private readonly TimeProvider clock = time ?? TimeProvider.System;
+
     public async Task<OperationResult<PagedResult<StaffSubscriptionView>>> PageAsync(Guid? customerUserId, Guid? contractId, Guid? projectId, Guid? assetId,
         string? kind, string? status, PageRequest page, CancellationToken cancellationToken)
     {
@@ -96,7 +98,8 @@ public sealed class StaffSubscriptionHandlers(IAfterSalesUnitOfWork data, Schedu
             s.CustomerUserId, r.CustomerName, r.CustomerEmail, s.ContractId, r.ContractNumber, s.ProjectId,
             bundled ? SubscriptionPaymentSources.ContractBundle : SubscriptionPaymentSources.PackageCheckout, verified, bundled ? null : payment,
             AfterSalesRules.ParseMonths(s.VisitMonths), AfterSalesRules.ParseList(s.CoveredDisasterTypes), s.CoveragePercent, s.PerIncidentLimit, s.TermLimit,
-            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, panels);
+            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, panels,
+            PackageEntitlementStates.Of(s, clock.GetUtcNow()), L(PackageEntitlementStates.WaitingPeriodEnd(s)));
     }
 
     private DateTimeOffset L(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, calendar.TimeZone);

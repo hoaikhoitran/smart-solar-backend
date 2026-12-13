@@ -236,3 +236,44 @@ public static class AfterSalesWorkflow
     public static string NewRequestNumber(DateTimeOffset now)
         => $"AS-{now:yyyyMMdd}-{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3))}";
 }
+
+/// <summary>
+/// User-facing progress of an after-sales request (2026-12-14): 1 Kiểm tra (INSPECTION) → 2 Sửa chữa (REPAIR; quotation and payment are conditional sub-steps
+/// of chargeable work, off-site repair and the return / replacement installation happen here) → 3 Nghiệm thu (ACCEPTANCE). Derived from the detailed internal
+/// status, which is unchanged; CLOSED = cancelled or closed as a duplicate.
+/// </summary>
+public static class ServiceRequestStages
+{
+    public const string Inspection = "INSPECTION";
+    public const string Repair = "REPAIR";
+    public const string Acceptance = "ACCEPTANCE";
+    public const string Closed = "CLOSED";
+
+    /// <param name="inspected">True once the inspection was reported (or the work visit is not an inspection); null when unknown (list rows): then the
+    /// stage of SCHEDULED / IN_PROGRESS is null.</param>
+    public static string? Of(string status, bool? inspected) => status switch
+    {
+        ServiceRequestStatuses.Submitted or ServiceRequestStatuses.AwaitingDecision => Inspection,
+        ServiceRequestStatuses.Scheduled or ServiceRequestStatuses.InProgress => inspected switch { true => Repair, false => Inspection, null => null },
+        ServiceRequestStatuses.AwaitingQuotation or ServiceRequestStatuses.AwaitingCustomer or ServiceRequestStatuses.ReadyForWork
+            or ServiceRequestStatuses.ReworkRequired => Repair,
+        ServiceRequestStatuses.PendingCustomerAcceptance or ServiceRequestStatuses.Disputed or ServiceRequestStatuses.Completed
+            or ServiceRequestStatuses.NotCompleted => Acceptance,
+        _ => Closed,
+    };
+
+    /// <summary>1, 2 or 3 for the progress bar; 0 for CLOSED / unknown.</summary>
+    public static int StepOf(string? stage) => stage switch { Inspection => 1, Repair => 2, Acceptance => 3, _ => 0 };
+
+    /// <summary>The conditional sub-step shown under the stage (null when none): entitlement evaluation, quotation, customer approval and payment, ready to start…</summary>
+    public static string? DetailOf(string status) => status switch
+    {
+        ServiceRequestStatuses.AwaitingDecision => "ENTITLEMENT_EVALUATION",
+        ServiceRequestStatuses.AwaitingQuotation => "QUOTATION",
+        ServiceRequestStatuses.AwaitingCustomer => "CUSTOMER_APPROVAL_AND_PAYMENT",
+        ServiceRequestStatuses.ReadyForWork => "READY_TO_START",
+        ServiceRequestStatuses.ReworkRequired => "REWORK",
+        ServiceRequestStatuses.Disputed => "DISPUTE",
+        _ => null,
+    };
+}

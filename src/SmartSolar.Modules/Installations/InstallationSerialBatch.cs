@@ -12,7 +12,7 @@ public sealed record SerialRangeInput(string? Prefix, string? Start, string? End
 /// <summary>
 /// Bulk registration of serialised devices of ONE product: an explicit list (non-continuous serials) or a continuous <see cref="Range"/>, never both.
 /// Every serial becomes one asset row (quantity 1) through the standard registration, so the same validation, duplicate checks, atomicity and
-/// idempotency apply; in addition the installed units may not exceed the authorized quantity of the product (contract, or the approved substitution).
+/// idempotency apply; the product must be a contracted product and the installed units may not exceed its contracted quantity (signed contract).
 /// </summary>
 public sealed record SerialBatchInput(string AssetType, Guid? ProductId, string Manufacturer, string Model, IReadOnlyList<string>? SerialNumbers,
     SerialRangeInput? Range, string? PositionCode = null);
@@ -135,69 +135,118 @@ public sealed partial class InstallationHandlers
     }
 
     /// <summary>
-    /// Authorized installation quantity (owner rule 2026-12-08), the same for every registration method, the substitution approval and the completion
-    /// report: per contracted equipment type (PANEL, INVERTER) the installation's own registered units (lots count their quantity; after-sales replacements
-    /// excluded, as in the contract comparison) never exceed the contracted units of that type. Equipment of another product stays a pending difference
-    /// until a Manager approves the substitution (existing workflow); a substitution never raises the authorized total. A contract without catalog panels /
-    /// inverters (legacy, not comparable) has no limit here. <paramref name="added"/> are units about to be registered (none for a re-check).
+    /// The signed equipment agreement (owner decision 2026-12-14): after both parties signed, the installed equipment is exactly the contract's — no
+    /// substitution, no alternative product, no override by any role. Per contracted catalog product of a tracked type (PANEL, INVERTER, BATTERY, METER),
+    /// the installation's own registered units (lots count their quantity; after-sales replacements excluded) never exceed the contracted quantity, and a
+    /// tracked device of a product the contract does not list is refused. Different physical units (other serials) of the contracted product are fine.
+    /// A contract whose quotation lists no catalog equipment (legacy / custom lines) has nothing to validate against. <paramref name="added"/> are the
+    /// units about to be registered (none for a re-check).
     /// </summary>
     private async Task<OperationResult<bool>?> AuthorizedQuantityProblemAsync(InstallationProject project, IReadOnlyList<AssetInput> added, CancellationToken token)
     {
         var contracted = await unitOfWork.GetContractedEquipmentAsync(project.ContractId, token);
         if (contracted.Count == 0) return null;
-        var authorized = contracted.GroupBy(c => TypeOf(c.ProductType)).Where(g => g.Key is not null)
-            .ToDictionary(g => g.Key!, g => (int)Math.Floor(g.Sum(c => c.Quantity)));
-        var installed = (await unitOfWork.GetAssetsAsync(project.Id, token)).Where(a => a.ServiceRequestId is null)
-            .GroupBy(a => a.AssetType).ToDictionary(g => g.Key, g => g.Sum(a => a.Quantity));
-        var requested = added.GroupBy(a => a.AssetType.Trim().ToUpperInvariant()).ToDictionary(g => g.Key, g => g.Sum(a => a.Units));
+        var lines = Signed(contracted);
+        var notContracted = new Dictionary<string, string[]>();
+        for (var i = 0; i < added.Count; i++)
+            if (NotContractedProblem(added[i].AssetType.Trim().ToUpperInvariant(), added[i].ProductId, lines) is { } why) notContracted[$"assets[{i}].productId"] = [why];
+        if (notContracted.Count > 0)
+            return OperationResult<bool>.Fail(InstallationErrorCodes.EquipmentNotContracted,
+                "Only the contracted equipment can be installed: the signed contract fixes the products and quantities (no substitution).", notContracted);
+        var installed = (await unitOfWork.GetAssetsAsync(project.Id, token)).Where(a => a.ServiceRequestId is null && a.ProductId is not null)
+            .GroupBy(a => a.ProductId!.Value).ToDictionary(g => g.Key, g => g.Sum(a => a.Quantity));
+        var requested = added.Where(a => a.ProductId is not null).GroupBy(a => a.ProductId!.Value).ToDictionary(g => g.Key, g => g.Sum(a => a.Units));
         var problems = new Dictionary<string, string[]>();
-        foreach (var (type, limit) in authorized)
+        foreach (var (productId, line) in lines)
         {
-            var already = installed.GetValueOrDefault(type);
-            var more = requested.GetValueOrDefault(type);
-            if (already + more > limit && (more > 0 || added.Count == 0))
-                problems[$"type:{type}"] = [$"Authorized {limit}, already registered {already}, requested {more}."];
+            var already = installed.GetValueOrDefault(productId);
+            var more = requested.GetValueOrDefault(productId);
+            if (already + more > line.Units && (more > 0 || added.Count == 0))
+                problems[$"product:{productId}"] = [$"{line.Name}: contracted {line.Units}, already registered {already}, requested {more}."];
         }
         return problems.Count == 0 ? null : OperationResult<bool>.Fail(InstallationErrorCodes.AssetQuantityExceeded,
-            "The installation would exceed the authorized equipment quantity of the contract. Correct or remove registrations first; a different product "
-            + "replaces contracted units through the Manager's substitution approval, never in addition to them.", problems);
+            "The installation would exceed the contracted quantity of a product. Correct or remove registrations first.", problems);
     }
 
     /// <summary>
-    /// The authorized-quantity rule for a correction of <paramref name="asset"/> into <paramref name="newUnits"/> units of <paramref name="newType"/>: refused only
-    /// when it raises a contracted type's total above its authorized units. A correction that lowers or keeps an existing (legacy) over-count is allowed,
-    /// so inconsistent historical data can always be repaired.
+    /// The signed-equipment rule for a correction of <paramref name="asset"/> into <paramref name="newUnits"/> units of <paramref name="newProductId"/>
+    /// (<paramref name="newType"/>): a tracked device must stay a contracted product of its type, and a contracted product's total may not rise above its
+    /// contracted quantity. A correction that lowers or keeps an existing (historical) over-count, or moves a device back to a contracted product, is
+    /// allowed, so inconsistent historical data can always be repaired.
     /// </summary>
-    private async Task<OperationResult<bool>?> CorrectionQuantityProblemAsync(InstallationProject project, InstalledAsset asset, string newType, int newUnits,
-        CancellationToken token)
+    private async Task<OperationResult<bool>?> CorrectionQuantityProblemAsync(InstallationProject project, InstalledAsset asset, string newType, Guid? newProductId,
+        int newUnits, CancellationToken token)
     {
         if (asset.ServiceRequestId is not null) return null;
         var contracted = await unitOfWork.GetContractedEquipmentAsync(project.ContractId, token);
         if (contracted.Count == 0) return null;
-        var authorized = contracted.GroupBy(c => TypeOf(c.ProductType)).Where(g => g.Key is not null)
-            .ToDictionary(g => g.Key!, g => (int)Math.Floor(g.Sum(c => c.Quantity)));
-        // The stored (pre-correction) totals of the installation's own registrations.
-        var assets = await unitOfWork.GetAssetsAsync(project.Id, token);
-        var before = assets.Where(a => a.ServiceRequestId is null).GroupBy(a => a.AssetType).ToDictionary(g => g.Key, g => g.Sum(a => a.Quantity));
+        var lines = Signed(contracted);
+        if (NotContractedProblem(newType, newProductId, lines) is { } why)
+            return OperationResult<bool>.Fail(InstallationErrorCodes.EquipmentNotContracted,
+                "Only the contracted equipment can be installed: the signed contract fixes the products and quantities (no substitution).",
+                new Dictionary<string, string[]> { ["productId"] = [why] });
+        var assets = (await unitOfWork.GetAssetsAsync(project.Id, token)).Where(a => a.ServiceRequestId is null).ToList();
+        var before = assets.Where(a => a.ProductId is not null).GroupBy(a => a.ProductId!.Value).ToDictionary(g => g.Key, g => g.Sum(a => a.Quantity));
         var stored = assets.Single(a => a.Id == asset.Id);
-        var after = new Dictionary<string, int>(before);
-        after[stored.AssetType] = after.GetValueOrDefault(stored.AssetType) - stored.Quantity;
-        after[newType] = after.GetValueOrDefault(newType) + newUnits;
+        var after = new Dictionary<Guid, int>(before);
+        if (stored.ProductId is { } oldProduct) after[oldProduct] = after.GetValueOrDefault(oldProduct) - stored.Quantity;
+        if (newProductId is { } product) after[product] = after.GetValueOrDefault(product) + newUnits;
         var problems = new Dictionary<string, string[]>();
-        foreach (var (type, limit) in authorized)
+        foreach (var (productId, line) in lines)
         {
-            var was = before.GetValueOrDefault(type);
-            var will = after.GetValueOrDefault(type);
-            if (will > limit && will > was) problems[$"type:{type}"] = [$"Authorized {limit}, registered {was}, after the correction {will}."];
+            var was = before.GetValueOrDefault(productId);
+            var will = after.GetValueOrDefault(productId);
+            if (will > line.Units && will > was) problems[$"product:{productId}"] = [$"{line.Name}: contracted {line.Units}, registered {was}, after the correction {will}."];
         }
         return problems.Count == 0 ? null : OperationResult<bool>.Fail(InstallationErrorCodes.AssetQuantityExceeded,
-            "The correction would raise the equipment above the authorized quantity of the contract.", problems);
+            "The correction would raise a product above its contracted quantity.", problems);
     }
+
+    /// <summary>
+    /// Differences between the installation's own tracked equipment and the signed contract (every tracked type): a contracted product installed in another
+    /// quantity, or a product the contract does not list. Owner decision 2026-12-14 (Option B): no exception — a substitution approved before
+    /// post-signing substitution was removed is audit history only and never authorizes a difference.
+    /// </summary>
+    private async Task<IReadOnlyList<EquipmentDifference>> SignedEquipmentDifferencesAsync(InstallationProject p, CancellationToken token)
+    {
+        var contracted = await unitOfWork.GetContractedEquipmentAsync(p.ContractId, token);
+        if (contracted.Count == 0) return [];
+        var installed = (await unitOfWork.GetAssetsAsync(p.Id, token)).Where(a => a.ServiceRequestId is null && IsTracked(a.AssetType))
+            .GroupBy(a => (a.ProductId, a.AssetType)).ToList();
+        var differences = new List<EquipmentDifference>();
+        foreach (var c in contracted)
+        {
+            var count = installed.Where(g => g.Key.ProductId == c.ProductId).Sum(g => g.Sum(a => a.Quantity));
+            if (count != c.Quantity) differences.Add(new(c.ProductId, c.ProductType, c.Name, c.Quantity, count));
+        }
+        foreach (var g in installed.Where(g => g.Key.ProductId is not { } id || contracted.All(c => c.ProductId != id)))
+            differences.Add(new(g.Key.ProductId ?? Guid.Empty, g.Key.AssetType, g.First().Model, 0, g.Sum(a => a.Quantity)));
+        return differences;
+    }
+
+    /// <summary>The contract's catalog equipment per product (whole units).</summary>
+    private static Dictionary<Guid, (string? Type, int Units, string Name)> Signed(IReadOnlyList<ContractedEquipment> contracted)
+        => contracted.ToDictionary(c => c.ProductId, c => (TypeOf(c.ProductType), (int)Math.Floor(c.Quantity), c.Name));
+
+    /// <summary>A tracked device whose product is not a contracted product of the same equipment type (null: allowed).</summary>
+    private static string? NotContractedProblem(string assetType, Guid? productId, Dictionary<Guid, (string? Type, int Units, string Name)> lines)
+    {
+        if (!IsTracked(assetType)) return null;
+        if (productId is { } id && lines.TryGetValue(id, out var line) && line.Type == assetType) return null;
+        return lines.Values.Any(l => l.Type == assetType)
+            ? $"This {assetType} is not a contracted product: install one of the contract's {assetType} products ({string.Join(", ", lines.Values.Where(l => l.Type == assetType).Select(l => l.Name))})."
+            : $"The contract lists no {assetType}: none can be installed.";
+    }
+
+    /// <summary>Equipment types the signed contract fixes (catalog-tracked devices).</summary>
+    private static bool IsTracked(string assetType) => assetType is AssetTypes.Panel or AssetTypes.Inverter or "BATTERY" or "METER";
 
     private static string? TypeOf(string productType) => Catalog.Constants.ProductTypes.Normalize(productType) switch
     {
         var t when t == Catalog.Constants.ProductTypes.SolarPanel => AssetTypes.Panel,
         var t when t == Catalog.Constants.ProductTypes.Inverter => AssetTypes.Inverter,
+        var t when t == Catalog.Constants.ProductTypes.Battery => "BATTERY",
+        var t when t == Catalog.Constants.ProductTypes.Meter => "METER",
         _ => null,
     };
 }

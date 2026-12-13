@@ -195,11 +195,6 @@ public static class ContractPresentation
         ["streetLine"] = "Số nhà, đường",
         ["address"] = "Địa chỉ",
         // signer and identity particulars
-        ["representativeName"] = "Người đại diện",
-        ["representativeTitle"] = "Chức vụ người đại diện",
-        ["representativePosition"] = "Chức vụ người đại diện",
-        ["representativePhone"] = "Số điện thoại người đại diện",
-        ["representativeEmail"] = "Email người đại diện",
         ["authorizationDocument"] = "Giấy ủy quyền",
         ["authorizationNumber"] = "Số giấy ủy quyền",
         ["identityDocumentType"] = "Loại giấy tờ tùy thân",
@@ -215,9 +210,6 @@ public static class ContractPresentation
         ["dateOfBirth"] = "Ngày sinh",
         ["birthDate"] = "Ngày sinh",
         ["permanentAddress"] = "Địa chỉ thường trú",
-        ["taxCode"] = "Mã số thuế",
-        ["companyName"] = "Tên doanh nghiệp",
-        ["businessRegistrationNumber"] = "Số đăng ký kinh doanh",
         // contact, site and payment particulars
         ["contactName"] = "Người liên hệ",
         ["contactPhone"] = "Số điện thoại liên hệ",

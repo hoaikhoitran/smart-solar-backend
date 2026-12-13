@@ -279,6 +279,11 @@ public static class SignatureOutcomes
 public static class ContractErrorCodes
 {
     public const string NotFound = "CONTRACT_NOT_FOUND";
+    /// <summary>
+    /// The installation contract's quotation has no catalog physical equipment line (panel, inverter, battery, meter): it cannot be finalized for signing,
+    /// because the signed equipment is what the installation must register and the warranty schedule covers (409).
+    /// </summary>
+    public const string EquipmentRequired = "CONTRACT_EQUIPMENT_REQUIRED";
     public const string QuotationNotAccepted = "CONTRACT_QUOTATION_NOT_ACCEPTED";
     /// <summary>The on-site survey was amended after the quotation was made: the quotation no longer describes the surveyed installation (409).</summary>
     public const string SurveyChanged = "CONTRACT_SURVEY_CHANGED";

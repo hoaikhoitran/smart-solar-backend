@@ -103,7 +103,7 @@ namespace SmartSolar.Api.Controllers
                 return Unauthorized(Failure(PreSurveyErrorCodes.Unauthorized, "Authentication is required"));
             }
 
-            var command = new CreateCustomerProfileCommand(userId.Value, request.CustomerType, request.CompanyName, request.TaxCode, request.Note);
+            var command = new CreateCustomerProfileCommand(userId.Value, request.Note);
             var validation = await _validator.ValidateAsync(command, token);
             if (!validation.IsValid)
             {

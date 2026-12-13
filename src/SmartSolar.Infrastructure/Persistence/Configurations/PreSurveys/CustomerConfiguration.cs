@@ -26,21 +26,8 @@ public sealed class CustomerConfiguration
         builder.HasAlternateKey(x => x.UserId)
             .HasName(SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.CustomerUserKey);
 
-        builder.Property(x => x.CustomerType)
-            .HasColumnName("customer_type")
-            .HasMaxLength(30)
-            .HasConversion<string>()
-            .IsRequired(false);
-
-        builder.Property(x => x.CompanyName)
-            .HasColumnName("company_name")
-            .HasMaxLength(255)
-            .IsRequired(false);
-
-        builder.Property(x => x.TaxCode)
-            .HasColumnName("tax_code")
-            .HasMaxLength(50)
-            .IsRequired(false);
+        // 2026-12-14 (B2C): customer_type, company_name and tax_code are no longer mapped (individual customers only); they are dropped by the
+        // reviewable migration RemoveCorporateCustomerFields.
 
 
         builder.Property(x => x.Note)

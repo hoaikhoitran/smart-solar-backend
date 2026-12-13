@@ -27,7 +27,7 @@ public sealed record ServiceItemDiagnosisView(Guid ItemId, Guid? AssetId, string
     string? ObservedCondition, string? DiagnosedCause, string Coverage, string Status, string? RepairMethod, bool RepairMethodApproved, string? EligibilityResult,
     string? EligibilityWarrantyType, WarrantyEvaluation? Evaluation, int? RepairWarrantyMonths, DateTimeOffset? RepairWarrantyStartsAt, DateTimeOffset? RepairWarrantyEndsAt,
     IReadOnlyList<string>? RequiredRemedies = null, IReadOnlyList<string>? PayableRemedies = null, string? ReplacementEligibilityResult = null,
-    ReplacementEligibility? ReplacementEvaluation = null);
+    ReplacementEligibility? ReplacementEvaluation = null, string? EntitlementOutcome = null, IReadOnlyList<string>? MissingInformation = null);
 
 /// <summary>
 /// Everything a technician needs on an assigned visit to diagnose against the contract: installed equipment with the contractual warranty of each device,
@@ -37,7 +37,7 @@ public sealed record ServiceItemDiagnosisView(Guid ItemId, Guid? AssetId, string
 public sealed record VisitWarrantyContextView(Guid VisitId, Guid RequestId, string RequestNumber, string RequestKind, string RequestStatus, DateTimeOffset IncidentAt,
     Guid ProjectId, Guid ContractId, DateTimeOffset? HandoverAt, DateTimeOffset? InstallationWarrantyEndsAt, bool WithinInstallationWarranty,
     string WarrantyScheduleState, CustomerContracts.ContractWarrantyItemView? InstallationWarranty, IReadOnlyList<AssetWarrantyContextView> Assets,
-    DisasterFact? DisasterClaim, IReadOnlyList<ServiceItemDiagnosisView> Items);
+    DisasterFact? DisasterClaim, IReadOnlyList<ServiceItemDiagnosisView> Items, int RequestRevision = 0, IReadOnlyList<SubscriptionView>? PurchasedPackages = null);
 
 /// <summary>
 /// Structured diagnosis and automatic warranty evaluation of after-sales items (Business V3). The technician selects an installed asset and a registered,
@@ -147,8 +147,14 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             request.WithinRepairWarranty && repairs.Count == 0, repairs,
             asset is { AssetType: AssetTypes.Panel } ? await ExtensionsAsync(request, asset, token) : [],
             claim is null ? null : new DisasterFact(claim.Id, claim.Status, claim.DisasterType), confirmations);
-        return WarrantyEligibilityEngine.Evaluate(input, time.GetUtcNow());
+        // The contract's warranty schedule existence separates a historical contract (legacy decision) from a new one whose device is just not linked.
+        return WarrantyEligibilityEngine.Evaluate(input, time.GetUtcNow()) with { ContractHasWarrantySchedule = schedule.Count > 0 };
     }
+
+    /// <summary>The request's installation contract has no warranty schedule at all (signed before structured warranty).</summary>
+    public async Task<bool> IsHistoricalContractAsync(ServiceRequest request, CancellationToken token)
+        => await data.GetInstallationAsync(request.ProjectId, token) is not { } installation
+           || (await warranty.ListContractItemsAsync(installation.ContractId, token)).Count == 0;
 
     /// <summary>
     /// Free manufacturer replacement evaluation of a diagnosed device item (<see cref="ReplacementEligibilityEngine"/>): the device's own contractual
@@ -268,6 +274,61 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
 
     private static bool LegacyOnly(WarrantyCandidate c)
         => c.ReasonCodes.Any(r => LegacyCompatibilityReasons.Contains(r)) && !c.ReasonCodes.Any(r => FactReasons.Contains(r));
+
+    /// <summary>
+    /// Where an item stands in the automatic entitlement evaluation (from its stored evaluation; recomputed whenever a fact changes): DECIDED, or why it is
+    /// still undecided with the information the technician must supply. Null for items that are no longer open and were never decided (declined…).
+    /// </summary>
+    public static (string? Outcome, IReadOnlyList<string> MissingInformation) EntitlementOf(ServiceItem item)
+    {
+        if (item.Coverage != ItemCoverages.Pending) return (EntitlementOutcomes.Decided, []);
+        if (item.Status != ItemStatuses.Open) return (null, []);
+        if (item.DiagnosisState is null) return (EntitlementOutcomes.LegacyDecisionRequired, []);
+        if (DiagnosisStates.BlocksDecision(item.DiagnosisState) || item.FaultId is null) return (EntitlementOutcomes.DiagnosisUnresolved, []);
+        if (item.RepairMethod is null) return (EntitlementOutcomes.InsufficientInformation, ["repairMethod"]);
+        var evaluation = item.EligibilityJson is null ? null : JsonSerializer.Deserialize<WarrantyEvaluation>(item.EligibilityJson, Json);
+        if (evaluation is null) return (EntitlementOutcomes.InsufficientInformation, ["evaluation"]);
+        if (evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection) is { } disaster
+            && disaster.ReasonCodes.Contains(EligibilityReasons.DisasterClaimPending) && !evaluation.Candidates.Any(c => c.Result == EligibilityResults.Eligible))
+            return (EntitlementOutcomes.AwaitingClaimDecision, []);
+        var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
+        if (review.Count > 0 && review.All(LegacyOnly) && !evaluation.Candidates.Any(c => c.Result == EligibilityResults.Eligible))
+            return evaluation.IsHistoricalContract
+                ? (EntitlementOutcomes.LegacyDecisionRequired, [])
+                : (EntitlementOutcomes.InsufficientInformation, [UnlinkedDevice]);
+        return (EntitlementOutcomes.InsufficientInformation,
+            review.Where(c => !LegacyOnly(c)).SelectMany(c => c.MissingConditions.Select(m => $"{c.WarrantyType}: {m}")).ToList());
+    }
+
+    /// <summary>Missing information of a new contract whose device is not linked to a warranty-schedule line (never the legacy fallback).</summary>
+    public const string UnlinkedDevice =
+        "The device is not linked to a line of the contract's warranty schedule: the equipment record must be corrected (no legacy decision on a new contract).";
+
+    /// <summary>A REQUIRES_REVIEW candidate no new fact can resolve (legacy record without contractual snapshot): decided under the legacy rules.</summary>
+    public static bool IsLegacyOnly(WarrantyCandidate c) => LegacyOnly(c);
+
+    /// <summary>
+    /// True when a structured item may be decided by a Manager under the legacy rules (2026-12-14): its contract is HISTORICAL (no warranty schedule at all)
+    /// and its only open question is the missing snapshot. A new contract never enters this fallback (an unlinked device there is missing information).
+    /// Unstructured items are checked by the caller against the contract (<see cref="IsHistoricalContractAsync"/>).
+    /// </summary>
+    public static bool NeedsLegacyDecision(ServiceItem item)
+    {
+        if (item.EligibilityJson is null) return false;
+        var evaluation = JsonSerializer.Deserialize<WarrantyEvaluation>(item.EligibilityJson, Json);
+        if (evaluation is null || !evaluation.IsHistoricalContract || evaluation.Candidates.Any(c => c.Result == EligibilityResults.Eligible)) return false;
+        var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
+        return review.Count > 0 && review.All(LegacyOnly);
+    }
+
+    /// <summary>Evaluates a classified item on its own fault and device (current facts). Null when the fault is missing.</summary>
+    public async Task<WarrantyEvaluation?> EvaluateItemAsync(ServiceRequest request, ServiceItem item, CancellationToken token)
+    {
+        var fault = item.FaultId is { } faultId ? await warranty.FindFaultAsync(faultId, false, token) : null;
+        if (fault is null) return null;
+        var asset = item.AssetId is { } assetId ? await data.FindAssetAsync(assetId, false, token) : null;
+        return await EvaluateAsync(request, asset, fault, token, item);
+    }
 
     /// <summary>
     /// Manager decision guard for a structured item (Business V3): the server re-evaluates (stored) and the contractual evaluation is authoritative.
@@ -395,8 +456,8 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     }
 
     /// <summary>
-    /// The visit's technician completes or corrects the diagnosis of an OPEN, undecided item (an unresolved fault now in the catalog, or a correction the
-    /// Manager asked for). Re-evaluated and stored; the Manager is notified to decide.
+    /// The visit's technician completes or corrects the diagnosis of an OPEN, undecided item (an unresolved fault now in the catalog, a changed repair method,
+    /// or a correction a Manager asked for). Re-evaluated, stored and decided automatically (2026-12-14).
     /// </summary>
     public async Task<OperationResult<VisitWarrantyContextView>> CorrectAsync(Guid technicianUserId, Guid visitId, Guid itemId, DiagnosisCorrectionInput input,
         CancellationToken cancellationToken)
@@ -412,7 +473,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             if (item is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.ItemNotFound, "Item was not found.");
             if (item.Status != ItemStatuses.Open || item.Coverage != ItemCoverages.Pending)
                 return Bad("Only an open item whose coverage is not decided yet can be re-diagnosed.");
-            if (item.DiagnosisState is null) return Bad("This item was recorded before structured diagnosis; it keeps its original diagnosis.");
+            // An item recorded before structured diagnosis may be classified now (its only path on a contract that has a warranty schedule).
             var assets = await data.ListAssetsAsync(request.ProjectId, false, token);
             if (await ApplyDiagnosisAsync(request, item, assets, input.FaultCode, input.Unresolved, input.ObservedCondition ?? item.ObservedCondition, input.Cause,
                     input.RepairMethod ?? item.RepairMethod, token) is { } problem)
@@ -425,8 +486,8 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             request.UpdatedAt = now;
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "DIAGNOSIS_CORRECTED", technicianUserId,
                 $"item {item.Id}: {item.DiagnosisState} {item.FaultCode}; evaluation {item.EligibilityResult ?? "-"} {item.EligibilityWarrantyType}", now);
-            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "DIAGNOSIS_CORRECTED",
-                $"{request.RequestNumber}: a diagnosis was {(item.DiagnosisState == DiagnosisStates.Unresolved ? "reported unresolved" : "completed")} and waits for review.", now, request.Id);
+            // 2026-12-14: decided automatically on the corrected facts (an unresolved fault still waits for its classification).
+            await AutomaticCoverage.RunAsync(data, this, request, technicianUserId, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         return outcome.Succeeded ? await GetContextAsync(technicianUserId, visitId, cancellationToken) : outcome.As<VisitWarrantyContextView>();
@@ -463,6 +524,42 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             AfterSalesHistory.Notify(data, item.ReportedByUserId, "DIAGNOSIS_CORRECTION_REQUESTED", $"{request.RequestNumber}: the Manager asked to correct a diagnosis: {text}", now, requestId);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Re-runs the automatic entitlement evaluation of a request's open, undecided items on the facts already recorded (2026-12-14). The transition path of
+    /// requests that waited for a Manager decision before this change, and a refresh after a fact outside the request changed (a recorded warranty activation,
+    /// a decided claim). Nothing is decided that the rules do not decide; an actor never influences the result. Staff: Manager or Admin.
+    /// </summary>
+    public async Task<OperationResult<IReadOnlyList<ItemEntitlementOutcome>>> ReevaluateForStaffAsync(Guid staffUserId, Guid requestId, CancellationToken cancellationToken)
+    {
+        if (await RoleProblemAsync(staffUserId, RoleCodes.Manager, cancellationToken) is not null
+            && await RoleProblemAsync(staffUserId, RoleCodes.Admin, cancellationToken) is { } forbidden)
+            return forbidden.As<IReadOnlyList<ItemEntitlementOutcome>>();
+        return await ReevaluateAsync(staffUserId, requestId, cancellationToken);
+    }
+
+    /// <summary>The technician's re-evaluation of their own visit's request (see <see cref="ReevaluateForStaffAsync"/>).</summary>
+    public async Task<OperationResult<IReadOnlyList<ItemEntitlementOutcome>>> ReevaluateForTechnicianAsync(Guid technicianUserId, Guid visitId,
+        CancellationToken cancellationToken)
+    {
+        var (_, request) = await OwnedVisitAsync(technicianUserId, visitId, cancellationToken);
+        if (request is null) return OperationResult<IReadOnlyList<ItemEntitlementOutcome>>.Fail(AfterSalesErrorCodes.VisitNotFound, "Visit was not found.");
+        return await ReevaluateAsync(technicianUserId, request.Id, cancellationToken);
+    }
+
+    private async Task<OperationResult<IReadOnlyList<ItemEntitlementOutcome>>> ReevaluateAsync(Guid actorUserId, Guid requestId, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<ItemEntitlementOutcome> outcomes = [];
+        var result = await RunAsync(async token =>
+        {
+            var request = await data.FindRequestAsync(requestId, true, token);
+            if (request is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.RequestNotFound, "Request was not found.");
+            if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is closed.");
+            outcomes = await AutomaticCoverage.RunAsync(data, this, request, actorUserId, time.GetUtcNow(), token);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        return result.Succeeded ? OperationResult<IReadOnlyList<ItemEntitlementOutcome>>.Ok(outcomes) : result.As<IReadOnlyList<ItemEntitlementOutcome>>();
     }
 
     /// <summary>Structured diagnosis of every item of a request (staff and technician views).</summary>
@@ -504,10 +601,17 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             installation.ContractId, Local(installation.HandoverAt), Local(request.InstallationWarrantyEndsAt), request.WithinInstallationWarranty,
             schedule.Count == 0 ? "NOT_RECORDED" : schedule.Any(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing) ? "INCOMPLETE" : "COMPLETE",
             workmanship is null ? null : CustomerContracts.ContractWarrantyItemView.From(workmanship), views,
-            claim is null ? null : new DisasterFact(claim.Id, claim.Status, claim.DisasterType), await ItemsAsync(request.Id, token));
+            claim is null ? null : new DisasterFact(claim.Id, claim.Status, claim.DisasterType), await ItemsAsync(request.Id, token), request.Revision,
+            // Purchased packages (warranty extension of a panel, disaster protection…) next to the original warranty, with their entitlement state.
+            await new AfterSalesViews(data, calendar, time).PurchasedPackagesAsync(request.ProjectId, token));
     }
 
-    private ServiceItemDiagnosisView ItemView(ServiceItem i) => new(i.Id, i.AssetId, i.Description, i.FaultCode, i.DiagnosisState, i.DiagnosisReviewNote,
+    private ServiceItemDiagnosisView ItemView(ServiceItem i) => ItemViewCore(i) with
+    {
+        EntitlementOutcome = EntitlementOf(i).Outcome, MissingInformation = EntitlementOf(i).MissingInformation,
+    };
+
+    private ServiceItemDiagnosisView ItemViewCore(ServiceItem i) => new(i.Id, i.AssetId, i.Description, i.FaultCode, i.DiagnosisState, i.DiagnosisReviewNote,
         i.ObservedCondition, i.DiagnosedCause, i.Coverage, i.Status, i.RepairMethod, i.RepairMethodApprovedAt is not null, i.EligibilityResult, i.EligibilityWarrantyType,
         i.EligibilityJson is null ? null : JsonSerializer.Deserialize<WarrantyEvaluation>(i.EligibilityJson, Json), i.RepairWarrantyMonths, Local(i.RepairWarrantyStartsAt),
         Local(i.RepairWarrantyEndsAt),
@@ -572,13 +676,43 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     }
 
     /// <summary>
-    /// Manager: confirms one policy fact of an open, undecided structured item for the evaluated warranty type and its policy snapshot (reason required; evidence
-    /// rows of the request; EVIDENCE = SUFFICIENT needs at least one). Supersedes the earlier confirmation of that fact, re-evaluates and stores the result;
-    /// bumps the request revision (decisions reviewed before it become stale). Never grants coverage by itself.
+    /// Manager (correction mechanism, 2026-12-14): corrects one policy fact before the entitlement is decided or finalized — same rules as the technician's
+    /// <see cref="RecordTechnicianFactAsync"/>, plus at least one evidence row of the request and a reason (audited as POLICY_FACT_CORRECTED). It records a
+    /// fact only: the backend decides the entitlement, a Manager never grants warranty or replacement. The normal workflow needs no Manager step.
     /// </summary>
     public async Task<OperationResult<bool>> ConfirmFactAsync(Guid managerUserId, Guid requestId, Guid itemId, FactConfirmationInput input, CancellationToken cancellationToken)
     {
         if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden;
+        if (input.EvidenceIds is not { Count: > 0 }) return Invalid("A Manager correction names the evidence rows of the request it relies on (evidenceIds).");
+        return await RecordFactAsync(managerUserId, requestId, itemId, input, cancellationToken, "POLICY_FACT_CORRECTED");
+    }
+
+    /// <summary>
+    /// Technician (2026-12-14): records one inspection fact of an item of their own visit's request — the policy CONDITIONS (SATISFIED / NOT_SATISFIED), the
+    /// EXCLUSIONS assessment (NOT_APPLICABLE / APPLIES), the EVIDENCE (SUFFICIENT / INSUFFICIENT, naming the evidence rows), and for a free replacement the
+    /// DEFECT_CAUSE (PRODUCT_DEFECT / NOT_PRODUCT_DEFECT) and the replacement conditions / exclusions — for the warranty type and its contract snapshot. The
+    /// backend then re-evaluates and decides the coverage automatically (no Manager approval) and, for a device whose off-site repair already failed, its
+    /// free-replacement path. A fact never grants anything by itself; finalized entitlements do not change.
+    /// </summary>
+    public async Task<OperationResult<VisitWarrantyContextView>> RecordTechnicianFactAsync(Guid technicianUserId, Guid visitId, Guid itemId, FactConfirmationInput input,
+        CancellationToken cancellationToken)
+    {
+        var (visit, request) = await OwnedVisitAsync(technicianUserId, visitId, cancellationToken);
+        if (request is null) return OperationResult<VisitWarrantyContextView>.Fail(AfterSalesErrorCodes.VisitNotFound, "Visit was not found.");
+        if (visit!.Status is VisitStatuses.Cancelled or VisitStatuses.Declined)
+            return OperationResult<VisitWarrantyContextView>.Fail(AfterSalesErrorCodes.InvalidState, "This visit is no longer yours to report on.");
+        var recorded = await RecordFactAsync(technicianUserId, request.Id, itemId, input, cancellationToken);
+        return recorded.Succeeded ? await GetContextAsync(technicianUserId, visitId, cancellationToken) : recorded.As<VisitWarrantyContextView>();
+    }
+
+    /// <summary>
+    /// Records one policy fact of a structured item for the evaluated warranty type and its policy snapshot (reason required; evidence rows of the request;
+    /// EVIDENCE = SUFFICIENT needs at least one). Supersedes the earlier record of that fact, re-evaluates and stores the result, bumps the request revision,
+    /// then lets the backend decide (coverage of an undecided item; replacement path of a failed off-site repair). Never grants coverage by itself.
+    /// </summary>
+    private async Task<OperationResult<bool>> RecordFactAsync(Guid actorUserId, Guid requestId, Guid itemId, FactConfirmationInput input, CancellationToken cancellationToken,
+        string eventType = "POLICY_FACT_CONFIRMED")
+    {
         var fact = input.Fact?.Trim().ToUpperInvariant();
         var outcome = input.Outcome?.Trim().ToUpperInvariant();
         var type = input.WarrantyType?.Trim().ToUpperInvariant();
@@ -610,6 +744,12 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             }
             else if (item.Status != ItemStatuses.Open || item.Coverage != ItemCoverages.Pending || item.DiagnosisState != DiagnosisStates.Classified || item.FaultId is null)
                 return Bad("Policy facts are confirmed on an open, undecided item with a classified diagnosis.");
+            // A finalized free-replacement entitlement (recorded when the off-site repair failed) is never rewritten by a later fact.
+            var pickups = replacementFact ? await OffSiteEntitlement.PickupsOfAsync(data, item, true, token) : [];
+            if (pickups.FirstOrDefault(p => OffSiteEntitlement.IsFinal(p, item)) is { } finalized)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementEntitlementFinalized,
+                    $"The free-replacement entitlement of {finalized.OriginalSerialNumber} was finalized when the failed repair was recorded "
+                    + $"({item.ReplacementEligibilityResult ?? finalized.ReplacementFunding}); it is not changed by new facts.");
             var faultId = item.FaultId!.Value;
             var evidence = (await data.ListEvidenceAsync(requestId, token)).Select(e => e.Id).ToHashSet();
             if (evidenceIds.Any(id => !evidence.Contains(id))) return Invalid("Every evidence id must be an evidence row of this request.");
@@ -659,7 +799,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             data.Add(new ServiceItemFactConfirmation
             {
                 Id = Guid.NewGuid(), RequestId = requestId, ItemId = itemId, FaultId = faultId, WarrantyType = type, PolicySnapshotId = snapshotId, Fact = fact, Outcome = outcome,
-                EvidenceIds = evidenceIds.Count == 0 ? null : string.Join(",", evidenceIds), Reason = reason, ConfirmedByUserId = managerUserId, ConfirmedAt = now,
+                EvidenceIds = evidenceIds.Count == 0 ? null : string.Join(",", evidenceIds), Reason = reason, ConfirmedByUserId = actorUserId, ConfirmedAt = now,
             });
             await data.SaveChangesAsync(token);   // the new confirmation is read back by the re-evaluation below
             // A decided item keeps its recorded coverage evaluation; only the replacement evaluation follows a replacement fact.
@@ -668,9 +808,14 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             item.UpdatedAt = now;
             request.Revision++;
             request.UpdatedAt = now;
-            AfterSalesHistory.Record(data, EventSubjects.Request, requestId, "POLICY_FACT_CONFIRMED", managerUserId,
+            AfterSalesHistory.Record(data, EventSubjects.Request, requestId, eventType, actorUserId,
                 $"item {itemId}: {type} {fact} = {outcome} (policy snapshot {snapshotId}; evidence {evidenceIds.Count}); {reason}; evaluation now {item.EligibilityResult}"
                 + $"; replacement {item.ReplacementEligibilityResult ?? "-"}", now);
+            // The backend decides with the new fact: the coverage of an undecided item, or the replacement path of a device whose off-site repair failed.
+            if (item.Coverage == ItemCoverages.Pending && item.Status == ItemStatuses.Open)
+                await AutomaticCoverage.RunAsync(data, this, request, actorUserId, now, token);
+            foreach (var pickup in pickups.Where(p => p.RepairOutcome == OffSiteRepairOutcomes.NotRepaired))
+                await OffSiteEntitlement.ResolveFailedRepairAsync(data, this, request, item, pickup, actorUserId, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
     }

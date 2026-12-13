@@ -165,8 +165,11 @@ public sealed class EquipmentLifecycleTests
         // this installation warranty) and waits for the Manager to record the actual device; nothing is started or charged before that.
         Assert.Null(view.ReplacementRequiredAt);
         Assert.Equal("Retained by the manufacturer under RMA-881", view.OriginalDisposition);
-        // The customer is informed; nothing to choose, nothing to pay: no quotation, payment, Sales task or decision request.
-        Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == "EQUIPMENT_NOT_REPAIRED").ToListAsync());
+        // 2026-12-14: the entitlement is decided by the backend when the failure is recorded (WARRANTY funding, no Manager approval of it). The customer is
+        // informed of the free replacement; nothing to choose, nothing to pay: no quotation, payment, Sales task or decision request.
+        Assert.Equal("WARRANTY", (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReplacementFunding);
+        Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == "FREE_REPLACEMENT_ENTITLED").ToListAsync());
+        Assert.Empty(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == "EQUIPMENT_NOT_REPAIRED").ToListAsync());
         Assert.Equal(0, await ctx.Db.ServiceQuotations.CountAsync());
         Assert.Equal(0, await ctx.Db.PaymentAttemptItems.CountAsync());
         Assert.Empty(await ctx.Tasks().ListOpenAsync(None));

@@ -188,8 +188,13 @@ public sealed class ContractSignBeforeDepositTests
 
         // Changing the finalized (unsigned) content un-finalizes it: the package the customer read can no longer be signed.
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
+        // B2C only (2026-12-14): a company representative is not a particular of an individual's contract — refused, nothing changes.
+        var corporate = await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
+            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A","identityNumber":"001099012345"}""").RootElement, None);
+        Assert.Equal("VALIDATION_FAILED", corporate.ErrorCode);
+        Assert.Equal(revision, (await ContractAsync(ctx, flow.ContractId)).Revision);
         var supplemented = await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
-            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A","identityNumber":"001099012345"}""").RootElement, None);   // the full set of particulars
+            System.Text.Json.JsonDocument.Parse("""{"contactNote":"Gọi trước khi đến","identityNumber":"001099012345"}""").RootElement, None);   // the full set of particulars
         Assert.True(supplemented.Succeeded, supplemented.ErrorCode + " " + supplemented.Message);
         Assert.Equal(ContractTechnicalReviewStatuses.Draft, supplemented.Value!.Review.Status);
         var image = await ctx.VerifiedFileAsync(flow.CustomerId, FilePurposes.ContractSignature, "png");

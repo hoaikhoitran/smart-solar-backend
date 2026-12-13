@@ -321,6 +321,15 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         => (await (track ? Db.ServiceItems : Db.ServiceItems.AsNoTracking()).Where(i => i.RequestId == requestId).ToListAsync(cancellationToken))
             .OrderBy(i => i.CreatedAt).ToList();
 
+    public async Task<IReadOnlySet<Guid>> ListInspectedRequestIdsAsync(IReadOnlyCollection<Guid> requestIds, CancellationToken cancellationToken)
+    {
+        if (requestIds.Count == 0) return new HashSet<Guid>();
+        var diagnosed = await Db.ServiceItems.AsNoTracking().Where(i => requestIds.Contains(i.RequestId)).Select(i => i.RequestId).Distinct().ToListAsync(cancellationToken);
+        var worked = await Db.ServiceVisits.AsNoTracking().Where(v => requestIds.Contains(v.RequestId) && v.Purpose != VisitPurposes.Inspection)
+            .Select(v => v.RequestId).Distinct().ToListAsync(cancellationToken);
+        return diagnosed.Concat(worked).ToHashSet();
+    }
+
     public async Task<IReadOnlyList<ServiceVisit>> ListVisitsAsync(Guid requestId, bool track, CancellationToken cancellationToken)
         => (await (track ? Db.ServiceVisits : Db.ServiceVisits.AsNoTracking()).Where(v => v.RequestId == requestId).ToListAsync(cancellationToken))
             .OrderBy(v => v.CreatedAt).ToList();

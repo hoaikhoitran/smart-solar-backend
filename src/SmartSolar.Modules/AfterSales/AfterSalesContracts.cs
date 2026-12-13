@@ -80,6 +80,8 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     /// <summary>The item's policy-fact confirmations (CURRENT and SUPERSEDED), oldest first.</summary>
     Task<IReadOnlyList<ServiceItemFactConfirmation>> ListFactConfirmationsAsync(Guid itemId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsAsync(Guid requestId, bool track, CancellationToken cancellationToken);
+    /// <summary>Of <paramref name="requestIds"/>, those whose inspection is over: an item was diagnosed or a non-inspection visit exists (two queries for a page).</summary>
+    Task<IReadOnlySet<Guid>> ListInspectedRequestIdsAsync(IReadOnlyCollection<Guid> requestIds, CancellationToken cancellationToken);
     Task<ServiceVisit?> FindVisitAsync(Guid visitId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<ServiceVisit>> ListVisitsForTechnicianAsync(Guid technicianUserId, CancellationToken cancellationToken);
     /// <summary>Inspection visits where the technician reported the diagnosis and stayed on site, whose reserved interval ended before <paramref name="now"/>.</summary>

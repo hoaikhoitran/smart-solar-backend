@@ -112,7 +112,7 @@ public sealed class FinalSerialAndQuantityRulesTests
         // 11 → 13 exceeds the 12 authorized: refused, nothing changes.
         var over = await Correct(lot, Lot(panel, "PANEL", 13, "Roof A"), await RevisionAsync(ctx, projectId));
         Assert.Equal(InstallationErrorCodes.AssetQuantityExceeded, over.ErrorCode);
-        Assert.Contains("Authorized 12, registered 11, after the correction 13.", JsonSerializer.Serialize(over.Details));
+        Assert.Contains("contracted 12, registered 11, after the correction 13.", JsonSerializer.Serialize(over.Details));
         Assert.Equal(11, (await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == lot)).Quantity);
         // Turning the inverter into a second inverter-type unit elsewhere is the same rule (type change counted): inverter → panel would make 12 panels + 0
         // inverters (allowed), so instead raise the panels through a type change of a meter-free path: 11 → 12 is fine.

@@ -54,7 +54,8 @@ public sealed record DiagnosedItemRequest(Guid? AssetId, string? Description, st
     bool Unresolved = false, string? ObservedCondition = null, string? Cause = null, string? RepairMethod = null);
 /// <param name="StayOnSite">Keep the visit open to repair during the same visit once the work is authorized.</param>
 public sealed record InspectionReportRequest(string? Report, bool NoFaultFound, IReadOnlyList<DiagnosedItemRequest>? Items, bool StayOnSite = false);
-public sealed record ContinueRepairRequest(int EstimatedMinutes, bool PartsAvailable);
+/// <summary>"Bắt đầu làm": <paramref name="EstimatedMinutes"/> is deprecated (2026-12-14) — optional and ignored; only <paramref name="PartsAvailable"/> is used.</summary>
+public sealed record ContinueRepairRequest(int? EstimatedMinutes, bool PartsAvailable);
 public sealed record FinishOnSiteRequest(string? Note);
 public sealed record ItemResultRequest(Guid ItemId, string? WorkResult, string? PartsUsed);
 public sealed record ReplacementRequest(Guid ReplacedAssetId, string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, Guid? ProductId = null);

@@ -142,14 +142,22 @@ public sealed partial class QuotationHandlers
 
             // Catalog price snapshot at issue: the customer is offered today's catalog prices, frozen from now on.
             var problems = new List<CartPriceProblem>();
+            var productTypes = new List<string?>();
             foreach (var line in lines)
             {
                 var product = line.ProductId is { } id ? await unitOfWork.GetProductAsync(id, token) : null;
+                productTypes.Add(product?.ProductType);
                 if (PriceProblem(product) is { } problem) problems.Add(new(line.Id, line.ProductId, line.Sku, problem.Message));
                 else Snapshot(line, product!);
             }
             if (problems.Count > 0)
                 return OperationResult<bool>.Fail(QuotationErrorCodes.PriceMissing, "Some items cannot be priced from the catalog; remove or replace them.", new { items = problems });
+            // 2026-12-14: an installation quotation installs physical equipment — at least one catalog panel / inverter / battery / meter line (services and
+            // materials alone are not an installation, and would leave nothing for the installation to validate against).
+            if (!Catalog.Constants.ProductTypes.HasInstallationEquipment(productTypes))
+                return OperationResult<bool>.Fail(QuotationErrorCodes.EquipmentRequired,
+                    "Add the physical equipment to install (a catalog solar panel, inverter, battery or meter) before issuing.",
+                    new { requiredTrackingKind = Catalog.Constants.ProductTrackingKinds.Equipment, equipmentTypes = Catalog.Constants.ProductTypes.TrackedEquipmentTypes });
             // A draft saved before the whole-unit rule may hold fractional equipment: it cannot be issued until the quantity is corrected.
             var fractional = lines.Where(l => WholeUnitProblem(l.Description, l.Quantity) is not null)
                 .Select(l => $"Line {l.LineNumber} ({l.Sku}): {WholeUnitProblem(l.Description, l.Quantity)}").ToList();

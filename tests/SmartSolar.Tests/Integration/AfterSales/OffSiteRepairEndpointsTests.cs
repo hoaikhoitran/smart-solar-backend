@@ -134,8 +134,17 @@ public sealed class OffSiteRepairEndpointsTests
         var replacementRoute = $"/api/manager/after-sales/pickup-items/{pickupItemId}/replacement";
         var approval = new { manufacturer = "Jinko", model = "Tiger Neo", serialNumber = "HTTP-RPL-1", specifications = "550 W", reason = "RMA swap", evidenceFileId = (Guid?)null };
         Assert.Equal(HttpStatusCode.Forbidden, (await technician.PostAsJsonAsync(replacementRoute, approval)).StatusCode);
-        await AssertFailureAsync(await manager.PostAsJsonAsync(replacementRoute, approval), HttpStatusCode.Conflict, AfterSalesErrorCodes.EvidenceRequired);
         var evidence = await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence);
+        // 2026-12-14: the free-replacement entitlement is decided by the backend at the failed repair — no device can be registered before NOT_REPAIRED.
+        await AssertFailureAsync(await manager.PostAsJsonAsync(replacementRoute, approval with { evidenceFileId = evidence }), HttpStatusCode.Conflict,
+            SmartSolar.Modules.Warranty.WarrantyErrorCodes.ReplacementNotEligible);
+        var failed = await DataOf(await manager.PostAsJsonAsync($"/api/manager/after-sales/pickup-items/{pickupItemId}/outcome", new
+        {
+            repairOutcome = "NOT_REPAIRED", note = "Manufacturer test bench: cells dead",
+            evidenceFileId = await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence), originalDisposition = "Retained by the manufacturer",
+        }));
+        Assert.Equal(OffSiteRepairOutcomes.NotRepaired, failed.GetProperty("items")[0].GetProperty("repairOutcome").GetString());
+        await AssertFailureAsync(await manager.PostAsJsonAsync(replacementRoute, approval), HttpStatusCode.Conflict, AfterSalesErrorCodes.EvidenceRequired);
         var approved = await DataOf(await manager.PostAsJsonAsync(replacementRoute, approval with { evidenceFileId = evidence }));
         Assert.Equal("HTTP-RPL-1", approved.GetProperty("items")[0].GetProperty("replacement").GetProperty("serialNumber").GetString());
         Assert.Equal(o.H.ManagerId, approved.GetProperty("items")[0].GetProperty("replacement").GetProperty("approvedByUserId").GetGuid());

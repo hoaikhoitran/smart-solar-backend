@@ -134,8 +134,7 @@ public sealed class InstallationMaterialConsumptionTests
         // Fixed price: nothing financial or contractual moved; no approval to give; the completion needs no material record.
         Assert.Equal(money, await InstallationAssetCorrectionTests.MoneySnapshotAsync(m.Ctx, m.Paid.ContractId));
         Assert.Equal(lines, await LinesAsync(m.Ctx));
-        Assert.Equal(InstallationErrorCodes.NoSubstitution,
-            (await m.Installs.ApproveSubstitutionAsync(m.Paid.ManagerId, m.ProjectId, await RevisionAsync(m.Ctx, m.ProjectId), "not needed", None)).ErrorCode);
+        Assert.NotEqual(EquipmentComparisonStatuses.Mismatch, (await m.Installs.GetForManagerAsync(m.ProjectId, None)).Value!.Equipment!.Status);   // materials never make a difference
         Assert.Empty(await m.Ctx.Db.EquipmentSubstitutions.AsNoTracking().Where(s => s.ProjectId == m.ProjectId).ToListAsync());
         var events = await m.Ctx.Db.InstallationEvents.AsNoTracking().Where(e => e.ProjectId == m.ProjectId).ToListAsync();
         Assert.Equal(2, events.Count(e => e.EventType == InstallationEventTypes.MaterialRecorded));

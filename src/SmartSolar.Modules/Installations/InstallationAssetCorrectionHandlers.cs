@@ -20,7 +20,8 @@ namespace SmartSolar.Modules.Installations;
 /// <param name="InCatalog">False when the product was deleted from the catalog since: the line stays visible, new registrations cannot name it.</param>
 /// <param name="Registrable">A new asset registration can confirm this product (see <paramref name="RegistrationLimitation"/> otherwise).</param>
 /// <param name="RegistrationLimitation">PRODUCT_NOT_IN_CATALOG, FRACTIONAL_QUANTITY (assets count whole units) or RECORDED_AS_MATERIAL; null when registrable.</param>
-/// <param name="ApprovalRelevant">Panels and inverters only: a difference needs a Manager's substitution approval before the completion report.</param>
+/// <param name="ApprovalRelevant">Name kept for compatibility (no approval exists since 2026-12-14): true for tracked equipment (panel, inverter, battery, meter),
+/// whose installed quantity must equal the contracted quantity before the completion report; other products never block it.</param>
 /// <param name="TrackingKind">EQUIPMENT (installed assets) or MATERIAL (actual consumption).</param>
 /// <param name="ActualQuantity">EQUIPMENT: the installed units. MATERIAL: the recorded consumption, 0 when recorded as not used, null while not recorded.</param>
 /// <param name="QuantityDifference">Actual − contracted (e.g. +5 or −4.5); null while a material is not recorded. Informational: no approval, no price change.</param>
@@ -30,7 +31,10 @@ public sealed record ContractedEquipmentItemView(IReadOnlyList<int> LineNumbers,
     int? WarrantyMonths, bool InCatalog, bool Registrable, string? RegistrationLimitation, bool ApprovalRelevant, string TrackingKind = ProductTrackingKinds.Equipment,
     decimal? ActualQuantity = null, decimal? QuantityDifference = null, Guid? MaterialUsageId = null, DateTimeOffset? ActualRecordedAt = null);
 
-/// <summary>Installation assets whose product is not on the signed quotation (a substitution or an addition), grouped by product and type.</summary>
+/// <summary>
+/// Installation assets whose product is not on the signed quotation, grouped by product and type: since 2026-12-14 a tracked device can no longer be
+/// registered this way (only historical registrations, or OTHER material rows, appear here); a tracked one blocks the completion until corrected.
+/// </summary>
 public sealed record UncontractedAssetView(Guid? ProductId, string AssetType, string Manufacturer, string Model, int InstalledQuantity, IReadOnlyList<Guid> AssetIds);
 
 /// <summary>A recorded consumption of a material that is not on the signed quotation (an additional material).</summary>
@@ -121,7 +125,8 @@ public sealed partial class InstallationHandlers
             items.Add(new ContractedEquipmentItemView(group.Select(l => l.LineNumber).Order().ToList(), group.Key, first.Sku, first.Name, first.Brand, first.Model,
                 productType, AssetTypeFor(productType), first.Unit, contracted, units,
                 actual is { } a1 ? Math.Max(0m, contracted - a1) : contracted, actual is { } a2 ? Math.Max(0m, a2 - contracted) : 0m,
-                first.CatalogWarrantyMonths, first.InCatalog, limitation is null, limitation, productType is ProductTypes.SolarPanel or ProductTypes.Inverter,
+                first.CatalogWarrantyMonths, first.InCatalog, limitation is null, limitation,
+                productType is ProductTypes.SolarPanel or ProductTypes.Inverter or ProductTypes.Battery or ProductTypes.Meter,
                 kind, actual, actual - contracted, usage?.Id, Local(usage?.UpdatedAt)));
         }
         var contractedIds = items.Select(i => i.ProductId).ToHashSet();
@@ -174,6 +179,7 @@ public sealed partial class InstallationHandlers
             var position = Trim(a.PositionCode, 50);
             int? warranty = asset.WarrantyMonths;
             var warrantySource = asset.WarrantySource;
+            var warrantyLine = asset.ContractWarrantyItemId;
             if (a.ProductId == asset.ProductId && type == asset.AssetType)
             {
                 // Same product and type: the registration's warranty snapshot stays (even if the product left the catalog since).
@@ -194,6 +200,18 @@ public sealed partial class InstallationHandlers
                     warranty = a.ProductId is { } pid && products.TryGetValue(pid, out var catalog) ? catalog.WarrantyMonths : null;
                     warrantySource = warranty is null ? null : EquipmentWarrantySources.CatalogProduct;
                 }
+                // 2026-12-14: the warranty-line link follows the corrected product (same mapping as the registration; never a stale line).
+                var schedule = await ManufacturerScheduleAsync(p.ContractId, token);
+                if (UnlinkableProblem(type, a.ProductId, schedule) is { } unlinkable)
+                    return OperationResult<bool>.Fail(InstallationErrorCodes.AssetProductInvalid, "The asset does not match the catalog.",
+                        new Dictionary<string, string[]> { ["productId"] = [unlinkable] });
+                var line = WarrantyLineFor(a.ProductId, schedule);
+                warrantyLine = line?.Id;
+                if (ContractualMonths(line) is { } contractual)
+                {
+                    warranty = contractual;
+                    warrantySource = EquipmentWarrantySources.CatalogProduct;
+                }
             }
             if (serial is not null && (serial != asset.SerialNumber || manufacturer != asset.Manufacturer)
                 && await unitOfWork.SerialExistsAsync(manufacturer, serial, asset.Id, token))
@@ -213,9 +231,10 @@ public sealed partial class InstallationHandlers
             Track("positionCode", asset.PositionCode, position);
             Track("warrantyMonths", asset.WarrantyMonths, warranty);
             Track("warrantySource", asset.WarrantySource, warrantySource);
+            Track("contractWarrantyItemId", asset.ContractWarrantyItemId, warrantyLine);
             if (changes.Count == 0) return OperationResult<bool>.Fail(InstallationErrorCodes.AssetUnchanged, "The correction repeats the asset's current values; nothing was changed.");
             // Owner rule 2026-12-08: a correction may not raise a PANEL / INVERTER total above the authorized quantity (reducing an over-count stays allowed).
-            if (await CorrectionQuantityProblemAsync(p, asset, type, a.Units, token) is { } exceeded) return exceeded;
+            if (await CorrectionQuantityProblemAsync(p, asset, type, a.ProductId, a.Units, token) is { } exceeded) return exceeded;
 
             var before = (await EquipmentComparisonAsync(p, token)).Fingerprint;
             asset.AssetType = type;
@@ -227,6 +246,7 @@ public sealed partial class InstallationHandlers
             asset.PositionCode = position;
             asset.WarrantyMonths = warranty;
             asset.WarrantySource = warrantySource;
+            asset.ContractWarrantyItemId = warrantyLine;
             var superseded = await AfterAssetChangeAsync(p, before, now, token);
             Audit(projectId, InstallationEventTypes.AssetCorrected, technicianUserId,
                 $"asset {asset.Id}; rev {p.Revision - 1}→{p.Revision}; {string.Join("; ", changes)}{superseded}; reason: {reason}", now);

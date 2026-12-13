@@ -58,6 +58,14 @@ public sealed class OffSiteRepairTests
         => new(RepairDestinations.Manufacturer, "Jinko Solar Vietnam service center", null, "Customer present", true, items);
 
     /// <summary>Pickup of the first <paramref name="count"/> devices, acknowledged by the customer, and the pickup visit closed (request READY_FOR_WORK).</summary>
+    /// <summary>The Manager records the failed repair (evidence + the original's disposition); the backend decides the free-replacement entitlement.</summary>
+    internal static async Task NotRepairedAsync(AfterSalesTestContext ctx, Guid managerUserId, Guid pickupItemId)
+    {
+        var failed = await ctx.Pickups().RecordOutcomeAsync(managerUserId, pickupItemId, new OffSiteOutcomeInput("NOT_REPAIRED", null, "Manufacturer test bench: cells dead",
+            await ctx.Installation.VerifiedFileAsync(managerUserId, FilePurposes.ServiceEvidence), "Retained by the manufacturer"), None);
+        Assert.True(failed.Succeeded, failed.Message);
+    }
+
     internal static async Task<PickupReceiptView> PickedUpAsync(AfterSalesTestContext ctx, OffSite o, int count = 1)
     {
         var items = new List<PickupItemInput>();
@@ -402,7 +410,7 @@ public sealed class OffSiteRepairTests
     }
 
     [Fact]
-    public async Task A_manufacturer_replacement_needs_a_manager_approval_with_evidence_and_keeps_the_original_as_history()
+    public async Task A_free_replacement_after_a_failed_repair_is_registered_by_a_manager_with_evidence_and_keeps_the_original_as_history()
     {
         await using var ctx = Create();
         var o = await RepairVisitAsync(ctx);
@@ -412,11 +420,17 @@ public sealed class OffSiteRepairTests
         var neighbour = (await DevicesAsync(ctx, o.H)).First(a => a.AssetType == AssetTypes.Panel && a.Id != original.Id);
         ctx.Clock.Now = Later(15).ToUniversalTime();
         var evidence = await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence);
-        var approval = new ReplacementApprovalInput("Jinko", "Tiger Neo 550", "jk900001", "550 W mono, same frame", "Manufacturer RMA: cell defect", evidence);
+        var approval = new ReplacementApprovalInput("Jinko", "Tiger Neo", "jk900001", "550 W mono, same frame", "Manufacturer RMA: cell defect", evidence);
 
-        // Required facts and the evidence's uploader.
+        // 2026-12-14: the free replacement is the backend's decision at the failed repair, so a device cannot be registered before NOT_REPAIRED is recorded.
+        Assert.Equal(SmartSolar.Modules.Warranty.WarrantyErrorCodes.ReplacementNotEligible,
+            (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval, None)).ErrorCode);
+        await NotRepairedAsync(ctx, o.H.ManagerId, item.PickupItemId);
+
+        // Required facts and the evidence's uploader; the free replacement is the original's catalog product (another model typed is refused).
         Assert.Equal(AfterSalesErrorCodes.EvidenceRequired, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { EvidenceFileId = null }, None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.ReasonRequired, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { Reason = null }, None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.ReplacementProductIncompatible,
+            (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { Model = "Tiger Neo 550" }, None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.ValidationFailed, (await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item.PickupItemId, approval with { SerialNumber = "" }, None)).ErrorCode);
         // Business V3: only a Manager approves; another Manager cannot use evidence they did not upload.
         Assert.Equal(AfterSalesErrorCodes.RoleNotAuthorized, (await ctx.Pickups().ApproveReplacementAsync(o.H.TechnicianId, item.PickupItemId, approval, None)).ErrorCode);
@@ -474,10 +488,12 @@ public sealed class OffSiteRepairTests
         ctx.Clock.Now = Later(15).ToUniversalTime();
         var first = receipt.Items[0];
         var second = receipt.Items[1];
-        Assert.True((await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, first.PickupItemId, new ReplacementApprovalInput("Jinko", "T", "R-1", "550 W", "RMA",
+        await NotRepairedAsync(ctx, o.H.ManagerId, first.PickupItemId);
+        await NotRepairedAsync(ctx, o.H.ManagerId, second.PickupItemId);
+        Assert.True((await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, first.PickupItemId, new ReplacementApprovalInput("Jinko", "Tiger Neo", "R-1", "550 W", "RMA",
             await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence)), None)).Succeeded);
 
-        var conflict = await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, second.PickupItemId, new ReplacementApprovalInput("JINKO", "T", "r-1", "550 W", "RMA",
+        var conflict = await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, second.PickupItemId, new ReplacementApprovalInput("JINKO", "Tiger Neo", "r-1", "550 W", "RMA",
             await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence)), None);
         Assert.Equal(AfterSalesErrorCodes.DuplicateSerial, conflict.ErrorCode);
         Assert.Null((await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync(i => i.Id == second.PickupItemId)).ReplacementSerialNumber);

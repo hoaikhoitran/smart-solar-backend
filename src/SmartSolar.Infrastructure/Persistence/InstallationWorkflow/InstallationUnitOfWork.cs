@@ -282,8 +282,10 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
         var lines = await Db.QuotationLines.AsNoTracking().Where(l => l.QuotationId == quotationId && l.ProductId != null)
             .Join(Db.Products.AsNoTracking(), l => l.ProductId, p => p.Id, (l, p) => new { ProductId = p.Id, p.ProductType, l.Name, l.Quantity })
             .ToListAsync(cancellationToken);
+        // Every catalog-tracked equipment type the signed contract fixes (2026-12-14: batteries and meters too).
         return lines.Where(l => SmartSolar.Modules.Catalog.Constants.ProductTypes.Normalize(l.ProductType)
-                is SmartSolar.Modules.Catalog.Constants.ProductTypes.SolarPanel or SmartSolar.Modules.Catalog.Constants.ProductTypes.Inverter)
+                is SmartSolar.Modules.Catalog.Constants.ProductTypes.SolarPanel or SmartSolar.Modules.Catalog.Constants.ProductTypes.Inverter
+                or SmartSolar.Modules.Catalog.Constants.ProductTypes.Battery or SmartSolar.Modules.Catalog.Constants.ProductTypes.Meter)
             .GroupBy(l => l.ProductId)
             .Select(g => new ContractedEquipment(g.Key, SmartSolar.Modules.Catalog.Constants.ProductTypes.Normalize(g.First().ProductType), g.First().Name, g.Sum(l => l.Quantity)))
             .ToList();
@@ -291,7 +293,7 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
 
     public async Task<IReadOnlyDictionary<Guid, AssetCatalogProduct>> GetAssetProductsAsync(IReadOnlyCollection<Guid> productIds, CancellationToken cancellationToken)
         => await Db.Products.AsNoTracking().Where(p => productIds.Contains(p.Id) && p.DeletedAt == null)
-            .Select(p => new AssetCatalogProduct(p.Id, p.ProductType, p.WarrantyMonth))
+            .Select(p => new AssetCatalogProduct(p.Id, p.ProductType, p.WarrantyMonth, p.Brand, p.Model))
             .ToDictionaryAsync(p => p.ProductId, cancellationToken);
 
     public async Task<IReadOnlyDictionary<Guid, string>> GetUserNamesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken cancellationToken)

@@ -288,7 +288,7 @@ public class SurveyRequestsEndpointsTests
         var (sale, sales) = await factory.SeedUserClientAsync(RoleCodes.Sales);
 
         // Act
-        var profile = await customer.PostAsJsonAsync("/api/customers/me", new { customerType = (int)CustomerType.Individual });
+        var profile = await customer.PostAsJsonAsync("/api/customers/me", new { note = "Individual customer" });
         var site = await customer.PostAsJsonAsync("/api/customers/me/sites", new
         {
             name = "Home",

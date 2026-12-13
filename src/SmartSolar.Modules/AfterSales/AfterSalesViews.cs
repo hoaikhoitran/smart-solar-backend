@@ -5,7 +5,7 @@ namespace SmartSolar.Modules.AfterSales;
 
 public sealed record ServiceItemView(Guid ItemId, Guid? AssetId, string Description, string Diagnosis, string? RequiredParts, string Coverage, string? CoverageReason,
     string Status, bool IsSupplementary, Guid? QuotationId, string? WorkResult, string? PartsUsed,
-    IReadOnlyList<string>? CoveredRemedies = null, IReadOnlyList<string>? PayableRemedies = null);
+    IReadOnlyList<string>? CoveredRemedies = null, IReadOnlyList<string>? PayableRemedies = null, string? EntitlementOutcome = null);
 
 public sealed record ServiceVisitView(Guid VisitId, string Purpose, string Status, Guid? TechnicianUserId, string? TechnicianName, DateTimeOffset StartsAt,
     DateTimeOffset EndsAt, string? AssignmentStatus, bool CustomerConfirmationRequired, DateTimeOffset? CustomerConfirmedAt, DateTimeOffset? StartedAt,
@@ -34,7 +34,8 @@ public sealed record ServiceRequestView(
     DateTimeOffset? CancellationRequestedAt, string? CancellationReason, DateTimeOffset? CancelledAt, DateTimeOffset CreatedAt, int Revision,
     IReadOnlyList<ServiceItemView> Items, IReadOnlyList<ServiceVisitView> Visits, IReadOnlyList<ServiceQuotationView> Quotations, DisasterClaimView? Claim,
     IReadOnlyList<ServiceEvidenceView> Evidence, IReadOnlyList<PossibleDuplicateView> PossibleDuplicates, IReadOnlyList<AfterSalesEventView>? History,
-    IReadOnlyList<PickupReceiptView>? EquipmentPickups = null);
+    IReadOnlyList<PickupReceiptView>? EquipmentPickups = null, string? Stage = null, int StageStep = 0, string? StageDetail = null,
+    IReadOnlyList<SubscriptionView>? PurchasedPackages = null);
 
 /// <summary>A Manager-approved manufacturer replacement of a picked-up device (<see cref="ApprovedByUserId"/> is null in the customer's view).</summary>
 public sealed record PickupReplacementView(string Manufacturer, string Model, string SerialNumber, string? Specifications, string Reason, Guid EvidenceId,
@@ -79,8 +80,9 @@ public sealed record PickupReceiptView(Guid ReceiptId, string ReceiptNumber, Gui
     DateTimeOffset TechnicianAcknowledgedAt, DateTimeOffset? CustomerAcknowledgedAt, string? CustomerAcknowledgementNote, DateTimeOffset? CancelledAt,
     string? CancellationReason, int ItemCount, int Revision, IReadOnlyList<PickupItemView> Items);
 
+/// <param name="Stage">Progress stage (<see cref="ServiceRequestStages"/>); null for SCHEDULED / IN_PROGRESS in list rows (inspection or repair: read the detail).</param>
 public sealed record ServiceRequestSummary(Guid RequestId, string RequestNumber, string Kind, string Status, Guid ProjectId, string Description,
-    DateTimeOffset? PreferredStartsAt, DateTimeOffset CreatedAt);
+    DateTimeOffset? PreferredStartsAt, DateTimeOffset CreatedAt, string? Stage = null, int StageStep = 0, string? StageDetail = null);
 
 /// <summary>An installed row: a serialised device (<see cref="SerialNumber"/> set, <see cref="Quantity"/> 1) or a lot confirmed by count (<see cref="SerialNumber"/> null).</summary>
 public sealed record AssetView(Guid AssetId, string AssetType, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, string Status,
@@ -110,7 +112,41 @@ public sealed record SubscriptionView(Guid SubscriptionId, Guid ContractId, Guid
     decimal? SupportAvailable, DateTimeOffset? CheckoutExpiresAt, Guid? CurrentPaymentAttemptId, DateTimeOffset? PaidAt,
     DateTimeOffset? CancellationRequestedAt, string CoverageScope = CoverageScopes.Installation,
     decimal? UnitPrice = null, int? CoveredUnits = null, IReadOnlyList<CoverageAllocationView>? CoveredPanels = null, Guid? ContractServicePackageId = null,
-    Guid? RenewsSubscriptionId = null);
+    Guid? RenewsSubscriptionId = null, string? EntitlementState = null, DateTimeOffset? WaitingPeriodEndsAt = null);
+
+/// <summary>
+/// Whether a purchased service package protects anything now (2026-12-14), derived from its status and its own term — separate from, and never merged into,
+/// the original manufacturer warranty or the contract's warranty snapshot. Only ACTIVE is an entitlement in force.
+/// </summary>
+public static class PackageEntitlementStates
+{
+    /// <summary>Checkout open: not paid, protects nothing.</summary>
+    public const string PendingPayment = "PENDING_PAYMENT";
+    /// <summary>Paid, term not started yet (e.g. a queued renewal, or a bundled package before handover): protects nothing yet.</summary>
+    public const string NotYetEffective = "NOT_YET_EFFECTIVE";
+    /// <summary>Term started, inside the disaster waiting period: incidents before <c>waitingPeriodEndsAt</c> are not covered.</summary>
+    public const string WaitingPeriod = "WAITING_PERIOD";
+    /// <summary>In force now.</summary>
+    public const string Active = "ACTIVE";
+    /// <summary>Term ended.</summary>
+    public const string Expired = "EXPIRED";
+    /// <summary>Checkout expired or cancelled: never in force.</summary>
+    public const string Inactive = "INACTIVE";
+
+    public static string Of(ServiceSubscription s, DateTimeOffset now)
+    {
+        if (s.Status == SubscriptionStatuses.AwaitingPayment) return PendingPayment;
+        if (s.Status is SubscriptionStatuses.CheckoutExpired or SubscriptionStatuses.Cancelled || s.PaidAt is null) return Inactive;
+        if (s.Status == SubscriptionStatuses.Expired || s.EndsAt is { } end && end <= now) return Expired;
+        if (s.StartsAt is not { } start || start > now) return NotYetEffective;
+        if (s.CoverageStartsAt is { } coverage && coverage > now) return WaitingPeriod;
+        return Active;
+    }
+
+    /// <summary>The end of the waiting period when the term has one (coverage starts after the term start), otherwise null.</summary>
+    public static DateTimeOffset? WaitingPeriodEnd(ServiceSubscription s)
+        => s is { StartsAt: { } start, CoverageStartsAt: { } coverage } && coverage > start ? coverage : null;
+}
 
 /// <param name="ImageUrl">Cover picture (absolute https URL), or null when the package has none.</param>
 public sealed record PackageView(Guid PackageId, string Kind, string Name, string? Description, decimal Price, int DurationMonths, IReadOnlyList<int> VisitMonths,
@@ -126,8 +162,10 @@ public sealed record SalesTaskView(Guid TaskId, string TaskType, string Status, 
 public sealed record NotificationView(Guid NotificationId, string Type, string Message, Guid? RequestId, Guid? SubscriptionId, DateTimeOffset CreatedAt, DateTimeOffset? ReadAt);
 
 /// <summary>Maps entities to views; every timestamp is shown in the business time zone.</summary>
-public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domain.WorkingCalendar calendar)
+public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domain.WorkingCalendar calendar, TimeProvider? time = null)
 {
+    private readonly TimeProvider clock = time ?? TimeProvider.System;
+
     private DateTimeOffset L(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, calendar.TimeZone);
     private DateTimeOffset? L(DateTimeOffset? value) => value is { } v ? L(v) : null;
 
@@ -167,7 +205,15 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             items.Select(Item).ToList(), visitViews, quotations.Select(Quotation).ToList(), claim is null ? null : Claim(claim),
             evidence.Select(e => new ServiceEvidenceView(e.Id, e.VisitId, e.FileId, e.Caption, L(e.AddedAt))).ToList(), duplicates, history,
             // Equipment is only picked up during a repair or rework visit: other requests have no receipt to read.
-            visits.Any(v => v.Purpose is VisitPurposes.Repair or VisitPurposes.Rework) ? await PickupReceiptsAsync(r, forStaff, token) : []);
+            visits.Any(v => v.Purpose is VisitPurposes.Repair or VisitPurposes.Rework) ? await PickupReceiptsAsync(r, forStaff, token) : []) with
+        {
+            // Progress (Kiểm tra → Sửa chữa → Nghiệm thu): the inspection is over once items were diagnosed or a non-inspection visit exists.
+            Stage = ServiceRequestStages.Of(r.Status, items.Count > 0 || visits.Any(v => v.Purpose != VisitPurposes.Inspection)),
+            StageStep = ServiceRequestStages.StepOf(ServiceRequestStages.Of(r.Status, items.Count > 0 || visits.Any(v => v.Purpose != VisitPurposes.Inspection))),
+            StageDetail = ServiceRequestStages.DetailOf(r.Status),
+            // Purchased packages of the installation, next to (never merged into) the original warranty.
+            PurchasedPackages = await PurchasedPackagesAsync(r.ProjectId, token),
+        };
     }
 
     /// <summary>The request's pickup receipts, oldest first, with their devices (empty when nothing was picked up).</summary>
@@ -220,11 +266,16 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
                 && !openVisit,
             i.Status == PickupItemStatuses.Returned && i.UnrepairedReturnAuthorizedAt is not null && i.ReturnAcknowledgedAt is null, i.ReturnBookingId, replacementBasis);
 
-    /// <summary>Why a failed repair is not resolved yet (2026-12-12): an eligible free replacement waits for the device; otherwise a Manager decides.</summary>
+    /// <summary>
+    /// Why a failed repair is not resolved yet (2026-12-14): a free replacement the backend granted waits for the physical device; missing entitlement facts
+    /// wait for the technician; otherwise the unrepaired return is due (a new device is sold through Flow 2).
+    /// </summary>
     private static string? Blocker(EquipmentPickupItem i, string? replacementEligibility, string coverage)
         => i.Status != PickupItemStatuses.UnderRepair || i.RepairOutcome != OffSiteRepairOutcomes.NotRepaired || i.ReplacementSerialNumber is not null
            || i.UnrepairedReturnAuthorizedAt is not null ? null
-            : replacementEligibility == Warranty.EligibilityResults.Eligible ? ReplacementBlockers.AwaitingReplacementDevice
+            : i.ReplacementFunding == ReplacementFundings.Warranty || replacementEligibility == Warranty.EligibilityResults.Eligible
+                ? ReplacementBlockers.AwaitingReplacementDevice
+            : replacementEligibility == Warranty.EligibilityResults.RequiresReview ? ReplacementBlockers.EntitlementInformationRequired
             : i.ReplacementServiceItemId is not null ? ReplacementBlockers.FinancialEligibilityUnresolved
             // A failure recorded before 2026-12-12 (replacement handling already started, not re-evaluated yet): the previous blocker.
             : replacementEligibility is null && i.ReplacementRequiredAt is not null
@@ -263,14 +314,23 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             : Asset(a)).ToList();
     }
 
-    public ServiceRequestSummary Summary(ServiceRequest r)
-        => new(r.Id, r.RequestNumber, r.Kind, r.Status, r.ProjectId, r.Description, L(r.PreferredStartsAt), L(r.CreatedAt));
+    /// <summary>One list row; <paramref name="inspected"/> = the inspection is over (same rule as the detail view), so the stage is always set.</summary>
+    public ServiceRequestSummary Summary(ServiceRequest r, bool inspected)
+        => new(r.Id, r.RequestNumber, r.Kind, r.Status, r.ProjectId, r.Description, L(r.PreferredStartsAt), L(r.CreatedAt), ServiceRequestStages.Of(r.Status, inspected),
+            ServiceRequestStages.StepOf(ServiceRequestStages.Of(r.Status, inspected)), ServiceRequestStages.DetailOf(r.Status));
+
+    /// <summary>List rows with the same stage as the detail view, from one batched lookup for the whole list (no per-row query).</summary>
+    public async Task<IReadOnlyList<ServiceRequestSummary>> SummariesAsync(IReadOnlyList<ServiceRequest> requests, CancellationToken token)
+    {
+        var inspected = await data.ListInspectedRequestIdsAsync(requests.Select(r => r.Id).ToList(), token);
+        return requests.Select(r => Summary(r, inspected.Contains(r.Id))).ToList();
+    }
 
     public static ServiceItemView Item(ServiceItem i)
         => new(i.Id, i.AssetId, i.Description, i.Diagnosis, i.RequiredParts, i.Coverage, i.CoverageReason, i.Status, i.IsSupplementary, i.QuotationId, i.WorkResult, i.PartsUsed,
             // Partial warranty: what the warranty covers is shown apart from what the customer pays.
             string.IsNullOrEmpty(i.ChargeableRemedies) ? null : WarrantyDiagnosisService.RequiredRemedies(i.RepairMethod, i).Except(ItemCoverages.ChargeableOf(i)).ToList(),
-            string.IsNullOrEmpty(i.ChargeableRemedies) ? null : ItemCoverages.ChargeableOf(i));
+            string.IsNullOrEmpty(i.ChargeableRemedies) ? null : ItemCoverages.ChargeableOf(i), WarrantyDiagnosisService.EntitlementOf(i).Outcome);
 
     public ServiceQuotationView Quotation(ServiceQuotation q)
         => new(q.Id, q.Version, q.IsSupplementary, q.Status, JsonDocument.Parse(q.LinesJson).RootElement.Clone(), q.PartsAmount, q.LaborAmount, q.TotalAmount,
@@ -286,13 +346,40 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             a.WarrantyMonths, a.WarrantySource, a.WarrantyStartsAt, a.WarrantyEndsAt, a.Quantity, NonOperationalSince: a.NonOperationalSince,
             NonOperationalReason: a.NonOperationalReason);
 
+    /// <summary>
+    /// Purchased packages of an installation contract with their covered devices, for the warranty views (2026-12-14): allocations and assets are loaded once
+    /// for all subscriptions (no per-subscription query). Separate from the contract's frozen warranty schedule.
+    /// </summary>
+    public async Task<IReadOnlyList<SubscriptionView>> SubscriptionsAsync(IReadOnlyList<ServiceSubscription> subscriptions, CancellationToken token)
+    {
+        var panelScoped = subscriptions.Where(s => s.CoverageScope == CoverageScopes.Panel).Select(s => s.Id).ToList();
+        var allocations = panelScoped.Count == 0 ? [] : await data.ListCoverageAllocationsAsync(panelScoped, token);
+        var assetIds = allocations.Select(a => a.InstalledAssetId).Distinct().ToList();
+        var assets = assetIds.Count == 0 ? new Dictionary<Guid, Installations.InstalledAsset>() : (await data.ListAssetsByIdAsync(assetIds, token)).ToDictionary(a => a.Id);
+        var bySubscription = allocations.ToLookup(a => a.SubscriptionId);
+        return subscriptions.Select(s => Subscription(s, s.CoverageScope == CoverageScopes.Panel
+            ? bySubscription[s.Id].Select(a => assets.TryGetValue(a.InstalledAssetId, out var asset)
+                ? new CoverageAllocationView(a.Id, a.InstalledAssetId, a.UnitCount, asset.Manufacturer, asset.Model, asset.SerialNumber, asset.SerialNumber is null, asset.Status)
+                : new CoverageAllocationView(a.Id, a.InstalledAssetId, a.UnitCount, "", "", null, false, "UNKNOWN")).ToList()
+            : null)).ToList();
+    }
+
+    /// <summary>The purchased packages of the installation a request belongs to (every state; <c>entitlementState</c> says which protect now).</summary>
+    public async Task<IReadOnlyList<SubscriptionView>> PurchasedPackagesAsync(Guid projectId, CancellationToken token)
+        => await data.GetInstallationAsync(projectId, token) is { } installation
+            ? await SubscriptionsAsync(await data.ListSubscriptionsForContractAsync(installation.ContractId, false, token), token)
+            : [];
+
     public async Task<SubscriptionView> SubscriptionAsync(ServiceSubscription s, CancellationToken token)
+        => Subscription(s, s.CoverageScope == CoverageScopes.Panel ? await CoveredPanelsAsync(s, token) : null);
+
+    private SubscriptionView Subscription(ServiceSubscription s, IReadOnlyList<CoverageAllocationView>? coveredPanels)
     {
         return new SubscriptionView(s.Id, s.ContractId, s.ProjectId, s.Kind, s.Status, s.PackageName, s.Price, s.DurationMonths, AfterSalesRules.ParseMonths(s.VisitMonths),
             AfterSalesRules.ParseList(s.CoveredDisasterTypes), s.CoveragePercent, s.PerIncidentLimit, s.TermLimit, L(s.StartsAt), L(s.EndsAt), L(s.CoverageStartsAt),
             s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, L(s.CheckoutExpiresAt), s.CurrentPaymentAttemptId, L(s.PaidAt),
-            L(s.CancellationRequestedAt), s.CoverageScope, s.UnitPrice, s.CoveredUnits, s.CoverageScope == CoverageScopes.Panel ? await CoveredPanelsAsync(s, token) : null,
-            s.ContractServicePackageId, s.RenewsSubscriptionId);
+            L(s.CancellationRequestedAt), s.CoverageScope, s.UnitPrice, s.CoveredUnits, coveredPanels,
+            s.ContractServicePackageId, s.RenewsSubscriptionId, PackageEntitlementStates.Of(s, clock.GetUtcNow()), L(PackageEntitlementStates.WaitingPeriodEnd(s)));
     }
 
     /// <summary>The real panel rows a PANEL-scope term protects (a replaced panel keeps its row as history, with its status).</summary>

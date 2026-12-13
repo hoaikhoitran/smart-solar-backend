@@ -115,20 +115,8 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
         return Respond(await handlers.ReturnToReworkAsync(user, projectId, revision, request.Reason, cancellationToken));
     }
 
-    /// <summary>
-    /// Manager (only) approves, with a reason, that the installed panels / inverters differ from the accepted quotation (see
-    /// <c>equipment.differences</c>). Internal and final (INTERNALLY_APPROVED): the customer is informed, not asked.
-    /// </summary>
-    [HttpPost("installation-projects/{projectId:guid}/equipment-substitution/approve")]
-    [Authorize(Roles = RoleCodes.Manager)]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> ApproveSubstitution(Guid projectId, [FromBody] SubstitutionApprovalRequest request, CancellationToken cancellationToken)
-    {
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (request.ExpectedRevision is not { } revision) return Invalid("expectedRevision", "'expectedRevision' is required.");
-        if (request.Reason is { } reason && reason.Trim().Length > 400) return Invalid("reason", "'reason' must be at most 400 characters.");
-        return Respond(await handlers.ApproveSubstitutionAsync(user, projectId, revision, request.Reason, cancellationToken));
-    }
+    // 2026-12-14: POST installation-projects/{projectId}/equipment-substitution/approve was removed — after both parties signed, the installed equipment
+    // is exactly the contracted equipment (no substitution, no approval, no override). Unknown route now: 404.
 
     /// <summary>Evidence photo metadata (no storage locations). See <c>…/evidence/{evidenceId}/url</c> for a short-lived read URL.</summary>
     [ProducesResponseType(typeof(SmartSolar.Api.Contracts.ApiResponse<System.Collections.Generic.IReadOnlyList<SmartSolar.Modules.Installations.InstallationEvidenceFileView>>), StatusCodes.Status200OK)]
@@ -324,7 +312,7 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
 
 /// <summary>
 /// Customers follow their installation: progress, schedule, evidence, handover (no staff-only data). Read-only for decisions since 2026-11-18: the
-/// completion is accepted by the customer on <c>…/acceptance</c> and equipment substitutions are approved by a Manager.
+/// completion is accepted by the customer on <c>…/acceptance</c>; the installed equipment is the signed contract's (no substitution since 2026-12-14).
 /// </summary>
 [ApiController]
 [Route("api/customers/me/installation-projects")]

@@ -23,9 +23,6 @@ public sealed class CreateCustomerProfileHandler
         {
             Id = Guid.NewGuid(),
             UserId = command.UserId,
-            CustomerType = command.CustomerType,
-            CompanyName = string.IsNullOrWhiteSpace(command.CompanyName) ? null : command.CompanyName.Trim(),
-            TaxCode = string.IsNullOrWhiteSpace(command.TaxCode) ? null : command.TaxCode.Trim(),
             Note = string.IsNullOrWhiteSpace(command.Note) ? null : command.Note.Trim()
         };
 
