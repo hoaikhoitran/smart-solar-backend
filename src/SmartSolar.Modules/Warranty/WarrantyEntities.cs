@@ -102,10 +102,10 @@ public sealed class WarrantyPolicy
     /// </summary>
     public int? ReplacementDurationMonths { get; set; }
 
-    /// <summary>Conditions the manufacturer sets for a free replacement (confirmed by a Manager with evidence before approval).</summary>
+    /// <summary>Conditions the manufacturer sets for a free replacement (informative; a recorded inspection fact that they are not met makes it NOT_ELIGIBLE).</summary>
     public string? ReplacementConditions { get; set; }
 
-    /// <summary>Exclusions of the free replacement (a Manager confirms that none applies before approval).</summary>
+    /// <summary>Exclusions of the free replacement (informative; a recorded inspection fact that one applies makes it NOT_ELIGIBLE).</summary>
     public string? ReplacementExclusions { get; set; }
 
     public string Status { get; set; } = null!;

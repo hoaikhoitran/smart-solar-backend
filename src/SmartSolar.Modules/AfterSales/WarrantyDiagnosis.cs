@@ -333,7 +333,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     /// <summary>
     /// Manager decision guard for a structured item (Business V3): the server re-evaluates (stored) and the contractual evaluation is authoritative.
     /// <list type="bullet">
-    /// <item>A warranty coverage needs that warranty to be ELIGIBLE. REQUIRES_REVIEW needs the missing facts (evidence, activation date, claim decision…)
+    /// <item>A warranty coverage needs that warranty to be ELIGIBLE. REQUIRES_REVIEW needs the missing data (evidence, activation date, claim decision…)
     /// and a re-evaluation; only a legacy record without any contractual snapshot is decided under the legacy rules, with a reason.</item>
     /// <item>CHARGEABLE or DISASTER_PROTECTION is refused while a free warranty is ELIGIBLE: a reason never overrides the policy. A wrong diagnosis is corrected
     /// (fault code / facts) and re-evaluated instead. Disaster support is refused while the incident is covered free; charging is refused while an approved claim applies.</item>
@@ -692,7 +692,8 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     /// EXCLUSIONS assessment (NOT_APPLICABLE / APPLIES), the EVIDENCE (SUFFICIENT / INSUFFICIENT, naming the evidence rows), and for a free replacement the
     /// DEFECT_CAUSE (PRODUCT_DEFECT / NOT_PRODUCT_DEFECT) and the replacement conditions / exclusions — for the warranty type and its contract snapshot. The
     /// backend then re-evaluates and decides the coverage automatically (no Manager approval) and, for a device whose off-site repair already failed, its
-    /// free-replacement path. A fact never grants anything by itself; finalized entitlements do not change.
+    /// free-replacement path. OPTIONAL (2026-12-14): eligibility never waits for a fact; a recorded fact applies only what it establishes (an exclusion that
+    /// applies, unmet conditions, not a product defect, insufficient evidence). A fact never grants anything by itself; finalized entitlements do not change.
     /// </summary>
     public async Task<OperationResult<VisitWarrantyContextView>> RecordTechnicianFactAsync(Guid technicianUserId, Guid visitId, Guid itemId, FactConfirmationInput input,
         CancellationToken cancellationToken)

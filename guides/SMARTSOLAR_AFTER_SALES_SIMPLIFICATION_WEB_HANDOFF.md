@@ -22,7 +22,7 @@ Envelope: `{ "isSuccess": true, "data": …, "traceId": "…" }` or `{ "isSucces
 | – | The legacy Manager coverage decision is strictly for historical contracts. | Only a contract with no warranty schedule at all. New contracts never use it. |
 | – | Chargeable replacement uses Flow 2. | Unchanged: the technician's `replacement-purchase` at the return visit. |
 
-The normal workflow has no Manager approval of warranty or free replacement: the technician supplies facts and the backend decides.
+The normal workflow has no Manager approval of warranty or free replacement: the technician submits the diagnosis (affected equipment, fault code, proposed repair method, visit evidence) and the backend decides. Policy-fact confirmations are optional (§3.1).
 
 ## 2. Request progress (detail and list, same rule)
 
@@ -61,13 +61,13 @@ The detail routes `GET /api/manager/after-sales/requests/{requestId}` (Manager, 
   "eligibilityResult": "REQUIRES_REVIEW", "evaluation": { "candidates": [ … ], "reasonCodes": [ … ], "explanation": "…", "contractHasWarrantySchedule": true },
   "repairMethod": "ON_SITE", "repairMethodApproved": false,
   "entitlementOutcome": "INSUFFICIENT_INFORMATION",
-  "missingInformation": ["MANUFACTURER: CONDITIONS: Lỗi sản xuất được xác nhận…", "MANUFACTURER: EVIDENCE: Ảnh thiết bị, ảnh tem serial…"] }
+  "missingInformation": ["MANUFACTURER: EVIDENCE: Ảnh thiết bị, ảnh tem serial… (no visit evidence yet)"] }
 ```
 
 | `entitlementOutcome` | Meaning | Who acts |
 |---|---|---|
 | `DECIDED` | `coverage` set: a free warranty (MANUFACTURER_WARRANTY, WARRANTY_EXTENSION, INSTALLATION_WARRANTY, REPAIR_WARRANTY), DISASTER_PROTECTION, or CHARGEABLE (no warranty applies; reasons in `evaluation`). | Nobody. Free items are AUTHORIZED; chargeable items go to the quotation. |
-| `INSUFFICIENT_INFORMATION` | A fact, evidence, the repair method or a verified warranty start is missing. Also: a device of a NEW contract that is not linked to a warranty-schedule line (message "The device is not linked to a line of the contract's warranty schedule…"). Never charged meanwhile. | The technician; for an unlinked device, the equipment record must be corrected (see §12, unresolved). |
+| `INSUFFICIENT_INFORMATION` | Genuinely missing data only: visit evidence the policy requires, the repair method, or a verified warranty start. Also: a device of a NEW contract that is not linked to a warranty-schedule line (message "The device is not linked to a line of the contract's warranty schedule…"). Never charged meanwhile. | The technician; for an unlinked device, the equipment record must be corrected (see §12, unresolved). |
 | `DIAGNOSIS_UNRESOLVED` | No registered fault code. This includes an item recorded before structured diagnosis on a contract that has a warranty schedule: the backend marks it `diagnosisState: CORRECTION_REQUIRED` with a review note. | The technician re-diagnoses it with a code. |
 | `AWAITING_CLAIM_DECISION` | Disaster protection may apply; the claim is not assessed yet. | Manager: claim decision. |
 | `LEGACY_DECISION_REQUIRED` | Historical contract only (no warranty schedule at all). | Manager: legacy decision (§5). |
@@ -76,7 +76,7 @@ The detail routes `GET /api/manager/after-sales/requests/{requestId}` (Manager, 
   1. A free warranty the snapshot finds ELIGIBLE, in engine order: manufacturer, warranty extension, installation workmanship, repair workmanship.
   2. Disaster protection of an approved claim.
   3. NOT_ELIGIBLE everywhere → CHARGEABLE.
-- An eligible fault inside the period is not enough: every stated condition, exclusion and evidence requirement must be recorded.
+- No confirmation is awaited (§3.1): a covered (not excluded) registered fault inside the signed snapshot's period is ELIGIBLE once any required evidence exists.
 - Partial remedies are priced by the server (`payableRemedies`).
 - **History:**
   - `ENTITLEMENT_EVALUATED`;
@@ -89,6 +89,16 @@ The detail routes `GET /api/manager/after-sales/requests/{requestId}` (Manager, 
   - technician `WARRANTY_INFORMATION_REQUIRED`;
   - Managers `LEGACY_COVERAGE_DECISION_REQUIRED` (historical contracts only).
 - **No longer sent to Managers:** `DIAGNOSIS_SUBMITTED`, `SUPPLEMENTARY_ITEM_FOUND`, `DIAGNOSIS_CORRECTED`.
+
+### 3.1 Automatic eligibility without confirmations (delta, 2026-12-14)
+
+- **Inputs:** the signed warranty snapshot, the incident date (request creation), the warranty period, the classified fault against the snapshot's covered / excluded list, and the objectively available evidence (visit evidence rows). Preview (`…/warranty-evaluation`) and submission use the same evaluation.
+- **ELIGIBLE / NOT_ELIGIBLE** are returned automatically when these data exist. `CONDITIONS`, `EXCLUSIONS` and `EVIDENCE` confirmations are **no longer gates**; `conditionsSatisfied` stays `null` unless a fact was actually recorded (nothing is assumed).
+- **REQUIRES_REVIEW** (→ `INSUFFICIENT_INFORMATION`) only for genuinely missing data: unknown warranty start / unverified source, no visit evidence while the snapshot requires evidence, an inactive or unlinked device, a policy missing at signing, a pending disaster claim.
+- **Recorded facts stay optional** (technician `…/facts`, Manager `policy-facts` correction with evidence): they apply only what they establish — `EXCLUSIONS=APPLIES` or `CONDITIONS=NOT_SATISFIED` → NOT_ELIGIBLE; `EVIDENCE=INSUFFICIENT` → missing evidence.
+- **Free replacement**, same principle: independent replacement period from the original warranty start, replacement-eligible covered fault and visit evidence → ELIGIBLE; still finalized only when the off-site repair fails (NOT_REPAIRED). `DEFECT_CAUSE`, `REPLACE_CONDITIONS`, `REPLACE_EXCLUSIONS` and `EVIDENCE` confirmations are no longer required; a recorded `NOT_PRODUCT_DEFECT`, `APPLIES`, `NOT_SATISFIED` or `INSUFFICIENT` → NOT_ELIGIBLE. Legacy (`LEGACY_REMEDY_SCOPE`) contracts unchanged.
+- **No longer produced** (history only, may appear in stored evaluations): `CONDITIONS_UNCONFIRMED`, `EXCLUSIONS_UNCONFIRMED`, `EVIDENCE_UNCONFIRMED`, `DEFECT_CAUSE_UNCONFIRMED`, `REPLACEMENT_CONDITIONS_UNCONFIRMED`, `REPLACEMENT_EXCLUSIONS_UNCONFIRMED`. Remove any "Quản lý xác nhận / chờ xác nhận dữ kiện" wording.
+- **API:** no route, field or error code changed. Unchanged: disaster claim decision, warranty extension, historical contracts (legacy Manager decision), Flow 2 purchases.
 
 ## 4. Manager actions
 
@@ -285,14 +295,14 @@ These were not executed; only compilation was run. Use a TEST contract with warr
 
 | # | Scenario | Steps | Expected |
 |---|---|---|---|
-| 1 | Covered on-site repair | Inspection (`faultCode` covered, `repairMethod` ON_SITE, `stayOnSite`) → facts CONDITIONS=SATISFIED, EXCLUSIONS=NOT_APPLICABLE, EVIDENCE=SUFFICIENT | `DECIDED` MANUFACTURER_WARRANTY, AUTHORIZED, READY_FOR_WORK (`stage` REPAIR). "Bắt đầu làm" → "Hoàn thành sửa chữa" → PENDING_CUSTOMER_ACCEPTANCE. No Manager step. |
+| 1 | Covered on-site repair | Visit photo, then inspection (`faultCode` covered, `repairMethod` ON_SITE, `stayOnSite`); no fact confirmation (§3.1) | `DECIDED` MANUFACTURER_WARRANTY, AUTHORIZED, READY_FOR_WORK (`stage` REPAIR). "Bắt đầu làm" → "Hoàn thành sửa chữa" → PENDING_CUSTOMER_ACCEPTANCE. No Manager step. |
 | 2 | Chargeable on-site repair | Excluded fault or expired warranty | `DECIDED` CHARGEABLE with reasons → AWAITING_QUOTATION → quotation, agreement, payment → READY_FOR_WORK. |
 | 3 | Mixed items | One covered + one excluded item | One AUTHORIZED, one quoted. Covered work never priced. |
-| 4 | Insufficient evidence | Covered fault, no EVIDENCE fact | `INSUFFICIENT_INFORMATION` + `missingInformation`. AWAITING_DECISION, no quotation task, technician notified. |
+| 4 | Insufficient evidence | Covered fault, snapshot requires evidence, no visit evidence (or a recorded `EVIDENCE=INSUFFICIENT`) | `INSUFFICIENT_INFORMATION` + `missingInformation`. AWAITING_DECISION, no quotation task, technician notified. |
 | 5 | Expired warranty | Incident after the end | MANUFACTURER NOT_ELIGIBLE `WARRANTY_EXPIRED` → CHARGEABLE. |
 | 6 | Active warranty, expired replacement period | Method REPLACEMENT | `INSUFFICIENT_INFORMATION` (choose a repair method); with ON_SITE/OFF_SITE → MANUFACTURER_WARRANTY. A later failure → NOT_ELIGIBLE (`REPLACEMENT_PERIOD_EXPIRED`). |
 | 7 | Successful factory repair | Pickup → acknowledge → REPAIRED | `EQUIPMENT_READY_FOR_RETURN` → booking → original serial verified → acceptance. |
-| 8 | Failed repair, free replacement | Replacement facts recorded → NOT_REPAIRED | `FREE_REPLACEMENT_ENTITLED`, funding WARRANTY. Register (no `productId` → the original's product) with `readyForReturn` true → customer books → new asset PENDING_ACCEPTANCE, same product, original warranty dates. No payment. |
+| 8 | Failed repair, free replacement | Replacement-eligible covered fault inside the replacement period, visit evidence → NOT_REPAIRED (no fact confirmation) | `FREE_REPLACEMENT_ENTITLED`, funding WARRANTY. Register (no `productId` → the original's product) with `readyForReturn` true → customer books → new asset PENDING_ACCEPTANCE, same product, original warranty dates. No payment. |
 | 9 | Failed repair, not entitled | Not replacement-eligible fault → NOT_REPAIRED | `FREE_REPLACEMENT_NOT_ELIGIBLE`. Register → 409 `WARRANTY_REPLACEMENT_NOT_ELIGIBLE`. Unrepaired return; Flow 2 purchase at the return visit. |
 | 10 | Period ends during factory repair | Report inside the period, NOT_REPAIRED after it | Still entitled (incident date). |
 | 11 | Replacement not yet at SmartSolar | Register with `readyForReturn` false, later `ready-for-return` | Customer notified only at `ready-for-return` ("thiết bị thay thế … sẵn sàng"). |

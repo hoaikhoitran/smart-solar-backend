@@ -9,7 +9,7 @@ namespace SmartSolar.Modules.AfterSales;
 
 /// <param name="FaultCode">Registered, active fault code applicable to the asset (Business V3); free text never replaces it.</param>
 /// <param name="Unresolved">The fault is not in the catalog: record <paramref name="ObservedCondition"/>; a Manager classifies it (no code, no decision).</param>
-/// <param name="RepairMethod">Proposed technical method (ON_SITE, OFF_SITE, REPLACEMENT); the Manager confirms it with the coverage decision.</param>
+/// <param name="RepairMethod">Proposed technical method (ON_SITE, OFF_SITE, REPLACEMENT); the backend decides the coverage from it automatically (2026-12-14).</param>
 public sealed record DiagnosedItemInput(Guid? AssetId, string? Description, string? Diagnosis, string? RequiredParts, string? FaultCode = null,
     bool Unresolved = false, string? ObservedCondition = null, string? Cause = null, string? RepairMethod = null);
 
