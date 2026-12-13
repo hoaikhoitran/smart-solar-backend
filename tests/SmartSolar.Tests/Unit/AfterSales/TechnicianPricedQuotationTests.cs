@@ -145,7 +145,7 @@ public sealed class TechnicianPricedQuotationTests
         var term = await storm.ActiveTermAsync(hs, await storm.PackageAsync(hs.AdminId, ServicePackageKinds.DisasterProtection));
         storm.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var fault = await storm.FaultAsync(hs, "Storm broke panels", disasterType: DisasterTypes.Storm, incidentAt: storm.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await storm.Manager().DecideClaimAsync(hs.ManagerId, fault.RequestId, true, "confirmed", None)).Succeeded);
+        // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var stormItems = await storm.InspectedAsync(hs, fault.RequestId, storm.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await storm.DecideAsync(hs, fault.RequestId, (stormItems[0], ItemCoverages.DisasterProtection));
         var panel = await CatalogAsync(storm, "PNL-REPL", ProductTypes.SolarPanel, 2_000_000m);

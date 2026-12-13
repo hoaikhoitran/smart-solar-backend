@@ -518,3 +518,62 @@ Behaviour changes to reconcile in the same phase:
 - Manager fact confirmations without evidence;
 - the after-sales tests listed earlier (Manager coverage decision, replacement approval reason, `estimatedMinutes`).
 
+
+## 19. Final business and schema consolidation (delta, backend 2026-12-14, after `2beb9d4`)
+
+Audited against Web `HuuFuoc/smart-solar@2b05bff` (2026-12-13). Nothing here is applied to the client; the files below need the change.
+
+### 19.1 Removed routes
+
+| Route | Replacement |
+|---|---|
+| `POST /api/manager/after-sales/requests/{requestId}/claim-decision` (Manager) | None — disaster claims are evaluated automatically (§19.2). Now 404. |
+| `GET /api/administrative-units/legacy-lookup` (anonymous) | None — current catalog only: `GET /api/administrative-units/provinces`, `GET /api/administrative-units/communes?provinceCode=79&q=…`. Now 404. |
+
+### 19.2 Disaster protection without Manager approval
+
+- The claim is still recorded when the customer reports the fault (`disasterType`, `incidentOccurredAt`): `SUBMITTED`, or `NOT_ELIGIBLE` with `decisionReason` (no covering paid term, uncovered type, waiting period, reported after the term).
+- When the technician's diagnosis is evaluated (inspection report, supplementary item, fact, `entitlement-evaluation`, or a historical-contract coverage decision), the backend re-checks the rules and the **visit evidence of the damage**:
+  - eligible → `claim.status = APPROVED`, `decidedByUserId = null`, event `CLAIM_ELIGIBLE`; the item gets `DISASTER_PROTECTION` automatically; partial support / limits / reservation at quotation issue / consumption at acceptance are unchanged;
+  - not eligible → `NOT_ELIGIBLE` with the reason, event `CLAIM_NOT_ELIGIBLE`; the item continues with the other warranties or as `CHARGEABLE` (quotation);
+  - no visit evidence yet → stays `SUBMITTED`; item `entitlementOutcome: INSUFFICIENT_INFORMATION`, `missingInformation: ["DISASTER_PROTECTION: visit evidence (photos) of the damage"]`.
+- `AWAITING_CLAIM_DECISION` is no longer produced (history only). Reason `DISASTER_CLAIM_PENDING` now means "visit evidence of the damage is missing".
+- Customer notification `CLAIM_DECIDED` is sent by the backend (Vietnamese text states eligible / not eligible with the reason).
+- `POST /api/customers/me/after-sales/requests/{requestId}/reconsideration` stays only for claims a Manager **rejected before this release**: it re-evaluates at once by the same rules (no Manager step). New claims are never `REJECTED`.
+- Existing `SUBMITTED` / `RECONSIDERATION_REQUESTED` claims are not approved by any migration; they are evaluated at the next evaluation (Manager `POST /api/manager/after-sales/requests/{requestId}/entitlement-evaluation`).
+- Errors: `AFTER_SALES_INVALID_STATE` "The disaster-protection claim is not eligible (evaluated automatically)." replaces "Approve the disaster-protection claim first.".
+
+**Web files:** `src/features/after-sales/ClaimDecisionPanel.tsx` (remove approve / reject, show status + `decisionReason` read-only), `src/pages/after-sales-request-page.tsx` (`canDecide` prop), `src/services/managerAfterSalesService.ts` + `src/services/api/endpoints.ts` (`claimDecision`), `src/features/after-sales/structuredRules.ts` (lines 29–32 `*_UNCONFIRMED` as history; line 294 `AWAITING_CLAIM_DECISION` label → history), `src/features/warranty/warrantyDisplay.ts` (`DISASTER_CLAIM_PENDING` → "Chờ ảnh hiện trạng thiệt hại của kỹ thuật viên"), `src/features/after-sales/ReportFaultDialog.tsx` (hint: "hệ thống tự xét hỗ trợ theo gói sau khi kỹ thuật viên kiểm tra"), `src/types/res/*AfterSalesRes.ts` (comments).
+
+### 19.3 Automatic warranty eligibility (from §3.1)
+
+No confirmation of CONDITIONS / EXCLUSIONS / EVIDENCE / DEFECT_CAUSE is awaited. `DiagnosisReview.tsx` `FactDialog` stays as the optional correction (Manager, with evidence); do not present it as a required step.
+
+### 19.4 Free replacement — exact original product
+
+`src/features/after-sales/pickupRules.ts` `replacementBody` is correct: a free replacement sends no `productId`, `manufacturer` or `model` (the backend uses the original's catalog product). The catalog picker in `ManagerPickupPanel.tsx` (lines 271–340) must stay limited to the previous-flow PAID replacement (`!draft.free`); never offer it for a free replacement. Errors: 409 `AFTER_SALES_REPLACEMENT_PRODUCT_INCOMPATIBLE`, 409 `AFTER_SALES_REPLACEMENT_PRODUCT_BLOCKED` (`ORIGINAL_PRODUCT_UNKNOWN` / `ORIGINAL_PRODUCT_UNAVAILABLE`: report, no substitute).
+
+### 19.5 Replacement equipment and packages — owner decision 2026-12-14: disaster coverage is CONTRACT-SCOPED
+
+| Case | Coverage |
+|---|---|
+| Free warranty replacement (same contract) | At the customer's acceptance the applicable existing coverage moves to the accepted replacement panel: the original allocation is ended (`endedAt`, `transferredToAllocationId`) and the same term continues on the replacement (`COVERAGE_TRANSFERRED_ON_REPLACEMENT`). One active allocation per panel; the eligible-panel count is unchanged. |
+| Paid replacement through Flow 2 (new contract) | The new equipment belongs to the NEW contract. Nothing moves across contracts. The original's paid coverage stays recorded on the original (history); the original, returned unrepaired, is non-operational and no longer eligible on its contract. The new panel may buy disaster protection under its new contract. |
+
+No cross-contract transfer, refund or compensation workflow exists; do not offer one. Verified by `tests/SmartSolar.Tests/EndToEnd/FinalBusinessRulesVerificationE2ETests.cs` (`A_free_replacement_takes_over_…`, `An_original_returned_unrepaired_keeps_…`).
+
+- Free replacement: the new device stays on the original installation / contract (`replacesAssetId`); at the customer's acceptance the original becomes `REPLACED` and is no longer sellable; the accepted replacement counts for package purchases of that contract; existing per-panel coverage moves to it (no duplicate).
+- Purchased equipment (Flow 2 `replacement-purchase`): a new contract / installation; its panels count only for that contract. The original returned unrepaired is non-operational and is never sold a package again.
+- Disaster purchase covers every eligible panel of the contract (no `quantity` / `targetAssets`); warranty extension exactly one serialised panel; renewals unchanged.
+
+### 19.6 Administrative catalog
+
+Remove the legacy lookup: `src/features/pre-surveys/LegacyWardLookup.tsx`, `src/features/pre-surveys/legacyLookup.ts`, `src/hooks/useCommunes.ts` (legacy query key), `src/services/administrativeUnitService.ts` (`legacyLookup`), `src/services/api/endpoints.ts` (`legacyLookup`), `src/types/res/administrativeUnitsRes.ts` (`LegacyLookupView`), `src/common/administrativeUnit.ts` (comment). A superseded commune is refused with `ADMINISTRATIVE_LOCATION_SUPERSEDED` ("Choose a current commune.").
+
+### 19.7 One-time maintenance and work report (unchanged, verified)
+
+`ONE_TIME_MAINTENANCE`: inspection → items decided automatically (covered items are authorized, never priced) → technician quotation for chargeable work → customer agreement and payment → work → acceptance. A fault found during maintenance stays an item of the same request. The work report completes only authorized / paid items; an item away off site blocks the report (`AFTER_SALES_EQUIPMENT_OFF_SITE`) until its return is verified.
+
+### 19.8 Database (not applied)
+
+Migration `20261213184650_FinalBusinessAndSchemaConsolidation` drops `administrative_legacy_commune_map` and `administrative_catalog_import` (all rows). SQL: `guides/sql/FINAL_BUSINESS_AND_SCHEMA_CONSOLIDATION_PREFLIGHT_READONLY.sql`, `…_DEPLOY_IDEMPOTENT.sql`, `…_VERIFY.sql`. No other schema change; `disaster_claim` and its history are kept.

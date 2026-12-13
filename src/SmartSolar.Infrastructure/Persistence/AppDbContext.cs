@@ -61,9 +61,7 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<SmartSolar.Modules.AdministrativeUnits.AdministrativeCommune> AdministrativeCommunes => Set<SmartSolar.Modules.AdministrativeUnits.AdministrativeCommune>();
 
-    public DbSet<SmartSolar.Modules.AdministrativeUnits.AdministrativeLegacyCommuneMap> AdministrativeLegacyCommuneMaps => Set<SmartSolar.Modules.AdministrativeUnits.AdministrativeLegacyCommuneMap>();
 
-    public DbSet<SmartSolar.Modules.AdministrativeUnits.AdministrativeCatalogImport> AdministrativeCatalogImports => Set<SmartSolar.Modules.AdministrativeUnits.AdministrativeCatalogImport>();
 
     public DbSet<SurveyRequestEvent> SurveyRequestEvents => Set<SurveyRequestEvent>();
 

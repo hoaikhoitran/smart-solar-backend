@@ -80,7 +80,6 @@ public sealed record ScheduleVisitRequest(Guid TechnicianUserId, DateTimeOffset 
 public sealed record CoverageDecisionRequest(Guid ItemId, string? Coverage, string? Reason, string? RepairMethod = null);
 /// <param name="ExpectedRevision">The request revision the decision was reviewed on; required when an item has a structured diagnosis (Business V3).</param>
 public sealed record CoverageRequest(IReadOnlyList<CoverageDecisionRequest>? Decisions, int? ExpectedRevision = null);
-public sealed record DecisionRequest(bool Approve, string? Reason);
 public sealed record DuplicateRequest(Guid OriginalRequestId, string? Reason);
 public sealed record DisputeReviewRequest(bool RequireRework, string? Note);
 /// <summary>Approval cancels unpaid work only; paid work answers 409 AFTER_SALES_PAID_CANCELLATION_UNSUPPORTED (refunds are not handled in this system).</summary>

@@ -56,7 +56,7 @@ public sealed class PostgresAfterSalesConcurrencyTests
         foreach (var (name, day) in new[] { ("Storm broke the east array", 2), ("Storm broke the west array", 3) })
         {
             var storm = await ctx.FaultAsync(h, name, disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddHours(-2));
-            Assert.True((await ctx.Manager().DecideClaimAsync(h.ManagerId, storm.RequestId, true, "confirmed", None)).Succeeded);
+            // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
             var item = (await ctx.InspectedAsync(h, storm.RequestId, ctx.Clock.GetUtcNow().AddDays(day), new DiagnosedItemInput(null, "Panels", "cracked", null)))[0];
             await ctx.DecideAsync(h, storm.RequestId, (item, ItemCoverages.DisasterProtection));
             await ctx.ClaimQuotationTaskAsync(h, storm.RequestId);

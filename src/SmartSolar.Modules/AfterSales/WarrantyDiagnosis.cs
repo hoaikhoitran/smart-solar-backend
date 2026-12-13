@@ -140,13 +140,15 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
         var repairs = await PriorRepairsAsync(request, token);
         var claim = await data.FindClaimForRequestAsync(request.Id, false, token);
         var hasEvidence = (await data.ListEvidenceAsync(request.Id, token)).Any(e => e.VisitId is not null);
+        // A pending disaster claim is evaluated by the same automatic rules as at submission (preview and decision agree; nothing is stored here).
+        var claimStatus = claim is null ? null : (await DisasterClaimEvaluation.ResultAsync(data, request, claim, hasEvidence, token)).Status ?? claim.Status;
         var input = new EligibilityInput(fault,
             asset is null ? null : new EligibilityAsset(asset.Id, asset.AssetType, asset.Status, asset.SerialNumber, asset.WarrantyStartsAt, asset.WarrantyEndsAt,
                 asset.ContractWarrantyItemId),
             request.CreatedAt, hasEvidence, equipment, workmanship, installation?.HandoverAt, request.InstallationWarrantyEndsAt,
             request.WithinRepairWarranty && repairs.Count == 0, repairs,
             asset is { AssetType: AssetTypes.Panel } ? await ExtensionsAsync(request, asset, token) : [],
-            claim is null ? null : new DisasterFact(claim.Id, claim.Status, claim.DisasterType), confirmations);
+            claim is null ? null : new DisasterFact(claim.Id, claimStatus!, claim.DisasterType), confirmations);
         // The contract's warranty schedule existence separates a historical contract (legacy decision) from a new one whose device is just not linked.
         return WarrantyEligibilityEngine.Evaluate(input, time.GetUtcNow()) with { ContractHasWarrantySchedule = schedule.Count > 0 };
     }
@@ -265,7 +267,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     /// <summary>REQUIRES_REVIEW reasons that no new fact can resolve (records made before Business V3): decided under the legacy rules with a recorded reason.</summary>
     private static readonly string[] LegacyCompatibilityReasons = [EligibilityReasons.SnapshotMissing, EligibilityReasons.LegacyRepairWarranty];
 
-    /// <summary>Reasons a new fact resolves (evidence, activation date, active asset, claim decision): never decided around.</summary>
+    /// <summary>Reasons new data resolves (evidence, activation date, active asset, the damage evidence of a disaster claim): never decided around.</summary>
     private static readonly string[] FactReasons =
     [
         EligibilityReasons.EvidenceMissing, EligibilityReasons.StartNotDetermined, EligibilityReasons.AssetNotActive, EligibilityReasons.PolicyMissing,
@@ -290,7 +292,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
         if (evaluation is null) return (EntitlementOutcomes.InsufficientInformation, ["evaluation"]);
         if (evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection) is { } disaster
             && disaster.ReasonCodes.Contains(EligibilityReasons.DisasterClaimPending) && !evaluation.Candidates.Any(c => c.Result == EligibilityResults.Eligible))
-            return (EntitlementOutcomes.AwaitingClaimDecision, []);
+            return (EntitlementOutcomes.InsufficientInformation, disaster.MissingConditions.Select(m => $"{disaster.WarrantyType}: {m}").ToList());
         var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
         if (review.Count > 0 && review.All(LegacyOnly) && !evaluation.Candidates.Any(c => c.Result == EligibilityResults.Eligible))
             return evaluation.IsHistoricalContract
@@ -333,7 +335,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
     /// <summary>
     /// Manager decision guard for a structured item (Business V3): the server re-evaluates (stored) and the contractual evaluation is authoritative.
     /// <list type="bullet">
-    /// <item>A warranty coverage needs that warranty to be ELIGIBLE. REQUIRES_REVIEW needs the missing data (evidence, activation date, claim decision…)
+    /// <item>A warranty coverage needs that warranty to be ELIGIBLE. REQUIRES_REVIEW needs the missing data (evidence, activation date, damage evidence…)
     /// and a re-evaluation; only a legacy record without any contractual snapshot is decided under the legacy rules, with a reason.</item>
     /// <item>CHARGEABLE or DISASTER_PROTECTION is refused while a free warranty is ELIGIBLE: a reason never overrides the policy. A wrong diagnosis is corrected
     /// (fault code / facts) and re-evaluated instead. Disaster support is refused while the incident is covered free; charging is refused while an approved claim applies.</item>
@@ -405,7 +407,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
             {
                 if (!LegacyOnly(candidate))
                     return Refuse(AfterSalesErrorCodes.EvaluationFactsMissing,
-                        $"the evaluation needs more facts ({string.Join("; ", candidate.MissingConditions)}): add them (evidence, activation date, claim decision) and decide again.");
+                        $"the evaluation needs more facts ({string.Join("; ", candidate.MissingConditions)}): add them (evidence, activation date, damage evidence) and decide again.");
                 if (!hasReason)
                     return Refuse(AfterSalesErrorCodes.ReasonRequired, "a record without contractual snapshot is decided under the legacy rules: record the verified facts in the reason.");
             }

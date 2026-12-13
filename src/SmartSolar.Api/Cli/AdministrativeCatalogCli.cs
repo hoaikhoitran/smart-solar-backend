@@ -163,7 +163,7 @@ public static class AdministrativeCatalogCli
             if (apply) await output.WriteLineAsync("Nothing was applied.");
             return;
         }
-        await output.WriteLineAsync($"Valid: {result.Report.Communes.Count} communes, {result.Report.Legacy.Count} legacy mappings.");
+        await output.WriteLineAsync($"Valid: {result.Report.Communes.Count} communes.");
         if (result.Diff is { } diff)
         {
             await output.WriteLineAsync("Diff against the database:");
@@ -171,9 +171,8 @@ public static class AdministrativeCatalogCli
             await output.WriteLineAsync($"  communes: {diff.NewCommunes.Count} new, {diff.ChangedCommunes.Select(c => c.Code).Distinct().Count()} changed, {diff.ClosedCommunes.Count} closed, {diff.ReopenedCommunes.Count} reopened");
             foreach (var change in diff.ChangedCommunes.Take(50)) await output.WriteLineAsync($"    changed {change.Code} {change.Field}: {change.Before} -> {change.After}");
             if (diff.ClosedCommunes.Count > 0) await output.WriteLineAsync($"    closed (valid_to = effective date): {string.Join(", ", diff.ClosedCommunes)}");
-            await output.WriteLineAsync($"  legacy map: {diff.NewLegacyRows} new, {diff.ChangedLegacyRows} changed, {diff.UnchangedLegacyRows} unchanged, {diff.RetainedLegacyRows} retained (not in this dataset, never deleted)");
         }
-        if (result.AlreadyApplied) await output.WriteLineAsync("This dataset key is already applied with the same checksums (re-applying changes nothing).");
+        if (result.AlreadyApplied) await output.WriteLineAsync("The database already holds exactly this dataset (re-applying changes nothing).");
         if (result.Refusals.Count > 0)
         {
             await output.WriteLineAsync("REFUSED:");

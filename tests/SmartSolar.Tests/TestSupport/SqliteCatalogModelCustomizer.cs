@@ -38,7 +38,6 @@ public sealed class SqliteCatalogModelCustomizer : ModelCustomizer
         ConvertSortableColumns(modelBuilder.Entity<SmartSolar.Modules.Scheduling.Zones.OperationalZoneCommune>());
         ConvertSortableColumns(modelBuilder.Entity<SmartSolar.Modules.Scheduling.Zones.TechnicianZoneMembership>());
         ConvertSortableColumns(modelBuilder.Entity<SmartSolar.Modules.AdministrativeUnits.AdministrativeProvince>());
-        ConvertSortableColumns(modelBuilder.Entity<SmartSolar.Modules.AdministrativeUnits.AdministrativeCatalogImport>());
         ConvertSortableColumns(modelBuilder.Entity<SurveyRequestEvent>());
         ConvertSortableColumns(modelBuilder.Entity<TechnicianAppointmentEvent>());
         ConvertSortableColumns(modelBuilder.Entity<SchedulingNotification>());

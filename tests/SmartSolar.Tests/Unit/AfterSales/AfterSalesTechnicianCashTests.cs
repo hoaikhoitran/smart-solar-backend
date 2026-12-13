@@ -125,7 +125,7 @@ public sealed class AfterSalesTechnicianCashTests
             perIncident: 50_000_000m, termLimit: 80_000_000m));
         storm.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var fault = await storm.FaultAsync(hs, "Storm broke panels", disasterType: DisasterTypes.Storm, incidentAt: storm.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await storm.Manager().DecideClaimAsync(hs.ManagerId, fault.RequestId, true, "confirmed", None)).Succeeded);
+        // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await storm.InspectedAsync(hs, fault.RequestId, storm.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await storm.DecideAsync(hs, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
         var panel = await CatalogAsync(storm, "PNL-FULL", ProductTypes.SolarPanel, 2_000_000m);
@@ -180,7 +180,7 @@ public sealed class AfterSalesTechnicianCashTests
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var fault = await ctx.FaultAsync(h, "Storm broke panels", disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await ctx.Manager().DecideClaimAsync(h.ManagerId, fault.RequestId, true, "confirmed", None)).Succeeded);
+        // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
         var panel = await CatalogAsync(ctx, "PNL-REPL", ProductTypes.SolarPanel, 2_000_000m);
@@ -194,14 +194,15 @@ public sealed class AfterSalesTechnicianCashTests
     }
 
     [Fact]
-    public async Task AS_CASH_09_a_rejected_disaster_claim_followed_by_a_paid_repair_in_cash()
+    public async Task AS_CASH_09_a_disaster_claim_not_eligible_by_the_rules_followed_by_a_paid_repair_in_cash()
     {
         await using var ctx = Create();
         var h = await ctx.HandedOverAsync();
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
-        var fault = await ctx.FaultAsync(h, "Storm?", disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await ctx.Manager().DecideClaimAsync(h.ManagerId, fault.RequestId, false, "No storm damage visible", None)).Succeeded);
+        // The incident happened during the waiting period: NOT_ELIGIBLE by the rules (no Manager rejection since 2026-12-14); the repair is chargeable.
+        var fault = await ctx.FaultAsync(h, "Storm?", disasterType: DisasterTypes.Storm, incidentAt: term.StartsAt!.Value.AddDays(1));
+        Assert.Equal(ClaimStatuses.NotEligible, fault.Claim!.Status);
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), Item("Panel"));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.Chargeable));
         var panel = await CatalogAsync(ctx, "PNL-PAID", ProductTypes.SolarPanel, 2_000_000m);

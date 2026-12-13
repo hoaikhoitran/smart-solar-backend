@@ -9,10 +9,7 @@ public sealed record CatalogManifestCounts(
     int? Communes,
     int? Wards,
     int? RuralCommunes,
-    int? SpecialZones,
-    int? LegacyMappings,
-    IReadOnlyDictionary<string, int> LegacyByMergeType,
-    IReadOnlyDictionary<string, int> LegacyByProvince);
+    int? SpecialZones);
 
 /// <summary>manifest.json of a packaged dataset (see ReferenceData/AdministrativeCatalog/&lt;datasetKey&gt;/manifest.json).</summary>
 public sealed record CatalogManifest(
@@ -31,38 +28,22 @@ public sealed record CatalogCommuneRow(int Line, string ProvinceCode, string Cod
 /// <summary>One verified commune reference point (WGS 84 degrees, at most 6 decimals) with its source.</summary>
 public sealed record CatalogReferencePointRow(int Line, string CommuneCode, decimal Latitude, decimal Longitude, string Source);
 
-public sealed record CatalogLegacyRow(
-    int Line,
-    string CommuneCode,
-    string? LegacyCommuneCode,
-    string? LegacyCommuneName,
-    string LegacyDistrictCode,
-    string LegacyDistrictName,
-    string LegacyProvinceCode,
-    string LegacyProvinceName,
-    string MergeType,
-    string? SourceNote)
-{
-    public string MatchKey => AdministrativeLegacyCommuneMap.KeyOf(LegacyDistrictCode, LegacyCommuneCode);
-}
-
 /// <summary>The raw files of a dataset directory: manifest text and the bytes of every file (checksums are computed on the bytes).</summary>
 public sealed record CatalogDatasetFiles(string ManifestJson, IReadOnlyDictionary<string, byte[]> Files)
 {
     public const string ManifestFileName = "manifest.json";
     public const string CommunesFileName = "communes.csv";
-    public const string LegacyMapFileName = "legacy-commune-map.csv";
 
     /// <summary>Optional: verified commune reference points (commune_code, latitude, longitude, source). Absent = no coordinates.</summary>
     public const string ReferencePointsFileName = "commune-reference-points.csv";
 
-    /// <summary>Reads manifest.json, communes.csv and legacy-commune-map.csv of <paramref name="directory"/> (missing CSVs are left out and reported by the validator).</summary>
+    /// <summary>Reads manifest.json, communes.csv and the optional reference points of <paramref name="directory"/> (a missing communes.csv is reported by the validator).</summary>
     public static async Task<CatalogDatasetFiles> LoadAsync(string directory, CancellationToken cancellationToken)
     {
         var manifestPath = Path.Combine(directory, ManifestFileName);
         if (!File.Exists(manifestPath)) throw new FileNotFoundException($"'{ManifestFileName}' was not found in the dataset directory.", manifestPath);
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var name in new[] { CommunesFileName, LegacyMapFileName, ReferencePointsFileName })
+        foreach (var name in new[] { CommunesFileName, ReferencePointsFileName })
         {
             var path = Path.Combine(directory, name);
             if (File.Exists(path)) files[name] = await File.ReadAllBytesAsync(path, cancellationToken);
@@ -92,8 +73,7 @@ public static class CatalogManifestParser
             source.ValueKind == JsonValueKind.Object ? Str(source, "url") : null,
             source.ValueKind == JsonValueKind.Object ? Str(source, "sha256") : null,
             files,
-            new CatalogManifestCounts(Int(counts, "communes"), Int(counts, "wards"), Int(counts, "ruralCommunes"), Int(counts, "specialZones"),
-                Int(counts, "legacyMappings"), Map(counts, "legacyByMergeType"), Map(counts, "legacyByProvince")));
+            new CatalogManifestCounts(Int(counts, "communes"), Int(counts, "wards"), Int(counts, "ruralCommunes"), Int(counts, "specialZones")));
     }
 
     private static string? Str(JsonElement e, string name)
@@ -101,15 +81,6 @@ public static class CatalogManifestParser
 
     private static int? Int(JsonElement e, string name)
         => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;
-
-    private static IReadOnlyDictionary<string, int> Map(JsonElement e, string name)
-    {
-        var result = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object)
-            foreach (var p in v.EnumerateObject())
-                if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var i)) result[p.Name] = i;
-        return result;
-    }
 }
 
 /// <summary>Minimal RFC 4180 reader (UTF-8, optional BOM, LF or CRLF, quoted fields with "" escapes). Values are returned as written (codes stay strings).</summary>

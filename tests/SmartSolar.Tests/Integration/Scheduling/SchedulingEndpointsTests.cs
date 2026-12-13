@@ -51,7 +51,7 @@ public sealed class SchedulingEndpointsTests
     private static async Task<World> WorldAsync(AuthApiFactory factory)
     {
         _ = factory.Services;
-        await using (var db = factory.CreateDbContext()) await AdministrativeCatalogTestData.SeedCatalogAsync(db, withLegacyMap: true);
+        await using (var db = factory.CreateDbContext()) await AdministrativeCatalogTestData.SeedCatalogAsync(db);
         var (_, admin) = await factory.SeedUserClientAsync(RoleCodes.Admin, "Admin");
         var zone = await DataOf(await admin.PostAsJsonAsync("/api/admin/operational-zones", new { code = "KHU-BINH-TAN", name = "Khu Bình Tân" }), HttpStatusCode.Created);
         var zoneId = zone.GetProperty("zoneId").GetGuid();

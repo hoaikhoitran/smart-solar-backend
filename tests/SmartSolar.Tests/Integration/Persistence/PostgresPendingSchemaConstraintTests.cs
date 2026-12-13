@@ -390,7 +390,7 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         var historical = await HistoricalSubstitution.SeedAsync(ctx, projectId, paid.ManagerId, fingerprint, "Extra panel agreed on site (historical)");
         ctx.Db.EquipmentSubstitutionItems.Add(new EquipmentSubstitutionItem
         {
-            Id = Guid.NewGuid(), SubstitutionId = historical.Id, ProductId = panelProduct.Id, ProductType = "SOLAR_PANEL", Name = panelProduct.Name, ContractedQuantity = 12m, InstalledQuantity = 12,
+            Id = Guid.NewGuid(), SubstitutionId = historical.Id, ProductId = panelProduct.Id, ProductType = "SOLAR_PANEL", Name = panelProduct.Name, ContractedQuantity = 12m, InstalledQuantity = 11,
         });
         await ctx.Db.SaveChangesAsync();
         ctx.Db.ChangeTracker.Clear();

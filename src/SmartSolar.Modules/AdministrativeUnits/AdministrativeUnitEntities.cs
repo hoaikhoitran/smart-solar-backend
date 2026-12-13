@@ -44,58 +44,8 @@ public sealed class AdministrativeCommune
     public string? ReferencePointSource { get; set; }
 }
 
-/// <summary>
-/// One predecessor of a current commune (official conversion table, old → new). A current commune usually has several
-/// predecessors; a predecessor split between several current communes (PARTIAL) appears once per current commune.
-/// <see cref="LegacyCommuneCode"/> = null for a district-level predecessor (huyện Côn Đảo → đặc khu Côn Đảo).
-/// <see cref="MatchKey"/> = "{legacy_district_code}:{legacy_commune_code or '-'}" makes (commune_code, legacy district,
-/// legacy commune) unique with NULL treated as a value (EF Core 8 has no NULLS NOT DISTINCT); a check constraint keeps it
-/// consistent with the two columns.
-/// </summary>
-public sealed class AdministrativeLegacyCommuneMap
-{
-    public Guid Id { get; set; }
-    public string CommuneCode { get; set; } = null!;
-    public string? LegacyCommuneCode { get; set; }
-    public string? LegacyCommuneName { get; set; }
-    public string? LegacyCommuneSearchName { get; set; }
-    public string LegacyDistrictCode { get; set; } = null!;
-    public string LegacyDistrictName { get; set; } = null!;
-    public string LegacyDistrictSearchName { get; set; } = null!;
-    public string LegacyProvinceCode { get; set; } = null!;
-    public string LegacyProvinceName { get; set; } = null!;
-    public string MergeType { get; set; } = null!;
-    public string? SourceNote { get; set; }
-    public string MatchKey { get; set; } = null!;
-    public string DatasetKey { get; set; } = null!;
-
-    public static string KeyOf(string legacyDistrictCode, string? legacyCommuneCode) => $"{legacyDistrictCode}:{legacyCommuneCode ?? "-"}";
-}
-
-/// <summary>Audit of a catalog dataset import (dry runs are not recorded; an applied dataset key can never be re-applied with other files).</summary>
-public sealed class AdministrativeCatalogImport
-{
-    public Guid Id { get; set; }
-    public string DatasetKey { get; set; } = null!;
-    public string SourceUrl { get; set; } = null!;
-    public string SourceSha256 { get; set; } = null!;
-    public DateOnly EffectiveFrom { get; set; }
-
-    /// <summary>JSON object file name → sha256 (jsonb).</summary>
-    public string FilesSha256 { get; set; } = null!;
-
-    /// <summary>JSON object of the manifest counts and of what the apply changed (jsonb).</summary>
-    public string Counts { get; set; } = null!;
-
-    public string Status { get; set; } = null!;
-    public DateTimeOffset ValidatedAt { get; set; }
-    public DateTimeOffset? AppliedAt { get; set; }
-
-    /// <summary>Operator name given on the command line (free text, never a credential).</summary>
-    public string? AppliedBy { get; set; }
-
-    public string? Notes { get; set; }
-}
+// 2026-12-14: administrative_legacy_commune_map (pre-2025 conversion table) and administrative_catalog_import (import history) were removed —
+// SmartSolar uses the current catalog only; the importer stays idempotent through the data diff.
 
 public static class ProvinceUnitTypes
 {
@@ -110,28 +60,6 @@ public static class CommuneUnitTypes
     public const string Commune = "COMMUNE";
     public const string SpecialZone = "SPECIAL_ZONE";
     public static readonly IReadOnlyList<string> All = [Ward, Commune, SpecialZone];
-}
-
-public static class LegacyMergeTypes
-{
-    /// <summary>The whole predecessor became part of the current commune.</summary>
-    public const string Whole = "WHOLE";
-
-    /// <summary>Only part of the predecessor: its territory is split between several current communes (always ambiguous).</summary>
-    public const string Partial = "PARTIAL";
-
-    /// <summary>Kept as is (possibly renamed).</summary>
-    public const string Unchanged = "UNCHANGED";
-
-    public static readonly IReadOnlyList<string> All = [Whole, Partial, Unchanged];
-}
-
-public static class CatalogImportStatuses
-{
-    public const string Validated = "VALIDATED";
-    public const string Applied = "APPLIED";
-    public const string Rejected = "REJECTED";
-    public static readonly IReadOnlyList<string> All = [Validated, Applied, Rejected];
 }
 
 public static class AdministrativeUnitErrorCodes
@@ -151,13 +79,10 @@ public static class AdministrativeCodeFormats
 {
     public const int ProvinceCodeLength = 2;
     public const int CommuneCodeLength = 5;
-    public const int LegacyDistrictCodeLength = 3;
 
     public static bool IsProvinceCode(string? code) => IsDigits(code, ProvinceCodeLength);
 
     public static bool IsCommuneCode(string? code) => IsDigits(code, CommuneCodeLength);
-
-    public static bool IsLegacyDistrictCode(string? code) => IsDigits(code, LegacyDistrictCodeLength);
 
     public static string? Normalize(string? code) => string.IsNullOrWhiteSpace(code) ? null : code.Trim();
 

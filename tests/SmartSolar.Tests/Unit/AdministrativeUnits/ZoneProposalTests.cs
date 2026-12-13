@@ -6,11 +6,11 @@ using SmartSolar.Tests.TestSupport;
 namespace SmartSolar.Tests.Unit.AdministrativeUnits;
 
 /// <summary>
-/// guides/reference/operational-zones-initial-proposal.csv: a DATA ARTIFACT (applied nowhere) derived from the official legacy map —
-/// one proposed zone per former district (zone_code KHU-&lt;ASCII slug&gt;, zone_name "Khu &lt;former district name without
-/// Quận/Huyện/Thành phố/Thị xã&gt;"); PROPOSED for communes whose predecessors all come from one former district, NEEDS_REVIEW (with
-/// every candidate former district) otherwise. The committed file must equal what this test generates; set
-/// SMARTSOLAR_REGENERATE_ZONE_PROPOSAL=1 to rewrite it.
+/// guides/reference/operational-zones-initial-proposal.csv: a FROZEN DATA ARTIFACT (applied nowhere), derived once from the official pre-2025 legacy map
+/// — one proposed zone per former district (zone_code KHU-&lt;ASCII slug&gt;, zone_name "Khu &lt;former district name without Quận/Huyện/Thành phố/Thị
+/// xã&gt;"); PROPOSED for communes whose predecessors all come from one former district, NEEDS_REVIEW (with every candidate former district) otherwise.
+/// Since 2026-12-14 the legacy map is no longer packaged (current catalog only): the artifact is checked for internal consistency and against the
+/// current catalog instead of being regenerated.
 /// </summary>
 public sealed class ZoneProposalTests
 {
@@ -37,36 +37,20 @@ public sealed class ZoneProposalTests
 
     private static string Csv(string value) => value.Contains(',') || value.Contains('"') ? $"\"{value.Replace("\"", "\"\"")}\"" : value;
 
-    public static string Generate()
-    {
-        var rows = new List<string> { Header };
-        var legacy = AdministrativeCatalogTestData.Legacy;
-        foreach (var commune in AdministrativeCatalogTestData.Communes.OrderBy(c => c.Code, StringComparer.Ordinal))
-        {
-            var districts = legacy.Where(l => l.CommuneCode == commune.Code)
-                .Select(l => (l.LegacyProvinceCode, l.LegacyDistrictCode, l.LegacyDistrictName)).Distinct()
-                .OrderBy(d => d.LegacyProvinceCode, StringComparer.Ordinal).ThenBy(d => d.LegacyDistrictCode, StringComparer.Ordinal).ToList();
-            var former = string.Join(" | ", districts.Select(d => $"{d.LegacyProvinceCode}:{d.LegacyDistrictCode} {d.LegacyDistrictName}"));
-            var (code, name, status) = districts.Count == 1
-                ? ($"KHU-{Slug(ShortName(districts[0].LegacyDistrictName))}", $"Khu {ShortName(districts[0].LegacyDistrictName)}", "PROPOSED")
-                : ("", "", "NEEDS_REVIEW");
-            rows.Add(string.Join(',', new[] { code, name, commune.Code, commune.Name, commune.UnitType, status, former }.Select(Csv)));
-        }
-        return string.Join('\n', rows) + "\n";
-    }
-
     [Fact]
-    public void The_committed_proposal_matches_the_official_legacy_map()
+    public void Every_proposed_zone_code_and_name_follow_from_its_recorded_former_district()
     {
-        var expected = Generate();
-        var path = ProposalPath();
-        if (Environment.GetEnvironmentVariable("SMARTSOLAR_REGENERATE_ZONE_PROPOSAL") == "1")
+        var body = CsvReader.Parse(File.ReadAllBytes(ProposalPath())).Skip(1).ToList();
+        foreach (var r in body.Where(r => r[5] == "PROPOSED"))
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, expected, new UTF8Encoding(false));
+            // former_districts = "<province>:<district code> <district name>" (a single district for a PROPOSED row).
+            var former = r[6];
+            Assert.DoesNotContain(" | ", former);
+            var district = former[(former.IndexOf(' ') + 1)..];
+            Assert.Equal(($"KHU-{Slug(ShortName(district))}", $"Khu {ShortName(district)}"), (r[0], r[1]));
         }
-        Assert.True(File.Exists(path), $"{path} is missing.");
-        Assert.Equal(expected, File.ReadAllText(path, Encoding.UTF8));
+        Assert.All(body.Where(r => r[5] == "NEEDS_REVIEW"), r => Assert.Equal(("", ""), (r[0], r[1])));
+        Assert.Equal(Csv("a,b"), "\"a,b\"");
     }
 
     [Fact]

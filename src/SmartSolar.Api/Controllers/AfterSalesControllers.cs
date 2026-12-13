@@ -810,12 +810,8 @@ public sealed class ManagerAfterSalesController(ServiceManagerHandlers requests,
                 cancellationToken, body.ExpectedRevision))
             : UnauthorizedFailure();
 
-    // Business V3 role split: disaster claims are decided by the Manager.
-    [Authorize(Roles = RoleCodes.Manager)]
-    [HttpPost("requests/{requestId:guid}/claim-decision")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> ClaimDecision(Guid requestId, [FromBody] DecisionRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await requests.DecideClaimAsync(user, requestId, body.Approve, body.Reason, cancellationToken)) : UnauthorizedFailure();
+    // 2026-12-14: POST requests/{requestId}/claim-decision was removed — disaster-protection claims are evaluated automatically from the technician's
+    // diagnosis and evidence (no Manager approval or rejection).
 
     // Business V3 role split: ticket intake verification belongs to Admin.
     [Authorize(Roles = RoleCodes.Admin)]

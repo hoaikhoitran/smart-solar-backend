@@ -37,7 +37,7 @@ public sealed record AssetCorrection(string? Manufacturer, string? Model, string
 
 /// <summary>
 /// Manager / Admin side of after-sales requests: scheduling technician visits (shared overlap rules and locks), warranty coverage per
-/// diagnosed item, disaster-claim decisions (one reconsideration), duplicates, disputed completions, cancellation decisions (unpaid work
+/// diagnosed item (historical contracts only), duplicates, disputed completions, cancellation decisions (unpaid work
 /// only: refunds are not handled in this system), and equipment-data corrections with an audit trail.
 /// </summary>
 public sealed class ServiceManagerHandlers(
@@ -297,7 +297,9 @@ public sealed class ServiceManagerHandlers(
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "expectedRevision is required to decide items with a structured diagnosis.");
             request.Revision++;
             request.UpdatedAt = now;
-            var claim = await data.FindClaimForRequestAsync(requestId, false, token);
+            var claim = await data.FindClaimForRequestAsync(requestId, true, token);
+            // A pending disaster claim is evaluated automatically first (2026-12-14: no Manager approval of claims, also for historical contracts).
+            if (claim is not null) await DisasterClaimEvaluation.ApplyAsync(data, request, claim, null, now, token);
             foreach (var decision in decisions)
             {
                 var item = items.FirstOrDefault(i => i.Id == decision.ItemId);
@@ -330,40 +332,8 @@ public sealed class ServiceManagerHandlers(
         }, cancellationToken);
     }
 
-    /// <summary>
-    /// Approves or rejects a disaster-protection claim on the technician's evidence. A rejection needs a reason; the customer may then ask
-    /// once for reconsideration, which is decided here again (both decisions stay in the history).
-    /// </summary>
-    public async Task<OperationResult<ServiceRequestView>> DecideClaimAsync(Guid managerUserId, Guid requestId, bool approve, string? reason, CancellationToken cancellationToken)
-    {
-        // Business V3: enforced in the handler, not only by the route (legacy routes and other callers cannot bypass it).
-        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<ServiceRequestView>();
-        var why = Text.Trim(reason, 1000);
-        if (!approve && why is null) return Fail(AfterSalesErrorCodes.ReasonRequired, "A rejection reason is required.");
-        return await MutateAsync(requestId, null, async (request, now, token) =>
-        {
-            var claim = await data.FindClaimForRequestAsync(requestId, true, token);
-            if (claim is null) return OperationResult<bool>.Fail(AfterSalesErrorCodes.RequestNotFound, "This request has no disaster-protection claim.");
-            if (claim.Status is not (ClaimStatuses.Submitted or ClaimStatuses.ReconsiderationRequested))
-                return Bad($"A {claim.Status} claim cannot be decided.");
-            if (claim.Status == ClaimStatuses.ReconsiderationRequested) claim.FirstDecisionReason ??= claim.DecisionReason;
-            claim.Status = approve ? ClaimStatuses.Approved : ClaimStatuses.Rejected;
-            claim.DecisionReason = why;
-            claim.DecidedByUserId = managerUserId;
-            claim.DecidedAt = now;
-            claim.UpdatedAt = now;
-            claim.Revision++;
-            AfterSalesHistory.Record(data, EventSubjects.Claim, claim.Id, approve ? "CLAIM_APPROVED" : "CLAIM_REJECTED", managerUserId, why, now);
-            AfterSalesHistory.Record(data, EventSubjects.Request, requestId, approve ? "CLAIM_APPROVED" : "CLAIM_REJECTED", managerUserId, why, now);
-            AfterSalesHistory.Notify(data, request.CustomerUserId, "CLAIM_DECIDED",
-                approve ? $"Your disaster-protection claim for {request.RequestNumber} was approved." : $"Your disaster-protection claim for {request.RequestNumber} was rejected: {why}",
-                now, requestId);
-            // 2026-12-14: items waiting for the claim are decided automatically now (disaster protection of the approved claim, or the remaining warranty /
-            // chargeable evaluation after a rejection); the claim assessment itself stays a Manager decision.
-            await AutomaticCoverage.RunAsync(data, diagnosis, request, managerUserId, now, token);
-            return OperationResult<bool>.Ok(true);
-        }, cancellationToken);
-    }
+    // 2026-12-14: the Manager's disaster-claim approval / rejection was removed — claims are evaluated automatically (DisasterClaimEvaluation) when the
+    // technician's diagnosis is evaluated; POST /api/manager/after-sales/requests/{requestId}/claim-decision no longer exists.
 
     // ================================================================== duplicates, disputes, cancellations
 

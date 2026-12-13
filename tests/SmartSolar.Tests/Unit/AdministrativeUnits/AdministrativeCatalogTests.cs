@@ -44,12 +44,9 @@ public sealed class AdministrativeCatalogTests
         Assert.Equal(113, report.Communes.Count(c => c.UnitType == CommuneUnitTypes.Ward));
         Assert.Equal(54, report.Communes.Count(c => c.UnitType == CommuneUnitTypes.Commune));
         Assert.Equal(1, report.Communes.Count(c => c.UnitType == CommuneUnitTypes.SpecialZone));
-        Assert.Equal(493, report.Legacy.Count);
         Assert.Equal(("vn-2025-07-01-hcm-79", "79", new DateOnly(2025, 7, 1)), (report.Manifest!.DatasetKey, report.Manifest.ProvinceCode, report.Manifest.EffectiveFrom!.Value));
-        var conDao = Assert.Single(report.Legacy, l => l.CommuneCode == "26732");
-        Assert.Null(conDao.LegacyCommuneCode);                                       // district-level predecessor
-        Assert.Equal("755:-", conDao.MatchKey);
-        Assert.Contains(report.Legacy, l => l.SourceNote == "Nhập một phần diện tích, toàn bộ dân số");   // quoted CSV field with a comma
+        Assert.Equal([CatalogDatasetFiles.CommunesFileName], report.ComputedSha256.Keys.ToArray());   // current catalog only (2026-12-14)
+        Assert.Equal(("26732", CommuneUnitTypes.SpecialZone), (report.Communes.Single(c => c.Name == "Đặc khu Côn Đảo").Code, report.Communes.Single(c => c.Code == "26732").UnitType));
     }
 
     [Fact]
@@ -82,28 +79,25 @@ public sealed class AdministrativeCatalogTests
         Assert.Contains(report.Errors, e => e.Contains("province_code '80' must be the manifest province '79'"));
         Assert.False(report.IsValid);
 
-        // Leading zeros are kept as text: "00123" is a well-formed five-digit code (reported only because it has no predecessor row).
+        // Leading zeros are kept as text: "00123" is a well-formed five-digit code (reported only because the declared counts no longer match).
         var withZeros = Validate(WithCsv(files, CatalogDatasetFiles.CommunesFileName, communes + "79,00123,Phường Thử,WARD\n"));
         Assert.DoesNotContain(withZeros.Errors, e => e.Contains("00123") && e.Contains("five digits"));
-        Assert.Contains(withZeros.Errors, e => e.Contains("communes without any predecessor row: 00123"));
+        Assert.Contains(withZeros.Errors, e => e.Contains("counts.communes: manifest declares 168, dataset has 169"));
     }
 
     [Fact]
-    public void Legacy_rows_must_reference_known_communes_and_use_known_merge_types()
+    public void A_pre_2025_legacy_conversion_file_is_not_part_of_a_dataset()
     {
+        // 2026-12-14: SmartSolar uses the current administrative catalog only. A manifest still listing the legacy conversion map is refused, and the
+        // file is never read (the dataset loader ignores it).
         var files = AdministrativeCatalogTestData.Files();
-        var legacy = Text(files, CatalogDatasetFiles.LegacyMapFileName);
-        var bad = legacy.Replace("25747,25741,Phường Hiệp Thành,718", "99999,25741,Phường Hiệp Thành,718")
-            .Replace("25747,25747,Phường Phú Cường,718,Thành phố Thủ Dầu Một,74,Tỉnh Bình Dương,WHOLE", "25747,25747,Phường Phú Cường,718,Thành phố Thủ Dầu Một,74,Tỉnh Bình Dương,SPLIT")
-            .Replace("25747,25753,Phường Phú Thọ,718", "25747,25753,Phường Phú Thọ,71");
+        var manifest = files.ManifestJson.Replace("\"files\": {", "\"files\": {\n    \"legacy-commune-map.csv\": \"" + new string('a', 64) + "\",");
+        var report = Validate(files with { ManifestJson = manifest });
 
-        var report = Validate(WithCsv(files, CatalogDatasetFiles.LegacyMapFileName, bad));
-
-        Assert.Contains(report.Errors, e => e.Contains("commune_code '99999' is not a commune of communes.csv"));
-        Assert.Contains(report.Errors, e => e.Contains("merge_type 'SPLIT'"));
-        Assert.Contains(report.Errors, e => e.Contains("legacy_district_code '71' must be exactly three digits"));
-        var duplicated = Validate(WithCsv(files, CatalogDatasetFiles.LegacyMapFileName, legacy + "25747,25741,Phường Hiệp Thành,718,Thành phố Thủ Dầu Một,74,Tỉnh Bình Dương,PARTIAL,Nhập một phần\n"));
-        Assert.Contains(duplicated.Errors, e => e.Contains("duplicate mapping of commune 25747 from legacy 718:25741"));
+        Assert.Contains(report.Errors, e => e.Contains("lists 'legacy-commune-map.csv', which is not part of a catalog dataset"));
+        Assert.False(report.IsValid);
+        var withExtraFile = new CatalogDatasetFiles(files.ManifestJson, files.Files.Append(new("legacy-commune-map.csv", Encoding.UTF8.GetBytes("x"))).ToDictionary(p => p.Key, p => p.Value));
+        Assert.True(Validate(withExtraFile).IsValid);   // an unlisted extra file is ignored, never imported
     }
 
     [Fact]
@@ -132,58 +126,55 @@ public sealed class AdministrativeCatalogTests
         stored.Add(new AdministrativeCommune { Code = "00001", ProvinceCode = "79", Name = "Superseded", SearchName = "superseded", UnitType = CommuneUnitTypes.Ward, ValidFrom = new DateOnly(2025, 7, 1), DatasetKey = "x" });
         stored.Single(c => c.Code == "26740").Name = "Old name";
 
-        var diff = CatalogDiffPlanner.Compute(report, null, stored, []);
+        var diff = CatalogDiffPlanner.Compute(report, null, stored);
 
         Assert.True(diff.ProvinceIsNew);
         Assert.Equal(["00001"], diff.ClosedCommunes);
         Assert.Equal(("26740", "name", "Old name", "Phường Sài Gòn"), (diff.ChangedCommunes.Single().Code, diff.ChangedCommunes.Single().Field, diff.ChangedCommunes.Single().Before, diff.ChangedCommunes.Single().After));
         Assert.Empty(diff.NewCommunes);
-        Assert.Equal(493, diff.NewLegacyRows);
+        Assert.True(diff.HasChanges);
         Assert.Empty(diff.Refusals);
 
         stored.Single(c => c.Code == "00001").ValidTo = new DateOnly(2026, 1, 1);   // closed by a newer dataset already applied
-        Assert.Contains("older than catalog data", Assert.Single(CatalogDiffPlanner.Compute(report, null, stored, []).Refusals));
+        Assert.Contains("older than catalog data", Assert.Single(CatalogDiffPlanner.Compute(report, null, stored).Refusals));
     }
 
     // ------------------------------------------------------------------ importer (SQLite) and catalog store
 
     [Fact]
-    public async Task Applying_records_the_import_and_re_applying_is_idempotent_while_other_files_under_the_same_key_are_refused()
+    public async Task Applying_writes_the_catalog_once_and_re_applying_the_same_files_changes_nothing()
     {
         await using var ctx = SchedulingTestContext.Create();
         var importer = new AdministrativeCatalogImporter(ctx.Db, ctx.Clock);
 
         var dry = await importer.RunAsync(AdministrativeCatalogTestData.Files(), apply: false, "tester", None);
         Assert.True(dry.Succeeded);
-        Assert.False(dry.Applied);
+        Assert.False(dry.Applied || dry.AlreadyApplied);
         Assert.Equal(168, dry.Diff!.NewCommunes.Count);
         Assert.Equal(0, await ctx.Db.AdministrativeCommunes.CountAsync());           // dry run writes nothing
-        Assert.Equal(0, await ctx.Db.AdministrativeCatalogImports.CountAsync());
 
         var applied = await importer.RunAsync(AdministrativeCatalogTestData.Files(), apply: true, "tester", None);
         Assert.True(applied.Applied);
         Assert.Equal(168, await ctx.Db.AdministrativeCommunes.CountAsync());
-        Assert.Equal(493, await ctx.Db.AdministrativeLegacyCommuneMaps.CountAsync());
-        var record = await ctx.Db.AdministrativeCatalogImports.AsNoTracking().SingleAsync();
-        Assert.Equal((CatalogImportStatuses.Applied, "tester"), (record.Status, record.AppliedBy));
-        Assert.Contains("5ecc20deed2a05b22174f6ec4cf5d083a61172f8f0c48666a4266bd40d4c6a57", record.FilesSha256);
         Assert.Equal("phuong thu duc", (await ctx.Db.AdministrativeCommunes.AsNoTracking().SingleAsync(c => c.Code == "26824")).SearchName);
 
+        // Idempotent without an import-history table (2026-12-14): the same files again are recognised from the data itself.
         var again = await importer.RunAsync(AdministrativeCatalogTestData.Files(), apply: true, "tester", None);
         Assert.True(again.Succeeded && again.AlreadyApplied);
         Assert.False(again.Diff!.HasChanges);
-        Assert.Single(await ctx.Db.AdministrativeCatalogImports.ToListAsync());
+        Assert.Equal(168, await ctx.Db.AdministrativeCommunes.CountAsync());
 
+        // A corrected name in a valid, checksum-pinned dataset is an ordinary update of the same code (never a new row, never a deletion).
         var files = AdministrativeCatalogTestData.Files();
-        var changed = WithCsv(files, CatalogDatasetFiles.CommunesFileName, Text(files, CatalogDatasetFiles.CommunesFileName).Replace("Phường Sài Gòn", "Phường Sài Gòn Mới"));
-        var refused = await importer.RunAsync(changed, apply: true, "tester", None);
-        Assert.False(refused.Succeeded);
-        Assert.Contains("already applied with different checksums", Assert.Single(refused.Refusals));
-        Assert.Equal("Phường Sài Gòn", (await ctx.Db.AdministrativeCommunes.AsNoTracking().SingleAsync(c => c.Code == "26740")).Name);
+        var renamed = WithCsv(files, CatalogDatasetFiles.CommunesFileName, Text(files, CatalogDatasetFiles.CommunesFileName).Replace("Phường Sài Gòn", "Phường Sài Gòn Mới"));
+        var updated = await importer.RunAsync(renamed, apply: true, "tester", None);
+        Assert.True(updated.Applied && !updated.AlreadyApplied);
+        Assert.Equal(("Phường Sài Gòn Mới", 168), ((await ctx.Db.AdministrativeCommunes.AsNoTracking().SingleAsync(c => c.Code == "26740")).Name,
+            await ctx.Db.AdministrativeCommunes.CountAsync()));
     }
 
     [Fact]
-    public async Task A_rejected_apply_is_recorded_once_and_nothing_is_written()
+    public async Task A_refused_apply_writes_nothing_and_a_valid_dataset_applies_afterwards()
     {
         await using var ctx = SchedulingTestContext.Create();
         var files = AdministrativeCatalogTestData.Files();
@@ -191,11 +182,10 @@ public sealed class AdministrativeCatalogTests
 
         var result = await new AdministrativeCatalogImporter(ctx.Db, ctx.Clock).RunAsync(tampered, apply: true, "tester", None);
 
-        Assert.False(result.Succeeded);
-        Assert.Equal(0, await ctx.Db.AdministrativeCommunes.CountAsync());
-        Assert.Equal(CatalogImportStatuses.Rejected, (await ctx.Db.AdministrativeCatalogImports.AsNoTracking().SingleAsync()).Status);
+        Assert.False(result.Succeeded || result.Applied);
+        Assert.Equal((0, 0), (await ctx.Db.AdministrativeCommunes.CountAsync(), await ctx.Db.AdministrativeProvinces.CountAsync()));
         Assert.True((await new AdministrativeCatalogImporter(ctx.Db, ctx.Clock).RunAsync(AdministrativeCatalogTestData.Files(), true, "tester", None)).Applied);
-        Assert.Equal(CatalogImportStatuses.Applied, (await ctx.Db.AdministrativeCatalogImports.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(168, await ctx.Db.AdministrativeCommunes.CountAsync());
     }
 
     // ------------------------------------------------------------------ public queries
@@ -203,7 +193,7 @@ public sealed class AdministrativeCatalogTests
     private static async Task<(SchedulingTestContext Ctx, AdministrativeUnitQueries Queries)> QueriesAsync()
     {
         var ctx = SchedulingTestContext.Create();
-        await ctx.EnsureCatalogAsync(withLegacyMap: true);
+        await ctx.EnsureCatalogAsync();
         return (ctx, new AdministrativeUnitQueries(ctx.Catalog, ctx.Clock));
     }
 
@@ -230,58 +220,33 @@ public sealed class AdministrativeCatalogTests
     }
 
     [Fact]
-    public async Task Legacy_lookup_finds_partial_and_ambiguous_predecessors_without_selecting_anything()
+    public void The_legacy_address_lookup_route_is_removed_and_only_the_current_catalog_is_served()
     {
-        var (ctx, queries) = await QueriesAsync();
-        await using var _ = ctx;
-
-        var result = (await queries.LegacyLookupAsync("hiep thanh", "79", None)).Value!;
-
-        Assert.True(result.RequiresConfirmation);
-        Assert.True(result.Ambiguous);
-        var tdm = Assert.Single(result.Matches, m => m.LegacyDistrict.Code == "718");
-        Assert.Equal((LegacyMatchTypes.LegacyCommune, "25741", "Phường Hiệp Thành"), (tdm.MatchType, tdm.LegacyCommune!.Code, tdm.LegacyCommune.Name));
-        Assert.True(tdm.Ambiguous && tdm.RequiresConfirmation);
-        Assert.Equal(["25747", "25750"], tdm.Candidates.Select(c => c.Code).Order().ToArray());
-        Assert.All(tdm.Candidates, c => Assert.Equal(LegacyMergeTypes.Partial, c.MergeType));
-        Assert.Equal("74", tdm.LegacyProvince.Code);
-        var q12 = Assert.Single(result.Matches, m => m.LegacyDistrict.Code == "761");
-        Assert.False(q12.Ambiguous);
-        Assert.Equal(("26782", LegacyMergeTypes.Whole), (Assert.Single(q12.Candidates).Code, q12.Candidates[0].MergeType));
-        Assert.Equal(result.Matches.Count, (await queries.LegacyLookupAsync("Phường HIỆP THÀNH", null, None)).Value!.Matches.Count);   // accents and case
-        Assert.Equal(2, (await queries.LegacyLookupAsync("25741", null, None)).Value!.Matches.Single().Candidates.Count);           // code search
+        // 2026-12-14: GET /api/administrative-units/legacy-lookup no longer exists; provinces and communes remain the public catalog reads.
+        var routes = typeof(AdministrativeUnitsController).GetMethods()
+            .SelectMany(m => m.GetCustomAttributes(typeof(Microsoft.AspNetCore.Mvc.HttpGetAttribute), false).Cast<Microsoft.AspNetCore.Mvc.HttpGetAttribute>())
+            .Select(a => a.Template).Order().ToArray();
+        Assert.Equal(["communes", "provinces"], routes);
+        Assert.Null(typeof(AdministrativeUnitQueries).GetMethod("LegacyLookupAsync"));
+        Assert.DoesNotContain(typeof(SmartSolar.Infrastructure.Persistence.AppDbContext).GetProperties(), p => p.Name.Contains("Legacy") || p.Name.Contains("CatalogImport"));
     }
 
     [Fact]
-    public async Task Legacy_lookup_searches_former_districts_and_the_district_level_predecessor()
+    public async Task A_superseded_commune_is_refused_for_new_addresses_and_points_to_the_current_catalog()
     {
-        var (ctx, queries) = await QueriesAsync();
-        await using var _ = ctx;
+        var (ctx, _) = await QueriesAsync();
+        await using var __ = ctx;
+        var today = AdministrativeCatalogClock.Today(ctx.Clock);
+        Assert.Null(await AdministrativeLocationRules.CheckCatalogAsync(ctx.Catalog, "79", "26740", today, None));
 
-        var district = (await queries.LegacyLookupAsync("quan 1", "79", None)).Value!;
-        var q1 = Assert.Single(district.Matches, m => m.MatchType == LegacyMatchTypes.LegacyDistrict && m.LegacyDistrict.Code == "760");
-        Assert.Equal(13, q1.Candidates.Count);                                         // every predecessor commune of Quận 1
-        Assert.Equal(["26737", "26740", "26743", "26758"], q1.Candidates.Select(c => c.Code).Distinct().Order().ToArray());
-        Assert.True(q1.Ambiguous);
-        Assert.Contains(district.Matches, m => m.LegacyDistrict.Name == "Quận 10");   // "contains" search
+        await ctx.Db.AdministrativeCommunes.Where(c => c.Code == "26740").ExecuteUpdateAsync(x => x.SetProperty(c => c.ValidTo, today));
+        var superseded = await AdministrativeLocationRules.CheckCatalogAsync(ctx.Catalog, "79", "26740", today, None);
 
-        var conDao = (await queries.LegacyLookupAsync("côn đảo", null, None)).Value!;
-        var match = Assert.Single(conDao.Matches);
-        Assert.Equal(LegacyMatchTypes.LegacyDistrict, match.MatchType);
-        Assert.Null(match.LegacyCommune);
-        var candidate = Assert.Single(match.Candidates);
-        Assert.Equal(("26732", CommuneUnitTypes.SpecialZone), (candidate.Code, candidate.UnitType));
-        Assert.False(conDao.Ambiguous);
-        Assert.True(conDao.RequiresConfirmation);
-
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await queries.LegacyLookupAsync("a", null, None)).ErrorCode);
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await queries.LegacyLookupAsync("  ", null, None)).ErrorCode);
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await queries.LegacyLookupAsync("quan 1", "7", None)).ErrorCode);
-        Assert.Empty((await queries.LegacyLookupAsync("quan 1", "01", None)).Value!.Matches);
-        var many = (await queries.LegacyLookupAsync("phuong", null, None)).Value!;
-        Assert.Equal(AdministrativeUnitQueries.MaxLegacyMatches, many.Matches.Count);
-        Assert.True(many.Truncated);
-        Assert.Equal(400, OperationResultControllerBase.StatusFor(CommonErrorCodes.ValidationFailed));
+        Assert.Equal(("communeCode", AdministrativeUnitErrorCodes.LocationSuperseded), (superseded!.Field, superseded.Code));
+        Assert.Contains("Choose a current commune", superseded.Message);
+        Assert.DoesNotContain("legacy", superseded.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(AdministrativeUnitErrorCodes.LocationUnknown, (await AdministrativeLocationRules.CheckCatalogAsync(ctx.Catalog, "79", "99999", today, None))!.Code);
+        Assert.Equal(AdministrativeUnitErrorCodes.LocationOutOfServiceArea, (await AdministrativeLocationRules.CheckCatalogAsync(ctx.Catalog, "01", null, today, None))!.Code);
     }
 
     [Fact]

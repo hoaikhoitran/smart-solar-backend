@@ -35,8 +35,8 @@ public sealed class PostgresB2CCustomerMigrationTests
         var database = await PostgresTestDatabase.CreateAsync();
         await using var _ = database;
         await using var db = database.NewContext();
-        Assert.Equal(Migration, PostgresTestDatabase.LatestMigration);
-        Assert.Equal(Migration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        Assert.Contains(Migration, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(PostgresTestDatabase.LatestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
 
         // At head: no corporate column; an individual customer (user + note) is stored and read through today's model.
@@ -61,7 +61,7 @@ public sealed class PostgresB2CCustomerMigrationTests
             Assert.Equal(("Existing customer", true), (reader.GetString(0), reader.GetBoolean(1)));
         }
 
-        // Up again: dropped, the row and its note kept, nothing pending.
+        // Up again (with the later FinalBusinessAndSchemaConsolidation): dropped, the row and its note kept, nothing pending.
         await migrator.MigrateAsync();
         Assert.DoesNotContain(await CustomerColumnsAsync(database), c => CorporateColumns.Contains(c));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
