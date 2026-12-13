@@ -314,9 +314,9 @@ public sealed class ServiceManagerHandlers(
                         : WarrantyDiagnosisService.NeedsLegacyDecision(item);
                     if (!legacy)
                         return OperationResult<bool>.Fail(AfterSalesErrorCodes.CoverageDecidedAutomatically,
-                            $"Item {item.Id}: the coverage is decided automatically from the technician's inspection facts and the contract snapshot "
-                            + "(no Manager approval); a Manager decides coverage only for historical contracts without a warranty schedule. Missing facts are "
-                            + "supplied by the technician.");
+                            $"Item {item.Id}: the coverage is decided automatically from the submitted diagnosis and the signed contract snapshot "
+                            + "(no Manager approval); a Manager decides coverage only for historical contracts without a warranty schedule. Missing data "
+                            + "(evidence, warranty start) is supplied, then re-evaluated.");
                 }
                 if (await CoverageApplication.ApplyAsync(data, diagnosis, request, item, decision, claim, managerUserId, now, token) is { } refused) return refused;
             }

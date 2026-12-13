@@ -32,8 +32,10 @@ public sealed record EligibilityInput(
     IReadOnlyList<PolicyFactConfirmation>? Confirmations = null);
 
 /// <summary>
-/// A Manager's structured confirmation of one policy fact for one warranty type and policy snapshot of an item (latest current one counts): CONDITIONS
-/// (SATISFIED / NOT_SATISFIED), EXCLUSIONS (NOT_APPLICABLE / APPLIES), EVIDENCE (SUFFICIENT / INSUFFICIENT). Recorded with evidence and reason.
+/// A recorded inspection fact (technician observation, or a Manager correction with evidence) of one warranty type and policy snapshot of an item (latest
+/// current one counts): CONDITIONS (SATISFIED / NOT_SATISFIED), EXCLUSIONS (NOT_APPLICABLE / APPLIES), EVIDENCE (SUFFICIENT / INSUFFICIENT). Optional
+/// (2026-12-14): eligibility never waits for a confirmation; a recorded fact only applies what it establishes (an exclusion that applies, unmet conditions,
+/// insufficient evidence).
 /// </summary>
 public sealed record PolicyFactConfirmation(string WarrantyType, Guid PolicySnapshotId, string Fact, string Outcome);
 
@@ -82,7 +84,7 @@ public sealed record WarrantyCandidate(string WarrantyType, string Result, Guid?
 /// <summary>
 /// The backend's warranty evaluation of one diagnosed item (asset + registered fault code). <see cref="Result"/>/<see cref="WarrantyType"/> are the best
 /// candidate (ELIGIBLE first, then REQUIRES_REVIEW); every candidate is listed so a client never reconstructs policies itself. A preview is never trusted:
-/// the server re-evaluates at submission and at the Manager's decision.
+/// the server re-evaluates with the same logic at submission and whenever a recorded fact changes.
 /// </summary>
 public sealed record WarrantyEvaluation(Guid? AssetId, Guid FaultId, string FaultCode, string FaultName, string Result, string? WarrantyType, Guid? PolicySnapshotId,
     DateTimeOffset? WarrantyStartsAt, DateTimeOffset? WarrantyEndsAt, bool? WithinPeriod, bool? FaultCovered, bool? ConditionsSatisfied,
@@ -126,6 +128,7 @@ public static class EligibilityReasons
     public const string PolicyMissing = "POLICY_MISSING_AT_CONTRACT";
     public const string AssetNotActive = "ASSET_NOT_ACTIVE";
     public const string EvidenceMissing = "REQUIRED_EVIDENCE_MISSING";
+    // History only (no longer produced since 2026-12-14: confirmations are not eligibility gates); kept to read stored evaluations.
     public const string ConditionsToConfirm = "CONDITIONS_TO_CONFIRM";
     public const string ConditionsUnconfirmed = "CONDITIONS_UNCONFIRMED";
     public const string ExclusionsUnconfirmed = "EXCLUSIONS_UNCONFIRMED";
@@ -187,7 +190,7 @@ public static class WarrantyEligibilityEngine
         const string type = EvaluatedWarrantyTypes.Manufacturer;
         if (asset.Status != "ACTIVE")
             return Review(type, input.EquipmentSnapshot, [EligibilityReasons.AssetNotActive],
-                "The device is not an active installed asset (pending acceptance or replaced): a Manager must review it.");
+                "The device is not an active installed asset (pending acceptance or replaced): its warranty cannot be determined yet.");
         return Snapshotted(type, input, input.EquipmentSnapshot, asset.WarrantyStartsAt, asset.WarrantyEndsAt,
             "the manufacturer warranty start is not recorded yet (installation acceptance or manufacturer activation)");
     }
@@ -202,9 +205,9 @@ public static class WarrantyEligibilityEngine
     {
         if (snapshot is null)
             return Review(type, null, [EligibilityReasons.SnapshotMissing],
-                "No contractual warranty schedule is linked (legacy contract or unlinked device): the commitment is not assumed from the current catalog; a Manager must review it.");
+                "No contractual warranty schedule is linked (historical contract or unlinked device): the commitment is not assumed from the current catalog.");
         if (snapshot.Status == ContractWarrantyItemStatuses.PolicyMissing)
-            return Review(type, snapshot, [EligibilityReasons.PolicyMissing], "The contract recorded that no warranty policy existed for this line: a Manager must review it.");
+            return Review(type, snapshot, [EligibilityReasons.PolicyMissing], "The contract recorded that no warranty policy existed for this line: no contractual commitment to evaluate.");
         var faults = Faults(snapshot);
         var listed = faults.FirstOrDefault(f => f.FaultId == input.Fault.Id);
         var excluded = listed?.Treatment == FaultTreatments.Excluded;
@@ -227,51 +230,36 @@ public static class WarrantyEligibilityEngine
         if (excluded || !covered || within is false)
             return Candidate(type, EligibilityResults.NotEligible, snapshot, startsAt, endsAt, within, covered, excluded, null, reasons,
                 within is true ? $"The device is {period}, but {faultText}." : $"The device is {period}; {faultText}.", [], []);
-        var missing = new List<string>();
         if (within is null)
-        {
-            missing.Add(datesMissing);
             return Candidate(type, EligibilityResults.RequiresReview, snapshot, startsAt, endsAt, within, covered, excluded, null, reasons,
-                $"{faultText}; {period}. A Manager must review it.", remedy, missing);
-        }
-        // Policy facts the fault code alone cannot establish (conditions, non-fault exclusions, required evidence): ELIGIBLE only once each applicable fact is
-        // confirmed by a Manager with evidence; an established exclusion or unmet condition is NOT_ELIGIBLE; anything unconfirmed is REQUIRES_REVIEW.
+                $"{faultText}; {period}.", remedy, [datesMissing]);
+        // Decided automatically (2026-12-14): the signed snapshot, the incident date inside the period and the classified fault COVERED (not excluded) by the
+        // snapshot's fault list establish the warranty. The policy's free-text conditions / exclusions are not confirmation gates; a recorded inspection fact
+        // applies only what it establishes (an exclusion that applies or unmet conditions → NOT_ELIGIBLE). Required evidence is missing only when the request
+        // holds no visit evidence at all, or a recorded fact found it insufficient. Nothing is assumed confirmed (ConditionsSatisfied stays null unless recorded).
         string? Fact(string fact) => (input.Confirmations ?? []).LastOrDefault(f => f.WarrantyType == type && f.PolicySnapshotId == snapshot.Id && f.Fact == fact)?.Outcome;
-        var conditionsText = !string.IsNullOrWhiteSpace(snapshot.Conditions);
-        var exclusionsText = !string.IsNullOrWhiteSpace(snapshot.Exclusions);
-        var evidenceText = !string.IsNullOrWhiteSpace(snapshot.RequiredEvidence);
-        if (exclusionsText && Fact(PolicyFacts.Exclusions) == PolicyFacts.Applies)
+        if (!string.IsNullOrWhiteSpace(snapshot.Exclusions) && Fact(PolicyFacts.Exclusions) == PolicyFacts.Applies)
         {
             reasons.Add(EligibilityReasons.ExclusionEstablished);
             return Candidate(type, EligibilityResults.NotEligible, snapshot, startsAt, endsAt, within, covered, excluded, false, reasons,
-                $"The device is {period} and {faultText}, but a Manager established that a policy exclusion applies ({snapshot.Exclusions}).", [], []);
+                $"The device is {period} and {faultText}, but the recorded inspection establishes a policy exclusion ({snapshot.Exclusions}).", [], []);
         }
-        if (conditionsText && Fact(PolicyFacts.Conditions) == PolicyFacts.NotSatisfied)
+        if (!string.IsNullOrWhiteSpace(snapshot.Conditions) && Fact(PolicyFacts.Conditions) == PolicyFacts.NotSatisfied)
         {
             reasons.Add(EligibilityReasons.ConditionsNotMet);
             return Candidate(type, EligibilityResults.NotEligible, snapshot, startsAt, endsAt, within, covered, excluded, false, reasons,
-                $"The device is {period} and {faultText}, but a Manager established that the policy conditions are not met ({snapshot.Conditions}).", [], []);
+                $"The device is {period} and {faultText}, but the recorded inspection establishes that the policy conditions are not met ({snapshot.Conditions}).", [], []);
         }
-        if (conditionsText && Fact(PolicyFacts.Conditions) != PolicyFacts.Satisfied)
+        if (!string.IsNullOrWhiteSpace(snapshot.RequiredEvidence) && (!input.HasVisitEvidence || Fact(PolicyFacts.Evidence) == PolicyFacts.Insufficient))
         {
-            reasons.Add(EligibilityReasons.ConditionsUnconfirmed);
-            missing.Add($"{PolicyFacts.Conditions}: {snapshot.Conditions}");
-        }
-        if (exclusionsText && Fact(PolicyFacts.Exclusions) != PolicyFacts.NotApplicable)
-        {
-            reasons.Add(EligibilityReasons.ExclusionsUnconfirmed);
-            missing.Add($"{PolicyFacts.Exclusions}: {snapshot.Exclusions}");
-        }
-        if (evidenceText && Fact(PolicyFacts.Evidence) != PolicyFacts.Sufficient)
-        {
-            reasons.Add(input.HasVisitEvidence ? EligibilityReasons.EvidenceUnconfirmed : EligibilityReasons.EvidenceMissing);
-            missing.Add($"{PolicyFacts.Evidence}: {snapshot.RequiredEvidence}{(input.HasVisitEvidence ? "" : " (no visit evidence yet)")}");
-        }
-        if (missing.Count > 0)
+            reasons.Add(EligibilityReasons.EvidenceMissing);
             return Candidate(type, EligibilityResults.RequiresReview, snapshot, startsAt, endsAt, within, covered, excluded, null, reasons,
-                $"The device is {period} and {faultText}; the policy facts must be confirmed by a Manager with evidence before coverage.", remedy, missing);
-        return Candidate(type, EligibilityResults.Eligible, snapshot, startsAt, endsAt, within, covered, excluded, true, reasons,
-            $"The device is {period} and {faultText}" + (conditionsText || exclusionsText || evidenceText ? "; the policy facts are confirmed." : "."), remedy, []);
+                $"The device is {period} and {faultText}; the evidence the policy requires is missing.", remedy,
+                [$"{PolicyFacts.Evidence}: {snapshot.RequiredEvidence}{(input.HasVisitEvidence ? " (recorded as insufficient)" : " (no visit evidence yet)")}"]);
+        }
+        var conditionsConfirmed = Fact(PolicyFacts.Conditions) == PolicyFacts.Satisfied ? true : (bool?)null;
+        return Candidate(type, EligibilityResults.Eligible, snapshot, startsAt, endsAt, within, covered, excluded, conditionsConfirmed, reasons,
+            $"The device is {period} and {faultText}.", remedy, []);
     }
 
     private static WarrantyCandidate Extension(EligibilityInput input)
@@ -329,7 +317,7 @@ public static class WarrantyEligibilityEngine
         {
             "APPROVED" => new WarrantyCandidate(type, EligibilityResults.Eligible, null, null, null, null, null, null, null, null, null,
                 [EligibilityReasons.DisasterClaimApproved], $"The {claim.DisasterType} claim is approved: the repair cost is partly supported within the term's incident and term limits.",
-                [], ["coverage of this equipment by the claim's term (checked at the Manager decision)"], null, null, claim.ClaimId),
+                [], ["coverage of this equipment by the claim's term (checked when the coverage is applied)"], null, null, claim.ClaimId),
             "SUBMITTED" or "RECONSIDERATION_REQUESTED" => new WarrantyCandidate(type, EligibilityResults.RequiresReview, null, null, null, null, null, null, null, null, null,
                 [EligibilityReasons.DisasterClaimPending], "The disaster-protection claim waits for the Manager's decision.", [], ["Manager claim decision"], null, null, claim.ClaimId),
             _ => new WarrantyCandidate(type, EligibilityResults.NotEligible, null, null, null, null, null, null, null, null, null,
@@ -354,8 +342,8 @@ public sealed record ReplacementEvaluationInput(DiagnosticFault? Fault, bool Dia
     ContractWarrantyItem? Snapshot, DateTimeOffset? ReplacementEndsAt, DateTimeOffset IncidentAt, bool HasEvidence, IReadOnlyList<PolicyFactConfirmation> Confirmations);
 
 /// <summary>
-/// The backend's free-replacement decision support for one diagnosed device (2026-12-12). ELIGIBLE only when every contractual condition holds; the Manager's
-/// approval is still required (and re-evaluated at that moment). Dates are computed from the original warranty start, never stored.
+/// The backend's free-replacement evaluation of one diagnosed device. ELIGIBLE when every contractual condition holds (decided automatically, 2026-12-14; it
+/// becomes the entitlement only when the off-site repair fails). Dates are computed from the original warranty start, never stored.
 /// </summary>
 /// <param name="Basis"><see cref="ReplacementBases"/>: which contractual rule decided it (INDEPENDENT_REPLACEMENT_POLICY or LEGACY_REMEDY_SCOPE).</param>
 public sealed record ReplacementEligibility(string Result, IReadOnlyList<string> ReasonCodes, string Explanation, Guid? PolicySnapshotId, int? ReplacementDurationMonths,
@@ -386,6 +374,7 @@ public static class ReplacementReasons
     public const string DiagnosisUnresolved = "DIAGNOSIS_UNRESOLVED";
     public const string FaultEligible = "FAULT_REPLACEMENT_ELIGIBLE";
     public const string FaultNotEligible = "FAULT_NOT_REPLACEMENT_ELIGIBLE";
+    // DEFECT_CAUSE_UNCONFIRMED, *_UNCONFIRMED: history only (not produced since 2026-12-14); kept to read stored evaluations.
     public const string DefectUnconfirmed = "DEFECT_CAUSE_UNCONFIRMED";
     public const string NotProductDefect = "NOT_PRODUCT_DEFECT";
     public const string ConditionsUnconfirmed = "REPLACEMENT_CONDITIONS_UNCONFIRMED";
@@ -406,11 +395,11 @@ public static class ReplacementReasons
 }
 
 /// <summary>
-/// Free manufacturer replacement eligibility (pure). All of: the device is a contract device with a manufacturer snapshot of this installation's contract;
-/// the snapshot grants a replacement period; the incident (report) time is inside [original warranty start, start + replacement months); the diagnosis is
-/// classified with a registered fault the snapshot lists as COVERED and replacement-eligible; a Manager confirmed a product / manufacturer defect; the
-/// replacement conditions are satisfied and no replacement exclusion applies (when the snapshot states them); evidence is present (and confirmed sufficient
-/// when the snapshot requires specific evidence). The warranty period alone, REPLACEMENT in the remedy scope, a failed repair or free text never decide it.
+/// Free manufacturer replacement eligibility (pure, automatic since 2026-12-14). All of: the device is a contract device with a manufacturer snapshot of this
+/// installation's contract; the snapshot grants a replacement period; the incident (report) time is inside [original warranty start, start + replacement
+/// months); the diagnosis is classified with a registered fault the snapshot lists as COVERED and replacement-eligible; visit evidence exists. A recorded
+/// inspection fact applies only what it establishes (not a product defect, a replacement exclusion that applies, unmet replacement conditions, insufficient
+/// evidence → NOT_ELIGIBLE); no confirmation is awaited. The warranty period alone, REPLACEMENT in the remedy scope, a failed repair or free text never decide it.
 /// </summary>
 public static class ReplacementEligibilityEngine
 {
@@ -468,71 +457,39 @@ public static class ReplacementEligibilityEngine
 
         string? Fact(string fact) => input.Confirmations
             .LastOrDefault(f => f.WarrantyType == EvaluatedWarrantyTypes.Manufacturer && f.PolicySnapshotId == snapshot.Id && f.Fact == fact)?.Outcome;
-        var missing = new List<string>();
-        if (within is null) missing.Add("the original warranty start is not recorded yet (installation acceptance or manufacturer activation)");
-        var defect = Fact(PolicyFacts.DefectCause);
-        if (defect == PolicyFacts.NotProductDefect)
+        if (Fact(PolicyFacts.DefectCause) == PolicyFacts.NotProductDefect)
         {
             reasons.Add(ReplacementReasons.NotProductDefect);
-            return Result(EligibilityResults.NotEligible, "A Manager established that the cause is not a product / manufacturer defect.", within, true);
+            return Result(EligibilityResults.NotEligible, "The recorded inspection establishes that the cause is not a product / manufacturer defect.", within, true);
         }
-        if (defect != PolicyFacts.ProductDefect)
+        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementExclusions) && Fact(PolicyFacts.ReplacementExclusions) == PolicyFacts.Applies)
         {
-            reasons.Add(ReplacementReasons.DefectUnconfirmed);
-            missing.Add($"{PolicyFacts.DefectCause}: a Manager confirms, with evidence, that the cause is a product / manufacturer defect");
+            reasons.Add(ReplacementReasons.ExclusionEstablished);
+            return Result(EligibilityResults.NotEligible, $"A replacement exclusion applies ({snapshot.ReplacementExclusions}).", within, true);
         }
-        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementExclusions))
+        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementConditions) && Fact(PolicyFacts.ReplacementConditions) == PolicyFacts.NotSatisfied)
         {
-            var exclusion = Fact(PolicyFacts.ReplacementExclusions);
-            if (exclusion == PolicyFacts.Applies)
-            {
-                reasons.Add(ReplacementReasons.ExclusionEstablished);
-                return Result(EligibilityResults.NotEligible, $"A replacement exclusion applies ({snapshot.ReplacementExclusions}).", within, true);
-            }
-            if (exclusion != PolicyFacts.NotApplicable)
-            {
-                reasons.Add(ReplacementReasons.ExclusionsUnconfirmed);
-                missing.Add($"{PolicyFacts.ReplacementExclusions}: {snapshot.ReplacementExclusions}");
-            }
+            reasons.Add(ReplacementReasons.ConditionsNotMet);
+            return Result(EligibilityResults.NotEligible, $"The replacement conditions are not met ({snapshot.ReplacementConditions}).", within, true);
         }
-        if (!string.IsNullOrWhiteSpace(snapshot.ReplacementConditions))
+        if (!string.IsNullOrWhiteSpace(snapshot.RequiredEvidence) && Fact(PolicyFacts.Evidence) == PolicyFacts.Insufficient)
         {
-            var conditions = Fact(PolicyFacts.ReplacementConditions);
-            if (conditions == PolicyFacts.NotSatisfied)
-            {
-                reasons.Add(ReplacementReasons.ConditionsNotMet);
-                return Result(EligibilityResults.NotEligible, $"The replacement conditions are not met ({snapshot.ReplacementConditions}).", within, true);
-            }
-            if (conditions != PolicyFacts.Satisfied)
-            {
-                reasons.Add(ReplacementReasons.ConditionsUnconfirmed);
-                missing.Add($"{PolicyFacts.ReplacementConditions}: {snapshot.ReplacementConditions}");
-            }
+            reasons.Add(ReplacementReasons.EvidenceInsufficient);
+            return Result(EligibilityResults.NotEligible, $"The recorded inspection found the evidence insufficient ({snapshot.RequiredEvidence}).", within, true);
         }
+        // Genuinely missing data only (never a missing confirmation): the original warranty start, or any visit evidence of the fault.
+        var missing = new List<string>();
+        if (within is null) missing.Add("the original warranty start is not recorded yet (installation acceptance or manufacturer activation)");
         if (!input.HasEvidence)
         {
             reasons.Add(ReplacementReasons.EvidenceMissing);
             missing.Add("visit evidence (photos) of the fault");
         }
-        if (!string.IsNullOrWhiteSpace(snapshot.RequiredEvidence))
-        {
-            var evidence = Fact(PolicyFacts.Evidence);
-            if (evidence == PolicyFacts.Insufficient)
-            {
-                reasons.Add(ReplacementReasons.EvidenceInsufficient);
-                return Result(EligibilityResults.NotEligible, $"A Manager found the evidence insufficient ({snapshot.RequiredEvidence}).", within, true);
-            }
-            if (evidence != PolicyFacts.Sufficient)
-            {
-                reasons.Add(ReplacementReasons.EvidenceUnconfirmed);
-                missing.Add($"{PolicyFacts.Evidence}: {snapshot.RequiredEvidence}");
-            }
-        }
         if (missing.Count > 0)
-            return Result(EligibilityResults.RequiresReview, "The replacement facts must be confirmed by a Manager with evidence before a free replacement.", within, true, missing);
+            return Result(EligibilityResults.RequiresReview, $"Missing information for the free-replacement evaluation: {string.Join("; ", missing)}.", within, true, missing);
         return Result(EligibilityResults.Eligible,
-            $"{input.Fault.Code} is replacement-eligible, the incident is inside the replacement period and every replacement fact is confirmed; a Manager approves the device.",
-            within, true);
+            $"{input.Fault.Code} is a replacement-eligible covered fault of the contractual policy and the incident is inside the replacement period: "
+            + "free replacement if the off-site repair fails.", within, true);
     }
 
     /// <summary>

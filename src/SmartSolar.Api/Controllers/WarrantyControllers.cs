@@ -174,7 +174,7 @@ public sealed class ManagerTechnicalController(WarrantyCatalogHandlers catalog, 
         => CurrentUserId() is { } user ? Respond(await reviews.GetAsync(ContractReviewer.Manager, user, contractId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Correction mechanism (2026-12-14; not part of the normal workflow — the technician records the facts): records or corrects one policy fact before the
+    /// Correction mechanism (2026-12-14; optional, not part of the normal workflow — eligibility is decided automatically from the submitted diagnosis): records or corrects one policy fact before the
     /// entitlement is decided or finalized, same rules as the technician route; the backend then decides automatically. Returns the request's structured diagnosis.
     /// </summary>
     [HttpPost("after-sales/requests/{requestId:guid}/items/{itemId:guid}/policy-facts")]
@@ -337,7 +337,8 @@ public sealed class TechnicianWarrantyController(WarrantyCatalogHandlers catalog
     /// <summary>
     /// Records one inspection fact of an item of the visit's request (2026-12-14): CONDITIONS (SATISFIED|NOT_SATISFIED), EXCLUSIONS (NOT_APPLICABLE|APPLIES),
     /// EVIDENCE (SUFFICIENT|INSUFFICIENT, naming the evidence rows), and for a free replacement DEFECT_CAUSE (PRODUCT_DEFECT|NOT_PRODUCT_DEFECT),
-    /// REPLACE_CONDITIONS, REPLACE_EXCLUSIONS. The backend re-evaluates and decides the coverage automatically (no Manager approval) and returns the warranty
+    /// REPLACE_CONDITIONS, REPLACE_EXCLUSIONS. OPTIONAL: eligibility never waits for a fact; a recorded fact applies only what it establishes (an exclusion,
+    /// unmet conditions, not a product defect, insufficient evidence). The backend re-evaluates and decides the coverage automatically (no Manager approval) and returns the warranty
     /// context with each item's evaluation and entitlement outcome. 409 AFTER_SALES_REPLACEMENT_ENTITLEMENT_FINALIZED once the failed repair fixed it.
     /// </summary>
     [HttpPost("visits/{visitId:guid}/entitlement-evaluation")]

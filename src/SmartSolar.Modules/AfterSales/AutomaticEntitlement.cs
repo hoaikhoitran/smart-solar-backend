@@ -159,11 +159,11 @@ public static class EntitlementOutcomes
 }
 
 /// <summary>
-/// Automatic warranty entitlement (2026-12-14): the technician records the facts (fault code, cause, policy facts, evidence, proposed method); the backend
+/// Automatic warranty entitlement (2026-12-14): the technician submits the diagnosis (affected equipment, fault code, proposed method, visit evidence); the backend
 /// decides the coverage of every open, undecided structured item from the frozen contractual snapshots through the existing evaluation engine and
 /// <see cref="CoverageApplication"/> — no Manager approval. Order: a free warranty that is ELIGIBLE (manufacturer, warranty extension, installation and repair
 /// workmanship, in the engine's order), then disaster protection of an approved claim; NOT_ELIGIBLE everywhere (with reasons) is CHARGEABLE; anything else
-/// (missing facts, evidence, method, start date, a pending claim, a legacy record) stays undecided and is never charged.
+/// (genuinely missing data — evidence, method, warranty start —, a pending claim, a legacy record) stays undecided and is never charged.
 /// </summary>
 public static class AutomaticCoverage
 {
@@ -248,7 +248,7 @@ public static class AutomaticCoverage
         if (disaster?.ReasonCodes.Contains(EligibilityReasons.DisasterClaimPending) == true)
             return Outcome(EntitlementOutcomes.AwaitingClaimDecision, disaster.Explanation, reasons);
 
-        // 3. Facts still missing: the technician supplements them (never charged meanwhile).
+        // 3. Data genuinely missing (warranty start, required evidence, an unlinked device…): supplied, then re-evaluated (never charged meanwhile).
         var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
         var factual = review.Where(c => !WarrantyDiagnosisService.IsLegacyOnly(c)).ToList();
         if (factual.Count > 0)
@@ -294,7 +294,7 @@ public static class AutomaticCoverage
         foreach (var reporter in outcomes.Where(o => o.Outcome is EntitlementOutcomes.InsufficientInformation or EntitlementOutcomes.DiagnosisUnresolved)
                      .Select(o => items.First(i => i.Id == o.ItemId).ReportedByUserId).Distinct())
             AfterSalesHistory.Notify(data, reporter, "WARRANTY_INFORMATION_REQUIRED",
-                $"{request.RequestNumber}: cần bổ sung thông tin kiểm tra (dữ kiện chính sách, bằng chứng hoặc phương án sửa chữa) để xác định bảo hành.", now, request.Id);
+                $"{request.RequestNumber}: cần bổ sung thông tin còn thiếu (bằng chứng, phương án sửa chữa hoặc ngày bắt đầu bảo hành) để xác định bảo hành.", now, request.Id);
         if (outcomes.Any(o => o.Outcome == EntitlementOutcomes.LegacyDecisionRequired))
             AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "LEGACY_COVERAGE_DECISION_REQUIRED",
                 $"{request.RequestNumber}: an item of a legacy contract (no warranty snapshot) needs a coverage decision under the legacy rules.", now, request.Id);
@@ -330,7 +330,8 @@ public static class ReplacementPaths
 /// Free-replacement entitlement of an off-site device (2026-12-14). The entitlement is evaluated on the device's frozen contractual snapshot at the INCIDENT
 /// (report) date — stored on the item at diagnosis and again at pickup — and finalized when the failed repair is recorded: ELIGIBLE sets the WARRANTY funding
 /// (no Manager approval; the factory's completion date never moves the entitlement date), NOT_ELIGIBLE is final (a failed repair never grants it, and a
-/// Manager cannot override it by recording the failure), REQUIRES_REVIEW waits for the technician's facts and is resolved by them. Never charges anything.
+/// Manager cannot override it by recording the failure), REQUIRES_REVIEW waits for genuinely missing data (warranty start, visit evidence) and is resolved
+/// by a re-evaluation once it exists. Never charges anything.
 /// </summary>
 public static class OffSiteEntitlement
 {
@@ -349,7 +350,7 @@ public static class OffSiteEntitlement
 
     /// <summary>
     /// Resolves the replacement path of a failed off-site repair (inside the caller's transaction): evaluates the item's entitlement on its own contractual
-    /// terms, stores it, sets the WARRANTY funding when ELIGIBLE and notifies the customer, the Managers (physical device) or the technician (missing facts).
+    /// terms, stores it, sets the WARRANTY funding when ELIGIBLE and notifies the customer, the Managers (physical device) or the technician (missing data).
     /// </summary>
     public static async Task<string> ResolveFailedRepairAsync(IAfterSalesUnitOfWork data, WarrantyDiagnosisService? diagnosis, ServiceRequest request, ServiceItem item,
         EquipmentPickupItem pickup, Guid? actorUserId, DateTimeOffset now, CancellationToken token)
@@ -384,7 +385,7 @@ public static class OffSiteEntitlement
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "FREE_REPLACEMENT_INFORMATION_REQUIRED", actorUserId,
                 $"{detail}; missing: {string.Join("; ", evaluation.MissingConditions)}", now);
             AfterSalesHistory.Notify(data, item.ReportedByUserId, "FREE_REPLACEMENT_INFORMATION_REQUIRED",
-                $"{request.RequestNumber}: thiết bị {pickup.OriginalSerialNumber} không sửa được; cần bổ sung dữ kiện để xác định quyền đổi mới miễn phí.", now, request.Id);
+                $"{request.RequestNumber}: thiết bị {pickup.OriginalSerialNumber} không sửa được; cần bổ sung thông tin còn thiếu (bằng chứng hoặc ngày bắt đầu bảo hành) để xác định quyền đổi mới miễn phí.", now, request.Id);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "EQUIPMENT_NOT_REPAIRED",
                 $"{request.RequestNumber}: thiết bị {pickup.OriginalSerialNumber} không sửa được. SmartSolar đang xác minh điều kiện đổi mới theo hợp đồng.", now, request.Id);
             return ReplacementPaths.InformationRequired;

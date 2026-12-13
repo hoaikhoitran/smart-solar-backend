@@ -696,7 +696,7 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     item.RepairOutcome != OffSiteRepairOutcomes.NotRepaired
                         ? "Record the failed repair first (NOT_REPAIRED): the free-replacement entitlement is decided from it."
                         : "The device is not entitled to a free replacement under its contract (decided by the backend, not by approval): authorize the unrepaired return; "
-                          + "a new device is sold through Flow 2 at the return visit. Missing facts are supplied by the technician.",
+                          + "a new device is sold through Flow 2 at the return visit. Missing data (evidence, warranty start) is supplied, then re-evaluated.",
                     new
                     {
                         replacementEligibility = stored?.Result ?? original?.ReplacementEligibilityResult ?? "NOT_EVALUATED",

@@ -967,7 +967,7 @@ public static class AfterSalesErrorCodes
     public const string CoverageNotSupported = "AFTER_SALES_COVERAGE_NOT_SUPPORTED";
     /// <summary>The technical repair method (off-site, replacement) is not approved by a Manager for this device (409).</summary>
     public const string RepairMethodNotApproved = "AFTER_SALES_REPAIR_METHOD_NOT_APPROVED";
-    /// <summary>The warranty evaluation is REQUIRES_REVIEW: the missing facts must be added and the item re-evaluated before any decision (409).</summary>
+    /// <summary>The warranty evaluation is REQUIRES_REVIEW: the missing data (evidence, warranty start…) must be supplied and the item re-evaluated before any decision (409).</summary>
     public const string EvaluationFactsMissing = "AFTER_SALES_EVALUATION_FACTS_MISSING";
     /// <summary>No active repair-workmanship policy exists: an Admin configures it and a Manager activates it before repair warranties are committed (409).</summary>
     public const string RepairPolicyMissing = "AFTER_SALES_REPAIR_POLICY_MISSING";

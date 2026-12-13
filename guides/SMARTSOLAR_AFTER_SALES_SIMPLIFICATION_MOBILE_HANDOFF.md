@@ -6,7 +6,7 @@ Envelope: `{ "isSuccess", "data", "error": { "code", "message", "details" } }`. 
 
 ## 1. The rule
 
-The technician records the facts; the backend decides the warranty and the free replacement. There is no Manager approval in the normal flow:
+The technician submits the diagnosis (affected equipment, registered fault code, proposed repair method, visit photos); the backend decides the warranty and the free replacement automatically. No confirmation of policy conditions, exclusions or evidence is required (2026-12-14), and there is no Manager approval in the normal flow:
 - covered work starts at once;
 - chargeable work goes to the quotation;
 - missing information comes back to the technician and is never charged meanwhile.
@@ -41,7 +41,9 @@ A Manager may only correct a fact before finalization (with evidence), assess a 
 - `purchasedPackages` (§7);
 - per item: `evaluation` (candidates with conditions, exclusions and missing conditions), `replacementEligibilityResult` / `replacementEvaluation`, `entitlementOutcome` and `missingInformation`.
 
-### 2.3 Record a fact
+### 2.3 Record a fact (optional)
+
+Optional since 2026-12-14: eligibility never waits for a fact. Do not prompt the technician to confirm CONDITIONS / EXCLUSIONS / EVIDENCE / DEFECT_CAUSE / REPLACE_* before a decision. Record a fact only to report what the inspection established — `EXCLUSIONS=APPLIES`, `CONDITIONS=NOT_SATISFIED`, `DEFECT_CAUSE=NOT_PRODUCT_DEFECT`, `REPLACE_*` against, or `EVIDENCE=INSUFFICIENT` — which makes the item NOT_ELIGIBLE (or missing evidence). Route, body and errors unchanged.
 
 `POST /api/technicians/me/after-sales/visits/{visitId}/items/{itemId}/facts`:
 
@@ -82,7 +84,7 @@ A Manager may only correct a fact before finalization (with evidence), assess a 
 |---|---|---|
 | `DECIDED` + free `coverage` | "Được bảo hành" | Start the work |
 | `DECIDED` + `CHARGEABLE` | "Không thuộc bảo hành" + reasons | Quotation (unchanged) |
-| `INSUFFICIENT_INFORMATION` | "Cần bổ sung thông tin" + `missingInformation` | Record facts / evidence / method. An unlinked device needs an equipment-record correction: report it to the office. |
+| `INSUFFICIENT_INFORMATION` | "Cần bổ sung thông tin" + `missingInformation` | Genuinely missing data only: add visit photos, the repair method, or wait for a verified warranty start (re-run the evaluation). An unlinked device needs an equipment-record correction: report it to the office. |
 | `DIAGNOSIS_UNRESOLVED` | "Chưa xác định mã lỗi" | Correct the diagnosis |
 | `AWAITING_CLAIM_DECISION` | "Chờ đánh giá yêu cầu bảo vệ thiên tai" | None |
 | `LEGACY_DECISION_REQUIRED` | "Hợp đồng cũ — chờ quyết định" (historical contracts only) | None |
