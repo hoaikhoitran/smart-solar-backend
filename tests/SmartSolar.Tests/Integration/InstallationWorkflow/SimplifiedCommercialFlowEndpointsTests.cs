@@ -73,15 +73,15 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
                      new Call("POST", $"/api/technician/quotations/{id}/revisions"),
                      // Technician-led on-site sales (2026-11-18): decision and payment are recorded by the technician only.
                      new Call("POST", $"/api/technician/quotations/{id}/on-site-decision", new { decision = "AGREED", revision = 1 }),
-                     new Call("POST", $"/api/technician/quotations/{id}/payment", new { method = "CASH" }), new Call("GET", $"/api/technician/quotations/{id}/payment"),
+                     new Call("GET", $"/api/technician/quotations/{id}/payment"),
                      new Call("POST", $"/api/technician/quotations/{id}/payment/cancel"),
                  })
             await AssertRolesAsync(factory, call, RoleCodes.Technician);
 
-        // Retired customer decision (410 for the customer, 403 for every other role).
-        foreach (var call in new[] { new Call("POST", $"/api/customers/me/quotations/{id}/accept"), new Call("POST", $"/api/customers/me/quotations/{id}/reject", new { reason = "x" }),
-                     new Call("POST", $"/api/customers/me/quotations/{id}/revision-request", new { reason = "x" }) })
-            await AssertRolesAsync(factory, call, RoleCodes.Customer);
+        // The former customer decision routes were removed on 2026-12-13 (were 410): not served for anyone.
+        foreach (var path in new[] { $"/api/customers/me/quotations/{id}/accept", $"/api/customers/me/quotations/{id}/reject", $"/api/customers/me/quotations/{id}/revision-request" })
+            foreach (var role in new[] { RoleCodes.Customer, RoleCodes.Technician })
+                Assert.Equal(HttpStatusCode.NotFound, (await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(path, new { reason = "x" })).StatusCode);
 
         // Contract steps: Manager/Admin only (Sales is consult-only); reading stays open to the Sales owner.
         foreach (var call in new[]
@@ -125,16 +125,6 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
                      new Call("POST", $"/api/customers/me/installation-projects/{id}/acceptance", new { decision = "ACCEPT" }),
                  })
             await AssertRolesAsync(factory, call, RoleCodes.Customer);
-        // Collection: Sales / Manager / Admin record and escalate; legal review and resolution are Manager / Admin; finance overview is Admin.
-        foreach (var call in new[]
-                 {
-                     new Call("GET", "/api/collections"), new Call("GET", $"/api/collections/{id}"),
-                     new Call("POST", $"/api/collections/{id}/activities", new { kind = "CONTACT", summary = "called" }),
-                     new Call("POST", $"/api/collections/{id}/escalate", new { reason = "no answer" }),
-                 })
-            await AssertRolesAsync(factory, call, RoleCodes.Sales, RoleCodes.Manager, RoleCodes.Admin);
-        foreach (var call in new[] { new Call("POST", $"/api/collections/{id}/legal-review", new { reason = "x" }), new Call("POST", $"/api/collections/{id}/resolve", new { reason = "x" }) })
-            await AssertRolesAsync(factory, call, RoleCodes.Manager, RoleCodes.Admin);
         await AssertRolesAsync(factory, new Call("GET", "/api/admin/finance/overview"), RoleCodes.Admin);
 
         // Legacy contract payments: the customer pays or chooses cash; Sales / Manager / Admin read the payment history. Business V4 (2026-12-12): staff cash confirmation is Admin only and limited to the legacy 100 % flows; installment / after-sales / package cash is confirmed by the assigned technician.
@@ -243,12 +233,12 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
 
         // The customer's app no longer receives or decides quotations.
         var customer = w.Customer;
-        await AssertFailureAsync(await customer.GetAsync("/api/customers/me/quotations"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-        await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/quotations/{quotationId}/accept", null), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await customer.GetAsync("/api/customers/me/quotations"), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
+        await AssertFailureAsync(await customer.PostAsync($"/api/customers/me/quotations/{quotationId}/accept", null), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
 
         // The 100% quotation payment is retired (30/70 plan); there is no contract before the agreement.
-        await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technician/quotations/{quotationId}/payment", new { method = "CASH" }),
-            HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        Assert.Equal(HttpStatusCode.MethodNotAllowed,
+            (await technician.PostAsJsonAsync($"/api/technician/quotations/{quotationId}/payment", new { method = "CASH" })).StatusCode);   // POST removed, GET served
         Assert.Empty((await DataOf(await customer.GetAsync("/api/customers/me/contracts"))).EnumerateArray());
         await AssertFailureAsync(await technician.PostAsJsonAsync($"/api/technician/quotations/{quotationId}/on-site-decision", new { decision = "MAYBE", revision = issued.GetProperty("revision").GetInt32() }),
             HttpStatusCode.BadRequest, "VALIDATION_FAILED");
@@ -391,7 +381,7 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         var stranger = CatalogEndpointsTests.ClientFor(w.Factory, RoleCodes.Technician, Guid.NewGuid());
         await AssertFailureAsync(await stranger.PostAsJsonAsync($"/api/technicians/me/contracts/{contractId}/installation-schedule", plan),
             HttpStatusCode.NotFound, InstallationScheduleErrorCodes.ContractNotFound);
-        await AssertFailureAsync(await customer.GetAsync($"/api/customers/me/contracts/{contractId}/installation-slot-offers"), HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(await customer.GetAsync($"/api/customers/me/contracts/{contractId}/installation-slot-offers"), HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
 
         var planned = await DataOf(await w.Technician.PostAsJsonAsync($"/api/technicians/me/contracts/{contractId}/installation-schedule", plan));
         Assert.Equal((InstallationScheduleStatuses.Planned, false, false, true), (planned.GetProperty("status").GetString(), planned.GetProperty("isConfirmed").GetBoolean(),

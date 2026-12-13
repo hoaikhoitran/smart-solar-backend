@@ -47,44 +47,6 @@ public abstract class OperationResultControllerBase : ControllerBase
             _ => null,
         };
 
-    /// <summary>Error code of endpoints retired by the 2026-11-17 simplified quotation / contract / payment flow (HTTP 410).</summary>
-    public const string EndpointRetiredCode = "ENDPOINT_RETIRED";
-
-    /// <summary>410 Gone for a retired endpoint, naming its replacement (the legacy data stays readable through the read endpoints).</summary>
-    protected IActionResult Retired(string replacement)
-        => StatusCode(StatusCodes.Status410Gone, ApiResponse<object>.Failure(new ApiError(EndpointRetiredCode,
-            "This endpoint was retired by the simplified quotation, contract and payment flow (2026-11-17).", new { replacement }), HttpContext.GetTraceId()));
-
-    /// <summary>410 for a customer approval / selection step retired by the technician-led on-site flow (2026-11-18): the customer only follows progress.</summary>
-    protected IActionResult RetiredOnSite(string replacement)
-        => StatusCode(StatusCodes.Status410Gone, ApiResponse<object>.Failure(new ApiError(EndpointRetiredCode,
-            "This customer approval step was retired (2026-11-18): the technician presents, records and completes it on site; the customer app only follows progress.",
-            new { replacement }), HttpContext.GetTraceId()));
-
-    /// <summary>
-    /// 410 for a step retired by the Business V4 contract-signing and cash simplification (2026-12-12): technician cash receipts and their Sales review
-    /// (the assigned technician confirms the cash directly) and the separate Manager technical approval (merged into the Manager countersignature).
-    /// </summary>
-    protected IActionResult RetiredV4(string message, string replacement)
-        => StatusCode(StatusCodes.Status410Gone, ApiResponse<object>.Failure(new ApiError(EndpointRetiredCode, message, new { replacement }), HttpContext.GetTraceId()));
-
-    /// <summary>410 for the retired Manager installation readiness decision and its read model (2026-12-12).</summary>
-    protected IActionResult RetiredReadiness()
-        => RetiredV4("The Manager installation readiness approval was retired (2026-12-12): the technician starts when the contract is signed, the deposit "
-            + "verified and the survey FEASIBLE.",
-            "Staff: GET /api/installation-projects/{projectId} (startConditions); technician: POST /api/technicians/me/installation-projects/{projectId}/start");
-
-    /// <summary>410 for the retired refund routes: SmartSolar does not handle refunds in the application (2026-12-12).</summary>
-    protected IActionResult RetiredRefund()
-        => RetiredV4("SmartSolar does not support refunds (2026-12-12): no refund is computed, requested, approved or settled in the application. Money received "
-            + "but not applied stays visible in the unapplied-payment ledger; any settlement happens outside the system.",
-            "Manager/Admin: GET /api/manager/after-sales/unapplied-money (read only)");
-
-    /// <summary>410 for a technician cash receipt submission or its Sales/Admin review (Business V4).</summary>
-    protected IActionResult RetiredCashReceipt(string replacement)
-        => RetiredV4("Cash receipts and their Sales/Admin review were retired (Business V4, 2026-12-12): the assigned technician confirms the cash directly when "
-            + "they receive it. Earlier receipts stay readable.", replacement);
-
     protected IActionResult Invalid(string field, string message)
         => BadRequest(ApiResponse<object>.Failure(new ApiError(CommonErrorCodes.ValidationFailed, "One or more fields are invalid.",
             new Dictionary<string, string[]> { [field] = [message] }), HttpContext.GetTraceId()));
@@ -99,8 +61,7 @@ public abstract class OperationResultControllerBase : ControllerBase
         if (code is CommonErrorCodes.ValidationFailed || code.Contains("VALIDATION", StringComparison.Ordinal) || code.StartsWith("FILE_INVALID", StringComparison.Ordinal)
             || code is "FILE_TYPE_NOT_ALLOWED" or "FILE_TOO_LARGE" or "FILE_BUCKET_NOT_ALLOWED" or "FILE_WRONG_PURPOSE" or "QUOTATION_INVALID_LINE"
                 or "RAG_MESSAGE_TOO_LONG" or "PAYMENT_AMOUNT_NOT_SUPPORTED" or "AFTER_SALES_REASON_REQUIRED" or "CONTRACT_WARRANTY_REQUIRED"
-                or "CONTRACT_TERMS_REQUIRED" or "INSTALLATION_CHECKLIST_WAIVER_REASON_REQUIRED" or "QUOTATION_PRICE_MISSING"
-                or "INSTALLATION_EXEMPTION_EVIDENCE_REQUIRED" or "CONTRACT_DISCARD_REASON_REQUIRED"
+                or "CONTRACT_TERMS_REQUIRED" or "QUOTATION_PRICE_MISSING" or "CONTRACT_DISCARD_REASON_REQUIRED"
                 or "INSTALLATION_SCHEDULE_AGREEMENT_REQUIRED" or "INSTALLATION_SCHEDULE_REASON_REQUIRED" or "INSTALLATION_SCHEDULE_INVALID"
                 or "CONTRACT_SIGNED_PAGE_OUT_OF_RANGE" or "CONTRACT_PAYMENT_PLAN_AMOUNT_NOT_SUPPORTED" or "RAG_PUBLISH_CONFIRMATION_REQUIRED"
             || code.StartsWith("SYSTEM_SETTING_", StringComparison.Ordinal))

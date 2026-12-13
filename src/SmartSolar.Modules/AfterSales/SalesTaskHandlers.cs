@@ -87,8 +87,8 @@ public sealed class SalesTaskHandlers(IAfterSalesUnitOfWork data, AfterSalesView
     }
 
     /// <summary>
-    /// Records a contact attempt (time, result, notes). A final outcome closes the task: UNREACHABLE marks the planned maintenance visit
-    /// NOT_COMPLETED (it is not consumed and may still be booked while the plan is active).
+    /// Records a contact attempt (time, result, notes). A final outcome closes the task. (Follow-ups of unbooked periodic maintenance visits are history
+    /// only since 2026-12-13; an open one can still be closed here.)
     /// </summary>
     public Task<OperationResult<SalesTaskView>> RecordFollowUpAsync(Guid salesUserId, Guid taskId, FollowUpInput input, CancellationToken cancellationToken)
     {
@@ -96,12 +96,12 @@ public sealed class SalesTaskHandlers(IAfterSalesUnitOfWork data, AfterSalesView
             return Task.FromResult(OperationResult<SalesTaskView>.Fail(AfterSalesErrorCodes.ValidationFailed, $"Outcome must be one of {string.Join(", ", FollowUpOutcomes.All)}."));
         var result = Text.Trim(input.Result, 300);
         if (result is null) return Task.FromResult(OperationResult<SalesTaskView>.Fail(AfterSalesErrorCodes.ValidationFailed, "Record the contact result."));
-        return MutateAsync(taskId, async (task, now, token) =>
+        return MutateAsync(taskId, (task, now, token) =>
         {
             if (task.AssignedSalesUserId != salesUserId || !SalesTaskStatuses.IsOpen(task.Status))
-                return OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, "Only your open task can be updated.");
-            if (task.TaskType is not (SalesTaskTypes.MaintenanceFollowUp or SalesTaskTypes.AcceptanceFollowUp))
-                return OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, "Quotation tasks are completed by issuing the quotation.");
+                return Task.FromResult(OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, "Only your open task can be updated."));
+            if (task.TaskType is not (SalesTaskTypes.MaintenanceFollowUp or SalesTaskTypes.AcceptanceFollowUp))   // historical follow-ups can still be closed
+                return Task.FromResult(OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, "Quotation tasks are completed by issuing the quotation."));
             AfterSalesHistory.Record(data, EventSubjects.SalesTask, task.Id, "CONTACT_ATTEMPT", salesUserId,
                 $"at {input.ContactedAt.ToUniversalTime():O}: {result}; {Text.Trim(input.Note, 1000)}", now);
             task.Note = Text.Trim(input.Note, 2000) ?? task.Note;
@@ -112,22 +112,9 @@ public sealed class SalesTaskHandlers(IAfterSalesUnitOfWork data, AfterSalesView
                 task.Status = SalesTaskStatuses.Done;
                 task.Outcome = outcome;
                 task.CompletedAt = now;
-                if (outcome == FollowUpOutcomes.Unreachable && task.EntitlementId is { } entitlementId)
-                    await MarkNotCompletedAsync(data, entitlementId, now, token);
             }
-            return OperationResult<bool>.Ok(true);
+            return Task.FromResult(OperationResult<bool>.Ok(true));
         }, cancellationToken);
-    }
-
-    /// <summary>The planned visit could not be arranged (customer unreachable): not consumed, still bookable while the term is active.</summary>
-    public static async Task MarkNotCompletedAsync(IAfterSalesUnitOfWork data, Guid entitlementId, DateTimeOffset now, CancellationToken token)
-    {
-        var entitlement = await data.FindEntitlementAsync(entitlementId, true, token);
-        if (entitlement is null || entitlement.Status != EntitlementStatuses.Available) return;
-        entitlement.Status = EntitlementStatuses.NotCompleted;
-        entitlement.UpdatedAt = now;
-        entitlement.Revision++;
-        AfterSalesHistory.Record(data, EventSubjects.Subscription, entitlement.SubscriptionId, "VISIT_NOT_COMPLETED", null, $"plan month {entitlement.PlanMonth}", now);
     }
 
     private async Task<OperationResult<SalesTaskView>> MutateAsync(Guid taskId, Func<SalesTask, DateTimeOffset, CancellationToken, Task<OperationResult<bool>>> change,

@@ -80,10 +80,6 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     /// <summary>PLANNED proposals whose start has passed while the contract is not PAID yet.</summary>
     Task<IReadOnlyList<Guid>> ListExpiredPlannedProposalIdsAsync(DateTimeOffset nowUtc, int limit, CancellationToken cancellationToken);
 
-    /// <summary>Offers of the contract (null status = any), oldest start first.</summary>
-    Task<IReadOnlyList<InstallationSlotOffer>> ListSlotOffersAsync(Guid contractId, string? status, bool track, CancellationToken cancellationToken);
-    Task<InstallationSlotOffer?> FindSlotOfferAsync(Guid offerId, bool track, CancellationToken cancellationToken);
-
     /// <summary>Live schedules (PLANNED / CONFIRMED / RESCHEDULE_REQUIRED) of the technician on other contracts overlapping [startsAt, endsAt).</summary>
     Task<IReadOnlyList<InstallationScheduleProposal>> ListOverlappingLiveProposalsAsync(Guid technicianUserId, Guid exceptContractId, DateTimeOffset startsAt,
         DateTimeOffset endsAt, CancellationToken cancellationToken);
@@ -125,7 +121,6 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
 
     /// <summary>The installation's own assets (after-sales replacements excluded) whose catalog warranty has no start yet, tracked for update.</summary>
     Task<IReadOnlyList<InstalledAsset>> ListAssetsWithoutWarrantyStartAsync(Guid projectId, CancellationToken cancellationToken);
-    Task<IReadOnlyList<InstallationChecklistItem>> GetChecklistAsync(Guid projectId, bool track, CancellationToken cancellationToken);
     Task<IReadOnlyList<InstallationEvent>> GetEventsAsync(Guid projectId, CancellationToken cancellationToken);
     Task<bool> IsEvidenceFileUsedAsync(Guid fileId, CancellationToken cancellationToken);
     Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken);

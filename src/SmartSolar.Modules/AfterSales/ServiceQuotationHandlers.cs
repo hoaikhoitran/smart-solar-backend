@@ -44,7 +44,7 @@ public sealed partial class ServiceQuotationHandlers(
         // An inspected one-time maintenance uses the repair queue task opened by the coverage decision; a legacy one uses its maintenance task.
         var inspected = (await data.ListItemsAsync(requestId, false, cancellationToken)).Count > 0;
         var taskType = request.Kind == ServiceRequestKinds.OneTimeMaintenance && !inspected ? SalesTaskTypes.MaintenanceQuotation : SalesTaskTypes.RepairQuotation;
-        var task = await data.FindOpenTaskAsync(requestId, null, taskType, false, cancellationToken);
+        var task = await data.FindOpenTaskAsync(requestId, taskType, false, cancellationToken);
         // Superseding an issued quotation is done by the Sales user who issued it (no new task is opened for a correction).
         var open = (await data.ListQuotationsAsync(requestId, false, cancellationToken)).FirstOrDefault(q => QuotationStatuses.IsOpen(q.Status));
         var mayIssue = task is not null && task.AssignedSalesUserId == salesUserId || open is not null && open.SalesUserId == salesUserId;
@@ -68,8 +68,6 @@ public sealed partial class ServiceQuotationHandlers(
         if (open?.CurrentPaymentAttemptId is { } liveAttempt && await data.FindPaymentAttemptAsync(liveAttempt, cancellationToken) is { } attempt
             && PaymentStatuses.Payable.Contains(attempt.Status) && attempt.ExpiresAt > time.GetUtcNow())
             return Fail(PaymentErrorCodes.CheckoutInProgress, "The customer is paying the current version; it cannot be replaced now.");
-        // Cash a technician reported as taken for the current version is reviewed first: replacing it would detach the receipt from its quotation.
-        if (await data.HasCashReceiptUnderReviewAsync(requestId, cancellationToken)) return UnderReview<ServiceRequestView>();
 
         // ---- validate the lines
         if (input.Lines.Count is 0 or > 50) return Invalid("lines", "Give between 1 and 50 lines.");
@@ -139,7 +137,6 @@ public sealed partial class ServiceQuotationHandlers(
             var result = await data.ExecuteInTransactionAsync<OperationResult<bool>>(async token =>
             {
                 var tracked = (await data.FindRequestAsync(requestId, true, token))!;
-                if (await data.HasCashReceiptUnderReviewAsync(requestId, token)) return (UnderReview<bool>(), false);
                 var now = time.GetUtcNow();
                 var quotations = await data.ListQuotationsAsync(requestId, true, token);
                 foreach (var previous in quotations.Where(q => QuotationStatuses.IsOpen(q.Status)))
@@ -208,7 +205,7 @@ public sealed partial class ServiceQuotationHandlers(
                     item.QuotationId = quotation.Id;
                     item.UpdatedAt = now;
                 }
-                if (await data.FindOpenTaskAsync(requestId, null, taskType, true, token) is { } openTask)
+                if (await data.FindOpenTaskAsync(requestId, taskType, true, token) is { } openTask)
                 {
                     // A task nobody claimed (the technician priced the request) is no longer needed: CANCELLED, never DONE without an owner.
                     openTask.Status = openTask.AssignedSalesUserId is null ? SalesTaskStatuses.Cancelled : SalesTaskStatuses.Done;
@@ -282,9 +279,8 @@ public sealed partial class ServiceQuotationHandlers(
     private async Task<OperationResult<ServiceRequestView>?> CancelLinkBeforeRejectAsync(ServiceQuotation? quotation, string why, CancellationToken cancellationToken)
     {
         if (quotation?.CurrentPaymentAttemptId is not { } attemptId) return null;
-        if (await payments.HasCashReceiptUnderReviewAsync(attemptId, cancellationToken)) return UnderReview<ServiceRequestView>();
         var attempt = await payments.CancelAttemptAsync(attemptId, why, cancellationToken);
-        if (attempt is not null && attempt.Provider == PaymentProviders.Cash && PaymentStatuses.Payable.Contains(attempt.Status)) return UnderReview<ServiceRequestView>();
+        if (attempt is not null && attempt.Provider == PaymentProviders.Cash && PaymentStatuses.Payable.Contains(attempt.Status)) return CashChoiceChanged<ServiceRequestView>();
         return attempt?.Status == PaymentStatuses.Paid ? Fail(AfterSalesErrorCodes.InvalidState, "This quotation has already been paid.") : null;
     }
 
@@ -408,9 +404,8 @@ public sealed partial class ServiceQuotationHandlers(
             || await payments.GetAttemptForCustomerAsync(customerUserId, current, reconcile: false, cancellationToken) is not { Method: PaymentMethods.Cash } cash
             || !PaymentStatuses.Payable.Contains(cash.Status))
             return OperationResult<PaymentAttemptView>.Fail(PaymentErrorCodes.CashNotSelected, "There is no pending cash choice for this quotation.");
-        if (await payments.HasCashReceiptUnderReviewAsync(current, cancellationToken)) return UnderReview<PaymentAttemptView>();
         var ended = await payments.CancelAttemptAsync(current, "cash choice cancelled by customer", cancellationToken);
-        if (ended is not null && PaymentStatuses.Payable.Contains(ended.Status)) return UnderReview<PaymentAttemptView>();
+        if (ended is not null && PaymentStatuses.Payable.Contains(ended.Status)) return CashChoiceChanged<PaymentAttemptView>();
         return OperationResult<PaymentAttemptView>.Ok((await payments.GetAttemptForCustomerAsync(customerUserId, current, reconcile: false, cancellationToken))!);
     }
 

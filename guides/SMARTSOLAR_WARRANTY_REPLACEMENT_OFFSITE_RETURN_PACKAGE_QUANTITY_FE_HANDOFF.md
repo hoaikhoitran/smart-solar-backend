@@ -76,6 +76,8 @@ INDEPENDENT model details:
 - The request cannot be accepted while any device is still off site.
 
 ### 1.4 Per-panel packages: quantity and covered devices (disaster protection, warranty extension)
+> **SUPERSEDED (2026-12-13, owner decision):** disaster protection covers **every eligible panel** of the contract again (no selection, no partial quantity), and warranty extension is **exactly one panel per order** (renewal supported). The current rules are in [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §9–§10 and [`SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md) §9–§10.
+
 - **CHANGED:** the default quantity is every **eligible panel unit not already covered by a term of the same kind**. The technician (or customer) may buy
   fewer by selecting the covered panels. A purchase never covers more than the contract's panel quantity. If more eligible units are registered than the
   contract states, the panels must be selected (`selectionRequired`).
@@ -83,8 +85,8 @@ INDEPENDENT model details:
   running catalog manufacturer warranty.
 - A count-based lot (no serials) is covered **whole**. To cover part of it, identify the panels first with the existing device identification on a visit.
   A renewal keeps its renewed allocation as it is.
-- **CHANGED:** disaster protection no longer forces "all panels" and no longer requires installed = contracted.
-- **CHANGED:** warranty extension may cover several panels in one order (previously exactly one).
+- ~~**CHANGED:** disaster protection no longer forces "all panels" and no longer requires installed = contracted.~~ **Superseded:** every eligible panel; more eligible units than contracted → staff reconciliation.
+- ~~**CHANGED:** warranty extension may cover several panels in one order (previously exactly one).~~ **Superseded:** exactly one panel per order.
 - The price is always computed by the server: unit price × covered units. Eligibility is re-checked when the payment attempt is created; covered devices
   cannot change after payment. PayOS and the technician's cash confirmation are unchanged.
 
@@ -293,7 +295,7 @@ Use the request's `preferredStartsAt`, which the customer's booking sets.
    ```
    - Exactly one of `disasterPackageId` / `warrantyExtensionPackageId`.
    - Omit `quantity` and `targetAssets` to cover every eligible panel (the default).
-   - To buy fewer, send `targetAssets` naming the covered panels, with `quantity` = Σ units (optional).
+   - ~~To buy fewer, send `targetAssets` naming the covered panels, with `quantity` = Σ units (optional).~~ **Superseded:** disaster protection is never partial (omit `targetAssets`); warranty extension names exactly one panel.
    - Response: `PurchaseView { checkout: PaymentAttemptView, subscriptionIds: [...] }`.
      - ONLINE: show the PayOS checkout to the customer.
      - CASH: collect and confirm with the existing `POST /api/technicians/me/after-sales/projects/{projectId}/package-payments/{attemptId}/cash/confirm`.
@@ -389,8 +391,8 @@ No longer emitted: `EQUIPMENT_REPLACEMENT_INITIATED`, `EQUIPMENT_REPLACEMENT_REQ
 - Removed gates:
   - Pickup no longer requires a Manager-approved OFF_SITE / REPLACEMENT method (it still requires an AUTHORIZED item with a classified diagnosis).
   - NOT_REPAIRED no longer means "replacement in progress" (a Manager decides; legacy contracts keep their free-replacement right).
-  - Disaster protection no longer forces every panel.
-  - Warranty extension is no longer limited to one panel.
+  - ~~Disaster protection no longer forces every panel.~~ **Superseded 2026-12-13:** it covers every eligible panel.
+  - ~~Warranty extension is no longer limited to one panel.~~ **Superseded 2026-12-13:** one panel per order.
 - Migration `20261212125321_WarrantyReplacementOffSiteReturnPackageQuantity` (additive):
   - Every existing policy and contract warranty line becomes `LEGACY_REMEDY_SCOPE`, so contracts keep their previous free-replacement right. No
     replacement terms are invented and signed snapshots are not modified.

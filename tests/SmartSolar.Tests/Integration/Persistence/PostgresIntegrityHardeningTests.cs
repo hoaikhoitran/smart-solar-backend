@@ -82,7 +82,9 @@ public sealed class PostgresIntegrityHardeningTests
     public async Task Every_key_and_constraint_exists_validated_with_the_designed_shape()
     {
         await using var database = await PostgresTestDatabase.CreateAsync(withPendingSchema: true);
-        foreach (var key in IntegrityHardeningCatalog.Keys)
+        // Objects on the tables dropped by FinalSchemaCleanup (2026-12-13) went with their tables.
+        static bool Kept(string table) => !SmartSolar.Infrastructure.Persistence.ForeignKeyNormalizationCatalog.DroppedTables.Contains(table);
+        foreach (var key in IntegrityHardeningCatalog.Keys.Where(k => Kept(k.Table)))
         {
             var row = Assert.Single(await RowsAsync(database, $"""
                 SELECT t.relname, i.indisunique, i.indisvalid, i.indimmediate, i.indpred IS NULL AND i.indexprs IS NULL,
@@ -92,7 +94,7 @@ public sealed class PostgresIntegrityHardeningTests
                 """));
             Assert.Equal($"{key.Table} | True | True | True | True | {string.Join(",", key.Columns)}", row);
         }
-        foreach (var fk in IntegrityHardeningCatalog.ForeignKeys)
+        foreach (var fk in IntegrityHardeningCatalog.ForeignKeys.Where(f => Kept(f.Table)))
         {
             var row = Assert.Single(await RowsAsync(database, $"""
                 SELECT k.contype, k.convalidated, k.condeferrable, k.condeferred, k.confmatchtype, k.confupdtype, k.confdeltype, k.confrelid::regclass::text,
@@ -111,11 +113,13 @@ public sealed class PostgresIntegrityHardeningTests
         // At head: 358 - 28 (LegacySchemaCleanup removed the retired tables and columns with their FKs) - 41 (RedundantForeignKeyReduction)
         // + 15 (AssetSerialAndOffSiteRepair: equipment_pickup_receipt 2, equipment_pickup_item 13) = 304.
         // + 25 (BusinessV3StructuredWarranty: 10 added keys + 15 in new tables) + 0 (ContractSignBeforeDepositAndDirectCash) = 329
-        // + 6 (SimplifiedInstallationStartAndNoRefund: safety checker and assignment of the project, survey conditions confirmer, unapplied_payment 3) = 335.
-        Assert.Equal(["335"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // + 6 (SimplifiedInstallationStartAndNoRefund: safety checker and assignment of the project, survey conditions confirmer, unapplied_payment 3) = 335
+        // + 4 (WarrantyReplacementPolicy / ReplacementPurchaseContracts) = 339 - 36 (FinalSchemaCleanup: the 9 dropped tables, the retired confirmer
+        // columns and the two entitlement links) = 303.
+        Assert.Equal(["303"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
-        // Ownership evidence: every object the migration created carries the marker; no build index is left behind.
-        Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
+        // Ownership evidence: every object the migration created carries the marker; no build index is left behind (4 FKs left with their tables).
+        Assert.Equal(["22 | 16 | 0"], await RowsAsync(database, OwnershipSql));
     }
 
     /// <summary>Marked constraints | marked keys | leftover build indexes.</summary>
@@ -172,22 +176,6 @@ public sealed class PostgresIntegrityHardeningTests
         var depAmount = (await PaymentPlanFlow.InstallmentAsync(ctx, second.ContractId, 1)).Amount;
         var depConfirmed = await TechnicianCashConfirmationTests.ConfirmAsync(ctx, second, 1, depositAttempt, depAmount, $"PT-{Guid.NewGuid():N}"[..20]);
         Assert.True(depConfirmed.Succeeded, depConfirmed.ErrorCode + " " + depConfirmed.Message);
-        // Legacy receipt history from before Business V4 (rejected receipts of both kinds): kept as data, checked by the receipt constraints below.
-        foreach (var legacy in new[]
-                 {
-                     await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, second, 1, depositAttempt, "PT-LEGACY-INST"),
-                     await AfterSalesTechnicianCashTests.LegacyReceiptAsync(after, q, asAttempt, "PT-LEGACY-AS"),
-                 })
-        {
-            await using var db = database.NewContext();
-            var row = await db.CashReceiptSubmissions.SingleAsync(r => r.Id == legacy.Id);
-            row.Status = CashReceiptStatuses.Rejected;
-            row.ReviewedAt = row.SubmittedAt;
-            row.ReviewedByUserId = second.Manager.Id;
-            row.ReviewReason = "Legacy review (before Business V4)";
-            row.Revision++;
-            await db.SaveChangesAsync();
-        }
         Assert.True((await ctx.Schedules().ProposeAsync(second.TechnicianId, false, second.ContractId, InstallationScheduleTests.Plan(note: "Agreed in person"), None)).Succeeded);
         var signatures = ctx.PaperSignatures();
         Assert.True((await signatures.StartAsync(SignatureActor.Technician, second.TechnicianId, second.ContractId, new StartSignatureSetInput(2, null, "signed"), None)).Succeeded);
@@ -216,13 +204,11 @@ public sealed class PostgresIntegrityHardeningTests
         var uncovered = await sched.SeedSurveyRequestAsync(null, "Uncovered hardening customer", communeCode: SchedulingTestContext.BenThanh);
         Assert.True((await sched.Dispatch().CreateAsync(new CreateDispatchRequestCommand(uncovered.Customer.Id, uncovered.Request.Id, [], "Please call first"), None)).Succeeded);
 
-        // Every data shape is present (legacy receipt history of both kinds, pending and paid installments, a replaced page, …). Business V4: the workflows
-        // write no cash receipt any more (the assigned technician confirms cash directly); the receipt table keeps legacy history.
-        Assert.Equal(["INSTALLMENT:REJECTED, SERVICE_QUOTATION:REJECTED"],
-            await RowsAsync(database, "SELECT string_agg(kind || ':' || status, ', ' ORDER BY kind, status) FROM cash_receipt_submission"));
+        // Every data shape is present (pending and paid installments, an overdue notice, a replaced page, …). The cash receipt and collection case tables were
+        // dropped on 2026-12-13.
         Assert.Equal(["1"], await RowsAsync(database, "SELECT count(*) FROM contract_installment WHERE status <> 'PAID' AND current_payment_attempt_id IS NOT NULL"));
         Assert.Equal(["1 | 1 | 1 | 1 | 1"], await RowsAsync(database,
-            "SELECT (SELECT count(*) FROM contract_signed_page WHERE replaced_at IS NOT NULL), (SELECT count(*) FROM contract_collection_case), (SELECT count(*) FROM installation_equipment_substitution), (SELECT count(*) FROM iot_device_binding), (SELECT count(*) FROM dispatch_request)"));
+            "SELECT (SELECT count(*) FROM contract_signed_page WHERE replaced_at IS NOT NULL), (SELECT count(*) FROM contract_installment WHERE overdue_notified_at IS NOT NULL), (SELECT count(*) FROM installation_equipment_substitution), (SELECT count(*) FROM iot_device_binding), (SELECT count(*) FROM dispatch_request)"));
         return new World(database, after, q, asAttempt, suspected.RequestId, bundle, bundleProject, subscription.Id, second, secondProject, depositAttempt);
     }
 
@@ -241,12 +227,8 @@ public sealed class PostgresIntegrityHardeningTests
             ("H4", $"UPDATE service_request SET customer_user_id = '{bundleCustomer}' WHERE project_id = '{legacyProject}'"),
             ("H5", $"UPDATE service_request SET suspected_asset_id = (SELECT id FROM installed_asset WHERE project_id = '{bundleProject}' LIMIT 1) WHERE id = '{w.SuspectedRequest}'"),
             ("H6", $"UPDATE contract_signed_page SET contract_id = '{legacyContract}' WHERE contract_id = '{secondContract}'"),
-            ("H7", $"UPDATE contract_collection_case SET installment_id = (SELECT id FROM contract_installment WHERE contract_id = '{bundleContract}' AND sequence = 2) WHERE contract_id = '{secondContract}'"),
-            ("H8", $"UPDATE contract_collection_case SET customer_user_id = '{legacyCustomer}' WHERE contract_id = '{secondContract}'"),
             ("H9", $"UPDATE service_subscription SET customer_user_id = '{legacyCustomer}' WHERE id = '{w.SubscriptionId}'"),
             ("H10", $"UPDATE service_subscription SET project_id = '{legacyProject}' WHERE id = '{w.SubscriptionId}'"),
-            ("H11", $"UPDATE cash_receipt_submission SET contract_installment_id = (SELECT id FROM contract_installment WHERE contract_id = '{bundleContract}' AND sequence = 1) WHERE contract_id = '{secondContract}'"),
-            ("H12", $"UPDATE cash_receipt_submission SET service_request_id = '{w.SuspectedRequest}' WHERE kind = 'SERVICE_QUOTATION'"),
             ("H13", $"UPDATE installation_schedule_proposal SET customer_user_id = '{legacyCustomer}' WHERE contract_id = '{bundleContract}'"),
             ("H14", $"UPDATE installation_schedule_proposal SET property_site_id = (SELECT property_site_id FROM installation_project WHERE id = '{legacyProject}') WHERE contract_id = '{bundleContract}'"),
             ("H15", $"UPDATE installation_schedule_proposal SET project_id = '{secondProject}' WHERE contract_id = '{bundleContract}'"),
@@ -458,12 +440,13 @@ public sealed class PostgresIntegrityHardeningTests
         await ExecAsync(database, Mark("CONSTRAINT fk_contract_collection_case_installment_contract ON public.contract_collection_case"));
         Assert.Contains(hardening, await database.NewContext().Database.GetPendingMigrationsAsync());
 
-        await using (var up = database.NewContext()) await up.Database.MigrateAsync();
+        // Forward to the migration under test only: FinalSchemaCleanup (2026-12-12) later drops contract_collection_case with this constraint.
+        await using (var up = database.NewContext()) await up.GetService<IMigrator>().MigrateAsync(hardening);
 
         Assert.Equal(["True"], await RowsAsync(database,
             "SELECT convalidated FROM pg_constraint WHERE conname = 'fk_contract_collection_case_installment_contract'"));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
-        Assert.Empty(await database.NewContext().Database.GetPendingMigrationsAsync());
+        Assert.Equal(hardening, (await database.NewContext().Database.GetAppliedMigrationsAsync()).Last());
         Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
     }
 
@@ -494,8 +477,9 @@ public sealed class PostgresIntegrityHardeningTests
         // Resolved: the retry completes and records the migration.
         await using (var retry = database.NewContext()) await retry.Database.MigrateAsync();
         Assert.Empty(await database.NewContext().Database.GetPendingMigrationsAsync());
-        Assert.Equal(["26"], await RowsAsync(database, $"SELECT count(*) FROM pg_constraint WHERE convalidated AND conname = ANY ({NameArray(IntegrityHardeningCatalog.ForeignKeys.Select(f => f.Name))})"));
-        Assert.Equal(["26 | 16 | 0"], await RowsAsync(database, OwnershipSql));
+        // At head: 22 of the 26 (FinalSchemaCleanup dropped contract_collection_case and cash_receipt_submission with their 4).
+        Assert.Equal(["22"], await RowsAsync(database, $"SELECT count(*) FROM pg_constraint WHERE convalidated AND conname = ANY ({NameArray(IntegrityHardeningCatalog.ForeignKeys.Select(f => f.Name))})"));
+        Assert.Equal(["22 | 16 | 0"], await RowsAsync(database, OwnershipSql));
     }
 
     // ================================================================== rollback safety (Down)

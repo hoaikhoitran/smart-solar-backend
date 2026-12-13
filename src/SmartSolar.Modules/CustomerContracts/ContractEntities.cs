@@ -311,6 +311,8 @@ public static class ContractErrorCodes
     public const string WarrantyPolicyMissing = "CONTRACT_WARRANTY_POLICY_MISSING";
     /// <summary>The technical survey is not completed or concluded NOT_FEASIBLE (409).</summary>
     public const string SurveyNotFeasible = "CONTRACT_SURVEY_NOT_FEASIBLE";
+    /// <summary>The customer's personal identification number (12-digit CCCD) or the account's full name is missing / invalid for finalization (400).</summary>
+    public const string CustomerIdentityInvalid = "CONTRACT_CUSTOMER_IDENTITY_VALIDATION_FAILED";
     /// <summary>A payment of the deposit is open: cancel it before changing the approved contract (409).</summary>
     public const string PaymentOpen = "CONTRACT_PAYMENT_OPEN";
     /// <summary>A contract is created only from an installation quotation whose payment was verified (409).</summary>

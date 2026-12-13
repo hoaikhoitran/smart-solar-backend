@@ -81,10 +81,12 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
     public EquipmentLookupHandlers Equipment(AppDbContext? db = null) => new(Data(db), Installation.Scheduling.Calendar);
 
     /// <summary>Off-site warranty and repair: pickup receipts, return verification and manufacturer replacements (2026-12-08).</summary>
+    /// <summary>As in production (DI always provides the diagnosis service): the contractual free-replacement decision is evaluated and stored.</summary>
     public EquipmentPickupHandlers Pickups(AppDbContext? db = null)
     {
         var data = Data(db);
-        return new(data, Installation.Files(db), Views(data), Installation.Scheduling.Calendar, Clock);
+        return new(data, Installation.Files(db), Views(data), Installation.Scheduling.Calendar, Clock,
+            new WarrantyDiagnosisService(data, new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db), Installation.Scheduling.Calendar, Clock));
     }
 
     public ServiceQuotationHandlers Quotations(AppDbContext? db = null)
@@ -226,9 +228,21 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
     public async Task<ServicePackage> PackageAsync(Guid adminId, string kind, decimal price = 2_000_000m, string? visitMonths = "6,12",
         string coveredTypes = "STORM,FLOOD", decimal percent = 70m, decimal perIncident = 5_000_000m, decimal termLimit = 8_000_000m)
     {
-        var input = kind == ServicePackageKinds.Maintenance
-            ? new PackageInput(kind, "Care 12", "Two visits a year", price, 12, AfterSalesRules.ParseMonths(visitMonths), null, null, null, null, true)
-            : new PackageInput(kind, "Storm shield", "Disaster support", price, 12, null, AfterSalesRules.ParseList(coveredTypes), percent, perIncident, termLimit, true);
+        if (kind == ServicePackageKinds.Maintenance)
+        {
+            // Periodic maintenance is no longer sold (2026-12-13): a MAINTENANCE package exists only as catalog history, seeded directly.
+            var now = Clock.GetUtcNow();
+            var history = new ServicePackage
+            {
+                Id = Guid.NewGuid(), Kind = kind, Name = "Care 12", Description = "Two visits a year", Price = price, DurationMonths = 12, VisitMonths = visitMonths,
+                IsActive = false, CreatedAt = now, UpdatedAt = now,
+            };
+            Db.ServicePackages.Add(history);
+            await Db.SaveChangesAsync();
+            Db.ChangeTracker.Clear();
+            return history;
+        }
+        var input = new PackageInput(kind, "Storm shield", "Disaster support", price, 12, AfterSalesRules.ParseList(coveredTypes), percent, perIncident, termLimit, true);
         var created = await Packages().CreatePackageAsync(adminId, input, None);
         Assert.True(created.Succeeded, created.Message);
         return (await Db.ServicePackages.AsNoTracking().SingleAsync(p => p.Id == created.Value!.PackageId));
@@ -241,11 +255,11 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
     /// </summary>
     public async Task<ServiceSubscription> ActiveTermAsync(HandedOver h, ServicePackage package)
     {
-        if (package.Kind == ServicePackageKinds.DisasterProtection && package.PricingUnit != PackagePricingUnits.PerPanel)
+        // Historical terms (installation-wide disaster protection, periodic maintenance) are no longer sold: seeded as the data they left.
+        if (package.Kind == ServicePackageKinds.Maintenance
+            || package.Kind == ServicePackageKinds.DisasterProtection && package.PricingUnit != PackagePricingUnits.PerPanel)
             return await LegacyInstallationTermAsync(h, package);
-        var input = package.Kind == ServicePackageKinds.Maintenance
-            ? new PurchaseInput(h.ContractId, package.Id, null, false)
-            : new PurchaseInput(h.ContractId, null, package.Id, false);
+        var input = new PurchaseInput(h.ContractId, package.Id, false);
         var bought = await Packages().PurchaseAsync(h.CustomerId, input, None);
         Assert.True(bought.Succeeded, bought.Message);
         await PayAsync(bought.Value!.Checkout);

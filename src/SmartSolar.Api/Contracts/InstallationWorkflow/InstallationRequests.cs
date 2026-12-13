@@ -79,12 +79,6 @@ public sealed record InstallationScheduleChangeRequest(string? Note);
 public sealed record InstallmentPaymentRequest(string? Method);
 
 /// <summary>
-/// Technician cash receipt (2026-11-27): the open CASH payment it belongs to, the number on the physical receipt, the technician's VERIFIED
-/// PAYMENT_EVIDENCE photo, when the cash was taken (optional, default now; never in the future) and an optional note.
-/// </summary>
-public sealed record CashReceiptRequest(Guid? PaymentAttemptId, string? ReceiptNumber, Guid? EvidenceFileId, DateTimeOffset? CollectedAt, string? Note);
-
-/// <summary>
 /// Business V4: the assigned technician confirms the cash they received for the open CASH payment <c>paymentAttemptId</c>. <c>amount</c> must be exactly
 /// the amount due; <c>paymentReference</c> (≤ 100, unique among cash payments) is optional — <c>CASH-{orderCode}</c> when omitted; <c>note</c> ≤ 500.
 /// </summary>
@@ -100,9 +94,3 @@ public sealed record StartSignatureSetRequest(int? ExpectedPageCount, DateOnly? 
 public sealed record SignedPageRequest(Guid? FileId);
 
 public sealed record FinalizeSignatureSetRequest(int? ExpectedRevision);
-
-/// <summary>Collection activity: kind CONTACT | NEGOTIATION | AGREEMENT | NOTE.</summary>
-public sealed record CollectionActivityRequest(string? Kind, string? Channel, string? Summary, DateOnly? PromisedPaymentDate, IReadOnlyList<Guid>? EvidenceFileIds,
-    int? ExpectedRevision);
-
-public sealed record CollectionDecisionRequest(string? Reason, int? ExpectedRevision);

@@ -81,8 +81,9 @@ public sealed class RefreshTokenHandler
         }
 
         var roleCodes = await _unitOfWork.GetRoleCodesAsync(user.Id, cancellationToken);
-        var accessToken = _accessTokens.Generate(user, roleCodes);
-        var refreshToken = _refreshTokens.Issue(user.Id, now);
+        // Rotation keeps the session's absolute end (it never restarts the 24 h); the access token never outlives it.
+        var refreshToken = _refreshTokens.Rotate(user.Id, existing.ExpiresAt, now);
+        var accessToken = _accessTokens.Generate(user, roleCodes, refreshToken.ExpiresAt);
 
         _logger.LogInformation("Refresh token rotated for user {UserId}.", user.Id);
 

@@ -242,7 +242,6 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
         return MutateAsync(technicianUserId, visitId, async (visit, _, request, now, token) =>
         {
             // Repairs, and (2026-11-18) the paid visit of a one-time maintenance: extra chargeable work gets its own decision and supplementary quotation.
-            // A package maintenance visit keeps its policy: the technician records a finding and the customer may open a fault request.
             var additionalWorkAllowed = visit.Purpose is VisitPurposes.Repair or VisitPurposes.Rework
                                         || visit.Purpose == VisitPurposes.Maintenance && request.Kind == ServiceRequestKinds.OneTimeMaintenance;
             if (!additionalWorkAllowed || visit.Status != VisitStatuses.InProgress) return Bad("Additional faults are reported during a repair.");
@@ -317,7 +316,7 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             // A same-visit repair keeps the inspection report in front of the work report.
             CloseVisit(visit, assignment, visit.Report is { } inspectionReport ? $"{inspectionReport}\n\n{text}" : text, now);
             visit.FindingNote = Text.Trim(findingNote, 2000);
-            if (request.Kind == ServiceRequestKinds.Maintenance || request.Kind == ServiceRequestKinds.OneTimeMaintenance && items.Count == 0)
+            if (request.Kind == ServiceRequestKinds.OneTimeMaintenance && items.Count == 0)
             {
                 request.Outcome = ServiceOutcomes.MaintenanceDone;
                 AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.PendingCustomerAcceptance, technicianUserId, "maintenance reported", now);
@@ -388,23 +387,9 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             visit.ReportedAt = now;
             assignment.Status = AssignmentStatuses.Completed;
             assignment.ClosedAt = now;
-            if (request.Kind == ServiceRequestKinds.Maintenance)
-            {
-                var entitlement = (await data.FindEntitlementAsync(request.MaintenanceEntitlementId!.Value, true, token))!;
-                entitlement.Status = EntitlementStatuses.Available;
-                entitlement.CurrentRequestId = null;
-                entitlement.UpdatedAt = now;
-                entitlement.Revision++;
-                request.Outcome = ServiceOutcomes.CustomerAbsent;
-                AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.NotCompleted, technicianUserId, $"customer absent: {text}", now);
-                AfterSalesHistory.Notify(data, request.CustomerUserId, "VISIT_MISSED", "We could not do the maintenance visit. You can book it again.", now, request.Id);
-            }
-            else
-            {
-                AfterSalesWorkflow.Move(data, request, StatusBefore(visit, request), technicianUserId, $"customer absent: {text}", now);
-                AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "VISIT_MISSED",
-                    $"{request.RequestNumber}: the customer was absent; plan another visit.", now, request.Id);
-            }
+            AfterSalesWorkflow.Move(data, request, StatusBefore(visit, request), technicianUserId, $"customer absent: {text}", now);
+            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Admin, token), "VISIT_MISSED",
+                $"{request.RequestNumber}: the customer was absent; plan another visit.", now, request.Id);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
     }
@@ -516,7 +501,6 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
     {
         VisitPurposes.Inspection => ServiceRequestStatuses.Submitted,
         VisitPurposes.Rework => ServiceRequestStatuses.ReworkRequired,
-        VisitPurposes.Maintenance when request.Kind == ServiceRequestKinds.Maintenance => ServiceRequestStatuses.Submitted,
         _ => ServiceRequestStatuses.ReadyForWork,
     };
 

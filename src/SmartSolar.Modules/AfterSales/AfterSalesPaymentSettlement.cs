@@ -123,8 +123,14 @@ if (subscription.Kind == ServicePackageKinds.WarrantyExtension)
             await data.LockContractAsync(subscription.ContractId, token);
             var from = subscription.RenewsSubscriptionId is { } renewedId && await data.FindSubscriptionAsync(renewedId, false, token) is { EndsAt: { } end } && end > now
                 ? end : now;
-            if (await PanelCoverageRules.ConflictAsync(data, subscription, await data.ListCoverageAllocationsAsync([subscription.Id], token), from, now, token) is { } conflict)
+            var allocations = await data.ListCoverageAllocationsAsync([subscription.Id], token);
+            if (await PanelCoverageRules.ConflictAsync(data, subscription, allocations, from, now, token) is { } conflict)
                 return $"The panel coverage can no longer be granted: {conflict}";
+            // Full-contract disaster protection: granted only if the paid order still covers every eligible panel (a panel added, replaced or confirmed
+            // broken between the checkout and the payment leaves the money for review instead of granting partial cover).
+            if (subscription.Kind == ServicePackageKinds.DisasterProtection && subscription.ProjectId is { } projectId
+                && !PanelCoverageRules.CoversEveryEligiblePanel(allocations, await PanelCoverageRules.SellablePanelsAsync(data, projectId, token)))
+                return "The panel coverage can no longer be granted: the eligible panels of the contract changed since the checkout; disaster protection covers every eligible panel.";
         }
         else
         {

@@ -275,11 +275,21 @@ public static class ForeignKeyNormalizationCatalog
     /// <summary>Double-quoted SQL identifier (several EF names contain upper case or end with '~').</summary>
     public static string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 
+    /// <summary>
+    /// Tables dropped by the final schema cleanup (2026-12-13, migration <c>FinalSchemaCleanup</c>). Their entries stay in this catalog unchanged because the
+    /// earlier normalization migrations read them (a fresh database still replays those migrations exactly), but they no longer apply to the EF model.
+    /// </summary>
+    public static readonly IReadOnlySet<string> DroppedTables = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "cash_receipt_submission", "contract_collection_case", "contract_collection_activity", "installation_slot_offer", "refund_record",
+    };
+
     /// <summary>Marks every catalogued FK in the model; fails fast when one is no longer found under its exact constraint name.</summary>
     public static void ApplyDatabaseConstraintPolicy(this ModelBuilder modelBuilder)
     {
         foreach (var entry in RedundantForeignKeys)
         {
+            if (DroppedTables.Contains(entry.Table)) continue;
             var entityType = modelBuilder.Model.GetEntityTypes().SingleOrDefault(e => e.GetTableName() == entry.Table && e.GetSchema() is null && !e.IsOwned())
                 ?? throw new InvalidOperationException($"{entry.Name}: table {entry.Table} is not mapped");
             var store = Microsoft.EntityFrameworkCore.Metadata.StoreObjectIdentifier.Table(entry.Table, null);

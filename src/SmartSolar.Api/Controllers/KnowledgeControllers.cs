@@ -66,22 +66,6 @@ public sealed class AdminKnowledgeDocumentsController(KnowledgeDocumentHandlers 
         => Respond(await handlers.UpdateMetadataAsync(documentId, request.Revision, request.Title ?? "", request.Category ?? "", request.Tags, cancellationToken));
 
     /// <summary>
-    /// RETIRED (410 RAG_AUDIENCE_RETIRED, 2026-11-23): INTERNAL / CUSTOMER no longer decides who may retrieve a document. Every published
-    /// version approved for all signed-in roles is shared; to restrict content, unpublish it. Nothing is changed by this call.
-    /// </summary>
-    [HttpPut("{documentId:guid}/audience")]
-    [EnableRateLimiting(RateLimitingExtensions.RagAdminPublishPolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult SetAudience(Guid documentId, [FromBody] SetKnowledgeAudienceRequest request)
-        => StatusCode(StatusCodes.Status410Gone, Contracts.ApiResponse<object>.Failure(new Contracts.ApiError(KnowledgeErrorCodes.AudienceRetired,
-            "The document audience was retired: every signed-in role reads the same published, Admin-approved versions.",
-            new
-            {
-                replacement = "POST /api/admin/knowledge-documents/{documentId}/publish with confirmSharedVisibility = true (share), or POST …/unpublish (withdraw)",
-                review = "GET /api/admin/knowledge-documents/shared-visibility-review",
-            }), HttpContext.GetTraceId()));
-
-    /// <summary>
     /// Publishes a version for ALL signed-in roles (requires confirmSharedVisibility = true, otherwise 400 RAG_PUBLISH_CONFIRMATION_REQUIRED with
     /// the confirmation text). With the currently published version of a document awaiting the shared-scope review, re-confirms it.
     /// </summary>

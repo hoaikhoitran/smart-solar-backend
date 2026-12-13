@@ -11,9 +11,13 @@ public sealed record QuotationServicePackageView(Guid PackageId, string Kind, st
 /// <summary>Kinds and pricing unit as the quotation module knows them (the after-sales module owns the catalog; the values are the same strings).</summary>
 public static class QuotationPackageRules
 {
+    /// <summary>HISTORY ONLY: periodic maintenance was discontinued on 2026-12-13 (stored quotations and contracts keep the value).</summary>
     public const string Maintenance = "MAINTENANCE";
     public const string DisasterProtection = "DISASTER_PROTECTION";
+    /// <summary>Every stored kind (a DRAFT may still hold an old MAINTENANCE choice, which can only be removed).</summary>
     public static readonly IReadOnlyList<string> Kinds = [Maintenance, DisasterProtection];
+    /// <summary>The kinds a technician can add to a DRAFT.</summary>
+    public static readonly IReadOnlyList<string> SelectableKinds = [DisasterProtection];
     public const string PerPanel = "PER_PANEL";
 
     /// <summary>
@@ -41,8 +45,8 @@ public static class QuotationPackageRules
 /// <summary>
 /// Per-panel service packages sold by the surveying technician with the installation (2026-11-25):
 /// <list type="bullet">
-/// <item>At most one package per kind (MAINTENANCE, DISASTER_PROTECTION) on a DRAFT; the catalog package must be active, of that kind and priced
-/// PER_PANEL. The technician never types a price or a quantity.</item>
+/// <item>At most one package per kind on a DRAFT (DISASTER_PROTECTION; periodic MAINTENANCE was discontinued on 2026-12-13); the catalog package must be
+/// active, of that kind and priced PER_PANEL. The technician never types a price or a quantity.</item>
 /// <item>Quantity = the whole number of SOLAR_PANEL units of the current lines, recomputed with every line change in the same transaction and revision
 /// (a change that leaves a bundled package without a whole, positive panel count is refused).</item>
 /// <item>Package amount = catalog unit price × panels. The catalog price is a final selling price: the quotation's tax rate is NOT applied to it again
@@ -56,7 +60,7 @@ public sealed partial class QuotationHandlers
     public async Task<OperationResult<QuotationView>> SetCartServicePackageAsync(Guid technicianUserId, Guid quotationId, string kind, Guid packageId, int revision,
         CancellationToken cancellationToken)
     {
-        if (!QuotationPackageRules.Kinds.Contains(kind)) return Invalid(new() { ["kind"] = [$"Use one of {string.Join(", ", QuotationPackageRules.Kinds)}."] });
+        if (!QuotationPackageRules.SelectableKinds.Contains(kind)) return Invalid(new() { ["kind"] = [$"Use one of {string.Join(", ", QuotationPackageRules.SelectableKinds)}."] });
         if (!await OwnsCartAsync(technicianUserId, quotationId, cancellationToken)) return NotFound();
 
         return await RunAsync(quotationId, async (q, lines, now, token) =>

@@ -63,18 +63,6 @@ public sealed class TechnicianInstallationSchedulesController(InstallationSchedu
         if (from is not { } first || to is not { } last) return Invalid("from", "'from' and 'to' (yyyy-MM-dd) are required.");
         return Respond(await schedules.AvailabilityAsync(user, contractId, first, last, durationDays ?? 1, cancellationToken));
     }
-
-    /// <summary>The contract's offers (open, selected and withdrawn, as history) with their current availability.</summary>
-    [HttpGet("contracts/{contractId:guid}/installation-slot-offers")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> Offers(Guid contractId, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await schedules.ListOffersForTechnicianAsync(user, contractId, cancellationToken)) : UnauthorizedFailure();
-
-    /// <summary>Retired (2026-11-18): the customer no longer chooses offered times in the app; agree the date in person and record it.</summary>
-    [HttpPost("contracts/{contractId:guid}/installation-slot-offers")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult Offer(Guid contractId) => RetiredOnSite("POST /api/technicians/me/contracts/{contractId}/installation-schedule (date agreed on site)");
 }
 
 /// <summary>
@@ -103,18 +91,6 @@ public sealed class CustomerInstallationSchedulesController(InstallationSchedule
     [EnableRateLimiting(RateLimitingExtensions.InstallationSchedulingPolicy)]
     public async Task<IActionResult> RequestChange(Guid scheduleId, [FromBody] InstallationScheduleChangeRequest? request, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await schedules.RequestChangeAsync(user, scheduleId, request?.Note, cancellationToken)) : UnauthorizedFailure();
-
-    /// <summary>Retired (2026-11-18): the technician agrees the date with the customer in person; follow <c>…/installation-schedule</c>.</summary>
-    [HttpGet("contracts/{contractId:guid}/installation-slot-offers")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult Offers(Guid contractId) => RetiredOnSite("GET /api/customers/me/contracts/{contractId}/installation-schedule");
-
-    /// <summary>Retired (2026-11-18): the customer does not select a time in the app.</summary>
-    [HttpPost("installation-slot-offers/{offerId:guid}/select")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult Select(Guid offerId) => RetiredOnSite("GET /api/customers/me/contracts/{contractId}/installation-schedule");
 }
 
 /// <summary>Manager/Admin supervision of technician-agreed schedules and exception handling.</summary>

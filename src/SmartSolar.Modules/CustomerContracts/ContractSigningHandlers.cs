@@ -10,7 +10,8 @@ using SmartSolar.Modules.Warranty;
 
 namespace SmartSolar.Modules.CustomerContracts;
 
-public sealed record SignContractInput(string? DocumentHash, int? ApprovedRevision, bool AcceptTerms, string? AcceptanceStatementVersion, Guid? SignatureFileId);
+public sealed record SignContractInput(string? DocumentHash, int? ApprovedRevision, bool AcceptTerms, string? AcceptanceStatementVersion, Guid? SignatureFileId,
+    string? ReviewNote = null);
 
 public sealed record AcceptanceStatement(string Version, string Text);
 
@@ -55,7 +56,7 @@ public static class SigningStates
 /// </summary>
 public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarrantyUnitOfWork warranty, FileService files, ContractTechnicalReviewHandlers reviews,
     WorkingCalendar calendar, TimeProvider time, Installations.IContractPaidFollowUp? readyFollowUp = null, ContractFinalDocumentService? finalDocuments = null,
-    ContractDocumentOptions? documentOptions = null)
+    ContractDocumentOptions? documentOptions = null, PaymentPlanOptions? paymentPlan = null)
 {
     public const string StatementVersion = "CONTRACT-SIGNING-V3-2026-12-11";
     public const string Disclaimer =
@@ -106,6 +107,10 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
         if (hash is null || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) errors["documentHash"] = ["The 64-character SHA-256 of the signing package you read."];
         if (input.ApprovedRevision is null) errors["approvedRevision"] = ["Required (from the signing package)."];
         if (input.SignatureFileId is null || input.SignatureFileId == Guid.Empty) errors["signatureFileId"] = ["Required: your verified CONTRACT_SIGNATURE image."];
+        var reviewNote = input.ReviewNote?.Trim();
+        if (reviewNote is { Length: 0 }) reviewNote = null;
+        if (reviewNote is { Length: > 1000 }) errors["reviewNote"] = ["At most 1000 characters."];
+        if (reviewNote is not null && party == SigningParties.Customer) errors["reviewNote"] = ["Only the Manager's countersignature carries a review note."];
         if (errors.Count > 0) return OperationResult<SigningPackageView>.Fail(CommonErrorCodes.ValidationFailed, "One or more fields are invalid.", errors);
         if (!input.AcceptTerms || input.AcceptanceStatementVersion != StatementVersion)
             return OperationResult<SigningPackageView>.Fail(ContractSigningErrorCodes.TermsNotAccepted,
@@ -219,6 +224,11 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
                     contracts.AddEvent(new ContractEvent { Id = Guid.NewGuid(), ContractId = c.Id, EventType = "STATUS_CHANGED", FromStatus = c.Status,
                         ToStatus = ContractStatuses.Signed, ActorUserId = signerUserId, Detail = "signed in the app by the customer and countersigned by the Manager (handwritten images; not a certified digital signature)",
                         CreatedAt = now });
+                    // The Manager's decision on this revision: who, when, which revision, APPROVED, and the optional review note.
+                    var decision = $"APPROVED by countersignature; approved revision {c.TechnicalApprovedRevision}; review round {c.TechnicalReviewRound}"
+                                   + (reviewNote is null ? "" : $"; note: {reviewNote}");
+                    contracts.AddEvent(new ContractEvent { Id = Guid.NewGuid(), ContractId = c.Id, EventType = "CONTRACT_APPROVED_BY_MANAGER", FromStatus = c.Status,
+                        ToStatus = ContractStatuses.Signed, ActorUserId = signerUserId, Detail = decision.Length <= 500 ? decision : decision[..500], CreatedAt = now });
                     c.Status = ContractStatuses.Signed;
                     c.SignedAt = now;
                     // Business V4: signed before the deposit, so the contract is issued by the countersignature (the deposit no longer issues it first).
@@ -469,9 +479,10 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
                     $"round {c.TechnicalReviewRound}, signing session {previous} closed"
                     + (customer is null ? "" : $"; customer signature {customer.Id} kept as WITHDRAWN evidence") + $": {text}", now);
                 if (await contracts.GetSurveyTechnicianAsync(c.SurveyRequestId, token) is { } technician)
-                    contracts.AddNotification(technician, "CONTRACT_REJECTED_BY_MANAGER", $"Hợp đồng {c.ContractNumber} cần chỉnh sửa: {text}", now);
-                contracts.AddNotification(c.CustomerUserId, "CONTRACT_RETURNED_FOR_CORRECTION",
-                    $"Hợp đồng {c.ContractNumber} đang được SmartSolar chỉnh sửa; bạn sẽ được mời xem và ký lại phiên bản mới.", now);
+                    contracts.AddNotification(technician, "CONTRACT_REJECTED_BY_MANAGER",
+                        Notice($"Hợp đồng {c.ContractNumber} chưa được phê duyệt, cần chỉnh sửa. Lý do: {text}", ""), now);
+                contracts.AddNotification(c.CustomerUserId, "CONTRACT_RETURNED_FOR_CORRECTION", Notice(
+                    $"Hợp đồng {c.ContractNumber} chưa được phê duyệt. Lý do: {text}", " SmartSolar sẽ gửi phiên bản đã chỉnh sửa để bạn xem và ký lại."), now);
                 c.UpdatedAt = now;
                 c.Revision++;
                 await contracts.SaveChangesAsync(token);
@@ -493,8 +504,13 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
     {
         var view = (await reviews.GetAsync(ContractReviewer.Staff, c.CustomerUserId, c.Id, token)).Value!;
         var installments = await contracts.GetInstallmentsAsync(c.Id, false, token);
-        return SigningContentSerializer.Build(c, view, schedule, installments, documentOptions?.Company ?? new CompanyIdentity(), StatementVersion, Disclaimer);
+        return SigningContentSerializer.Build(c, view, schedule, installments, documentOptions?.Company ?? new CompanyIdentity(), StatementVersion, Disclaimer,
+            paymentPlan?.EffectiveBalanceDueHours ?? PaymentPlanCalculator.MaxBalanceDueHours);
     }
+
+    /// <summary>A notification message within the 500-character limit: the essential part is kept whole, the trailing sentence only when it fits.</summary>
+    private static string Notice(string essential, string trailing)
+        => essential.Length + trailing.Length <= 500 ? essential + trailing : essential.Length <= 500 ? essential : essential[..497] + "...";
 
     private static OperationResult<bool> DocumentChanged(string currentHash, int? approvedRevision)
         => OperationResult<bool>.Fail(ContractSigningErrorCodes.DocumentChanged,
@@ -631,7 +647,9 @@ public sealed class ContractSigningHandlers(IContractUnitOfWork contracts, IWarr
             frozen?.ApprovedRevision ?? (contentJson is null ? null : c.TechnicalApprovedRevision),
             Statement(c.ContractNumber), blockers,
             all.Select(s => new InAppSignatureView(s.Id, s.Party, s.SignerRole, forStaff || s.Party == SigningParties.Customer ? s.SignerUserId : null,
-                s.SignatoryId is { } id && signatories.TryGetValue(id, out var signatory) ? signatory.Title : null, s.Method, s.DocumentHash, s.ApprovedRevision,
+                s.SignatoryId is { } id && signatories.TryGetValue(id, out var signatory)
+                    ? forStaff ? signatory.Title : ContractPresentation.SignatoryTitle(signatory.Title)   // the customer sees Vietnamese wording
+                    : null, s.Method, s.DocumentHash, s.ApprovedRevision,
                 s.SignatureFileSha256, s.AcceptanceStatementVersion, TimeZoneInfo.ConvertTime(s.SignedAt, calendar.TimeZone), s.SigningSession, s.Status,
                 s.WithdrawnAt is { } w ? TimeZoneInfo.ConvertTime(w, calendar.TimeZone) : null, s.WithdrawalReason)).ToList(),
             view, Disclaimer, c.SigningSession,

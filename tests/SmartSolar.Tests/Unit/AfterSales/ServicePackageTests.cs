@@ -9,51 +9,39 @@ using static SmartSolar.Tests.TestSupport.AfterSalesTestContext;
 namespace SmartSolar.Tests.Unit.AfterSales;
 
 /// <summary>
-/// Maintenance and disaster-protection packages: combined checkout with the contract, term start at handover, price snapshot, one term
-/// per kind with prepaid renewal, maintenance booking rules and consumption, waiting period, support caps and reservation.
+/// Service packages: periodic maintenance no longer sold (history only), one term per kind with prepaid renewal, cancellation, waiting period,
+/// support caps and reservation.
 /// </summary>
 public sealed class ServicePackageTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
     [Fact]
-    public async Task Contract_and_packages_are_paid_in_one_itemized_checkout_and_terms_start_at_handover()
+    public async Task Periodic_maintenance_is_no_longer_sold_and_historical_maintenance_terms_stay_readable_without_visits()
     {
         await using var ctx = Create();
+        var h = await ctx.HandedOverAsync();
         var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
+        // The Admin can no longer create a MAINTENANCE package (2026-12-13).
+        var refused = await ctx.Packages().CreatePackageAsync(admin.Id,
+            new PackageInput(ServicePackageKinds.Maintenance, "Care 12", null, 2_000_000m, 12, null, null, null, null, true), None);
+        Assert.Equal(AfterSalesErrorCodes.ValidationFailed, refused.ErrorCode);
+        // A historical MAINTENANCE package, even left active, is never offered to customers nor bought under another kind.
         var care = await ctx.PackageAsync(admin.Id, ServicePackageKinds.Maintenance, price: 2_000_000m);
-        var shield = await ctx.PackageAsync(admin.Id, ServicePackageKinds.DisasterProtection, price: 1_500_000m);
-        var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
-        var customer = ready.Survey.Request.Customer.Id;
+        await ctx.Db.ServicePackages.Where(p => p.Id == care.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsActive, true));
+        Assert.DoesNotContain(await ctx.Packages().ListPackagesAsync(null, true, None), p => p.Kind == ServicePackageKinds.Maintenance);
+        Assert.Contains(await ctx.Packages().ListPackagesAsync(null, false, None), p => p.PackageId == care.Id);   // the Admin still sees the history
+        Assert.Equal(AfterSalesErrorCodes.PackageNotFound,
+            (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, care.Id, false), None)).ErrorCode);
+        var customer = h.CustomerId;
 
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, false), None)).ErrorCode);
-        // 2026-12-10: an installation-wide (flat-price) disaster package is no longer sold, alone or with the contract (disaster cover is per panel).
-        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch,
-            (await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, shield.Id, true), None)).ErrorCode);
-        var bought = (await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, true), None)).Value!;
-        Assert.Equal(contract.TotalAmount + 2_000_000m, bought.Checkout.Amount);
-        var lines = await ctx.Db.PaymentAttemptItems.AsNoTracking().Where(i => i.PaymentAttemptId == bought.Checkout.PaymentAttemptId).ToListAsync();
-        Assert.Equal(new[] { PaymentItemTypes.Contract, PaymentItemTypes.MaintenancePackage }, lines.Select(l => l.ItemType).Order());
-        Assert.Equal(contract.TotalAmount, lines.Single(l => l.ItemType == PaymentItemTypes.Contract).Amount);   // the contract total is unchanged
-
-        // A later catalog change does not touch the purchased snapshot.
-        Assert.True((await ctx.Packages().UpdatePackageAsync(admin.Id, care.Id,
-            new PackageInput(care.Kind, care.Name, null, 9_000_000m, 12, [3], null, null, null, null, true), care.Revision, None)).Succeeded);
-
-        Assert.Equal(PaymentStatuses.Paid, (await ctx.PayAsync(bought.Checkout))!.Status);
-        Assert.Equal(ContractStatuses.Paid, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contract.ContractId)).Status);
-        var paid = await ctx.Db.ServiceSubscriptions.AsNoTracking().Where(s => s.ContractId == contract.ContractId).ToListAsync();
-        Assert.All(paid, s => Assert.Equal((SubscriptionStatuses.Paid, (DateTimeOffset?)null), (s.Status, s.StartsAt)));   // not before handover
-        Assert.Equal((2_000_000m, "6,12"), (paid.Single(s => s.Kind == ServicePackageKinds.Maintenance).Price, paid.Single(s => s.Kind == ServicePackageKinds.Maintenance).VisitMonths));
-
-        var manager = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Manager");
-        var h = await ctx.HandOverAsync(new InstallationTests.Paid(ctx.Installation, contract.ContractId, customer, manager.Id), admin.Id);
-        Assert.Equal(1, (await ctx.Sweep().RunOnceAsync(None)).StartedOrActivated);
-        var terms = await ctx.Db.ServiceSubscriptions.AsNoTracking().Where(s => s.ContractId == contract.ContractId).ToListAsync();
-        Assert.All(terms, s => Assert.Equal((SubscriptionStatuses.Active, h.HandoverAt), (s.Status, s.StartsAt!.Value)));
-        var maintenanceId = terms.Single(s => s.Kind == ServicePackageKinds.Maintenance).Id;
-        var visits = await ctx.Db.MaintenanceEntitlements.AsNoTracking().Where(e => e.SubscriptionId == maintenanceId).ToListAsync();
-        Assert.Equal(new[] { 6, 12 }, visits.Select(v => v.PlanMonth).Order());
+        // A maintenance term bought before keeps its snapshot and stays readable; no visit is generated any more.
+        var term = await ctx.ActiveTermAsync(h, care);
+        Assert.Equal((SubscriptionStatuses.Active, "6,12"), (term.Status, term.VisitMonths));
+        var view = Assert.Single(await ctx.Packages().ListForCustomerAsync(customer, None), s => s.SubscriptionId == term.Id);
+        Assert.Equal(ServicePackageKinds.Maintenance, view.Kind);
+        Assert.Equal(new[] { 6, 12 }, view.VisitMonths);
+        Assert.Equal(0, (await ctx.Sweep().RunOnceAsync(None)).Total);
     }
 
     [Fact]
@@ -61,15 +49,14 @@ public sealed class ServicePackageTests
     {
         await using var ctx = Create();
         var h = await ctx.HandedOverAsync();
-        // Installation-wide terms (maintenance; disaster ones bought before 2026-12-10 are no longer sold, so never renewed installation-wide).
+        // Installation-wide terms are no longer sold (maintenance discontinued 2026-12-13, disaster sold per panel since 2026-12-10): historical terms keep
+        // their renewal rule. A historical maintenance term and its prepaid renewal: the renewal starts exactly when the current term ends.
         var care = await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance);
         var first = await ctx.ActiveTermAsync(h, care);
         Assert.Equal(SubscriptionStatuses.Active, first.Status);
-
         var renewal = await ctx.ActiveTermAsync(h, care);
         Assert.Equal((SubscriptionStatuses.Paid, first.EndsAt), (renewal.Status, renewal.StartsAt));
         Assert.Equal(first.Id, renewal.RenewsSubscriptionId);
-        Assert.Equal(AfterSalesErrorCodes.TermOverlap, (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, care.Id, null, false), None)).ErrorCode);
 
         // Installation-wide disaster terms bought before 2026-12-10 (historical): a prepaid renewal still starts when the current term ends, without a new
         // waiting period; a new installation-wide disaster purchase is refused (disaster cover is sold per panel).
@@ -78,7 +65,7 @@ public sealed class ServicePackageTests
         Assert.Equal((SubscriptionStatuses.Active, legacy.StartsAt!.Value.AddDays(7)), (legacy.Status, legacy.CoverageStartsAt!.Value));   // waiting period
         var legacyRenewal = await ctx.LegacyInstallationTermAsync(h, shield);
         Assert.Equal((SubscriptionStatuses.Paid, legacy.EndsAt, legacy.EndsAt), (legacyRenewal.Status, legacyRenewal.StartsAt, legacyRenewal.CoverageStartsAt));
-        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, null, shield.Id, false), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.PricingUnitMismatch, (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false), None)).ErrorCode);
     }
 
     [Fact]
@@ -91,7 +78,7 @@ public sealed class ServicePackageTests
         var renewal = await ctx.ActiveTermAsync(h, care);   // paid, starts later
 
         // Main flow: an unpaid order is cancelled at once by the customer.
-        var unpaid = (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, null,
+        var unpaid = (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId,
             (await PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m)).Id, false), None)).Value!;   // full-contract disaster cover
         Assert.Equal(SubscriptionStatuses.Cancelled, (await ctx.Packages().RequestCancellationAsync(h.CustomerId, unpaid.SubscriptionIds[0], "No need", None)).Value!.Status);
 
@@ -104,7 +91,6 @@ public sealed class ServicePackageTests
         }
         Assert.Equal(SubscriptionStatuses.Paid, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == renewal.Id)).Status);
         Assert.Equal(SubscriptionStatuses.Active, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == active.Id)).Status);
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
 
         // A request made before this rule (CANCELLATION_REQUESTED in the database): the Manager can only reject it; approving is refused.
         var tracked = await ctx.Db.ServiceSubscriptions.SingleAsync(s => s.Id == renewal.Id);
@@ -119,7 +105,6 @@ public sealed class ServicePackageTests
         Assert.Equal((SubscriptionStatuses.Paid, (DateTimeOffset?)null), (rejected.Status, rejected.CancellationRequestedAt));
         // Nothing left to decide: the state machine refuses a second decision.
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Packages().DecideCancellationAsync(h.ManagerId, renewal.Id, false, null, None)).ErrorCode);
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -130,10 +115,16 @@ public sealed class ServicePackageTests
         var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
         var care = await ctx.PackageAsync(admin.Id, ServicePackageKinds.Maintenance);
         var shield = await ctx.PackageAsync(admin.Id, ServicePackageKinds.DisasterProtection);
-        var paidOrder = (await ctx.Packages().PurchaseAsync(paid.CustomerId, new PurchaseInput(paid.ContractId, care.Id, null, false), None)).Value!;
-        await ctx.PayAsync(paidOrder.Checkout);
-        // An unpaid order taken before 2026-12-10 (historical data: installation-wide disaster packages are no longer sold).
+        // Historical orders (installation-wide packages are no longer sold): a PAID maintenance order and an unpaid disaster order taken before handover.
         var now = ctx.Clock.GetUtcNow();
+        var paidSubscription = new ServiceSubscription
+        {
+            Id = Guid.NewGuid(), CustomerUserId = paid.CustomerId, ContractId = paid.ContractId, ProjectId = project.ProjectId, PackageId = care.Id, Kind = care.Kind,
+            Status = SubscriptionStatuses.Paid, PackageName = care.Name, Price = care.Price, DurationMonths = care.DurationMonths, VisitMonths = care.VisitMonths,
+            PaidAt = now, CreatedAt = now, UpdatedAt = now,
+        };
+        ctx.Db.ServiceSubscriptions.Add(paidSubscription);
+        var paidOrder = new { SubscriptionIds = new[] { paidSubscription.Id } };
         var unpaidSubscription = new ServiceSubscription
         {
             Id = Guid.NewGuid(), CustomerUserId = paid.CustomerId, ContractId = paid.ContractId, ProjectId = project.ProjectId, PackageId = shield.Id, Kind = shield.Kind,
@@ -156,135 +147,6 @@ public sealed class ServicePackageTests
         Assert.Equal(SubscriptionStatuses.Cancelled, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == unpaidOrder.SubscriptionIds[0])).Status);
         var stillPaid = await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == paidOrder.SubscriptionIds[0]);
         Assert.Equal((SubscriptionStatuses.Paid, (DateTimeOffset?)null, (DateTimeOffset?)null), (stillPaid.Status, stillPaid.StartsAt, stillPaid.CancelledAt));
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
-    }
-
-    [Fact]
-    public async Task Cancelling_one_unpaid_package_of_a_shared_checkout_frees_the_other_package_for_a_new_purchase()
-    {
-        // Arrange: both packages in one PayOS checkout, not paid.
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        // Both packages per panel (disaster protection covers every panel of the contract since 2026-12-10; maintenance names the same panels).
-        var care = await PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.Maintenance, 300_000m);
-        var shield = await PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
-        var panels = await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == h.ProjectId && a.AssetType == "PANEL").ToListAsync();
-        var targets = panels.Select(a => new SmartSolar.Modules.AfterSales.AssetUnitsInput(a.Id, a.Quantity)).ToList();
-        var purchased = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, care.Id, shield.Id, false, null, null, targets), None);
-        Assert.True(purchased.Succeeded, purchased.ErrorCode + " " + purchased.Message);
-        var bought = purchased.Value!;
-        var subscriptions = await ctx.Db.ServiceSubscriptions.AsNoTracking().Where(s => bought.SubscriptionIds.Contains(s.Id)).ToListAsync();
-        var (maintenanceId, disasterId) = (subscriptions.Single(s => s.Kind == ServicePackageKinds.Maintenance).Id, subscriptions.Single(s => s.Kind == ServicePackageKinds.DisasterProtection).Id);
-
-        // Act: the customer cancels the maintenance package; the shared link is cancelled with it.
-        var cancelled = await ctx.Packages().RequestCancellationAsync(h.CustomerId, maintenanceId, "Only storm cover", None);
-
-        // Assert
-        Assert.Equal(SubscriptionStatuses.Cancelled, cancelled.Value!.Status);
-        Assert.Equal(SubscriptionStatuses.CheckoutExpired, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == disasterId)).Status);
-        Assert.Equal(PaymentStatuses.Cancelled, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == bought.Checkout.PaymentAttemptId)).Status);
-        Assert.True((await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, null, shield.Id, false), None)).Succeeded);
-    }
-
-    [Fact]
-    public async Task Maintenance_booking_respects_lead_time_and_period_and_absence_consumes_nothing()
-    {
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, visitMonths: "1,7"));
-        var month1 = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id && e.PlanMonth == 1);
-        var month7 = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id && e.PlanMonth == 7);
-        var customer = ctx.Customer();
-
-        Assert.Equal(AfterSalesErrorCodes.BookingTooSoon, (await customer.BookMaintenanceAsync(h.CustomerId, month1.Id, Later(5), null, None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.OutsidePeriod, (await customer.BookMaintenanceAsync(h.CustomerId, month7.Id, Later(10), null, None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.EntitlementNotFound, (await customer.BookMaintenanceAsync(h.SalesId, month1.Id, Later(10), null, None)).ErrorCode);
-        var booking = (await customer.BookMaintenanceAsync(h.CustomerId, month1.Id, Later(10), null, None)).Value!;
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await customer.BookMaintenanceAsync(h.CustomerId, month1.Id, Later(11), null, None)).ErrorCode);
-
-        // Within 24 hours of the visit the appointment can no longer be changed online.
-        var request = (await ctx.Manager().GetAsync(booking.RequestId, None)).Value!;
-        var scheduled = (await ctx.Manager().ScheduleVisitAsync(h.AdminId, booking.RequestId, new ScheduleVisitInput(h.TechnicianId, Later(10), null, null, request.Revision), None)).Value!;
-        var visit = scheduled.Visits.Single().VisitId;
-        Assert.True((await ctx.Technician().RespondAsync(h.TechnicianId, visit, true, null, None)).Succeeded);
-        ctx.Clock.Now = Later(10).AddHours(-20).ToUniversalTime();
-        Assert.Equal(AfterSalesErrorCodes.ChangeTooLate, (await customer.RescheduleMaintenanceAsync(h.CustomerId, booking.RequestId, Later(18), None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.ChangeTooLate, (await customer.CancelAsync(h.CustomerId, booking.RequestId, "busy", None)).ErrorCode);
-
-        ctx.Clock.Now = Later(10).ToUniversalTime();
-        Assert.True((await ctx.Technician().ReportAbsenceAsync(h.TechnicianId, visit, "Nobody home", None)).Succeeded);
-        Assert.Equal(ServiceRequestStatuses.NotCompleted, (await customer.GetAsync(h.CustomerId, booking.RequestId, None)).Value!.Status);
-        Assert.Equal(EntitlementStatuses.Available, (await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == month1.Id)).Status);
-
-        // Booked again; the visit counts as used only when the customer accepts the result.
-        var again = (await customer.BookMaintenanceAsync(h.CustomerId, month1.Id, Later(18), null, None)).Value!;
-        var started = await ctx.VisitStartedAsync(h, again.RequestId, Later(18));
-        Assert.True((await ctx.Technician().ReportWorkAsync(h.TechnicianId, started, "Cleaned panels", [], [], "Hot spot on R1-C2", None)).Succeeded);
-        Assert.Equal(EntitlementStatuses.Booked, (await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == month1.Id)).Status);
-        Assert.Equal(ServiceRequestStatuses.Completed, (await customer.DecideCompletionAsync(h.CustomerId, again.RequestId, true, null, null, None)).Value!.Status);
-        Assert.Equal(EntitlementStatuses.Consumed, (await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == month1.Id)).Status);
-
-        // The finding becomes a separate fault request linked to the maintenance visit.
-        var fault = (await customer.ReportFaultFromMaintenanceAsync(h.CustomerId, again.RequestId, null, None)).Value!;
-        Assert.Equal((ServiceRequestKinds.Fault, again.RequestId), (fault.Kind, fault.OriginRequestId!.Value));
-        Assert.Contains("Hot spot", fault.Description);
-    }
-
-    [Fact]
-    public async Task Notices_and_sales_follow_ups_are_opened_by_the_sweep_and_an_unreachable_customer_does_not_consume_the_visit()
-    {
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, visitMonths: "2"));
-        var visit = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id);
-
-        ctx.Clock.Now = visit.PeriodStartsAt.AddDays(-14).ToUniversalTime();
-        Assert.Equal(1, (await ctx.Sweep().RunOnceAsync(None)).MaintenanceNotices);
-        Assert.Contains(await ctx.Customer().NotificationsAsync(h.CustomerId, None), n => n.Type == "MAINTENANCE_DUE");
-        Assert.Empty(await ctx.Tasks().ListOpenAsync(None));
-
-        ctx.Clock.Now = ctx.Clock.GetUtcNow().AddHours(24);
-        await ctx.Sweep().RunOnceAsync(None);
-        var task = Assert.Single(await ctx.Tasks().ListOpenAsync(None));
-        Assert.Equal((SalesTaskTypes.MaintenanceFollowUp, visit.Id), (task.TaskType, task.EntitlementId!.Value));
-        Assert.True((await ctx.Tasks().ClaimAsync(h.SalesId, task.TaskId, None)).Succeeded);
-        Assert.True((await ctx.Tasks().RecordFollowUpAsync(h.SalesId, task.TaskId, new FollowUpInput(ctx.Clock.GetUtcNow(), "No answer", null, null), None)).Succeeded);
-
-        ctx.Clock.Now = ctx.Clock.GetUtcNow().AddDays(7);
-        await ctx.Sweep().RunOnceAsync(None);
-        Assert.Equal((SalesTaskStatuses.Done, FollowUpOutcomes.Unreachable), ((await ctx.Db.SalesTasks.AsNoTracking().SingleAsync()).Status, (await ctx.Db.SalesTasks.AsNoTracking().SingleAsync()).Outcome));
-        Assert.Equal(EntitlementStatuses.NotCompleted, (await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == visit.Id)).Status);
-        // Still bookable while the term is active.
-        Assert.True((await ctx.Customer().BookMaintenanceAsync(h.CustomerId, visit.Id, ctx.Clock.GetUtcNow().AddDays(8), null, None)).Succeeded);
-    }
-
-    [Fact]
-    public async Task A_company_caused_delay_extends_the_booking_and_an_unfulfilled_visit_expires_as_unfulfilled()
-    {
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, visitMonths: "12"));
-        var visit = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id);
-        var lastWeek = term.EndsAt!.Value.AddDays(-5);
-        ctx.Clock.Now = lastWeek.AddDays(-8).ToUniversalTime();
-        var booking = (await ctx.Customer().BookMaintenanceAsync(h.CustomerId, visit.Id, lastWeek, null, None)).Value!;
-
-        var afterEnd = term.EndsAt.Value.AddDays(10);
-        var request = (await ctx.Manager().GetAsync(booking.RequestId, None)).Value!;
-        Assert.Equal(AfterSalesErrorCodes.OutsidePeriod, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, booking.RequestId,
-            new ScheduleVisitInput(h.TechnicianId, afterEnd, null, null, request.Revision), None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.ReasonRequired, (await ctx.Manager().ScheduleVisitAsync(h.AdminId, booking.RequestId,
-            new ScheduleVisitInput(h.TechnicianId, afterEnd, null, null, request.Revision, CompanyCaused: true), None)).ErrorCode);
-        Assert.True((await ctx.Manager().ScheduleVisitAsync(h.AdminId, booking.RequestId,
-            new ScheduleVisitInput(h.TechnicianId, afterEnd, null, "Technician shortage", request.Revision, CompanyCaused: true), None)).Succeeded);
-        var extended = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == visit.Id);
-        Assert.Equal(term.EndsAt.Value.AddDays(30), extended.ExtendedUntil);
-
-        ctx.Clock.Now = term.EndsAt.Value.AddDays(31).ToUniversalTime();
-        await ctx.Sweep().RunOnceAsync(None);
-        Assert.Equal(EntitlementStatuses.ExpiredUnfulfilled, (await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.Id == visit.Id)).Status);
-        Assert.Equal(ServiceRequestStatuses.NotCompleted, (await ctx.Customer().GetAsync(h.CustomerId, booking.RequestId, None)).Value!.Status);
-        Assert.Equal(SubscriptionStatuses.Expired, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == term.Id)).Status);
     }
 
     [Fact]

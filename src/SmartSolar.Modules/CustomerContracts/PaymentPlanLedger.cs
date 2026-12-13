@@ -12,10 +12,10 @@ namespace SmartSolar.Modules.CustomerContracts;
 /// <item>At the on-site agreement: exactly one contract (DRAFT, frozen content, canonical hash, payment plan, generated payment / ownership clauses) and
 /// its two installments (deposit DUE, balance PENDING). Retried or concurrent agreements return the same contract (one-draft unique index).</item>
 /// <item>A verified payment line settles exactly its installment (exact amount; unique settled index): deposit → contract AWAITING_SIGNATURE (paper may
-/// be signed); balance → contract PAID (fully paid) and any open collection case resolved. Money that cannot be applied is never ignored: the caller
+/// be signed); balance → contract PAID (fully paid). Money that cannot be applied is never ignored: the caller
 /// flags the line REVIEW_REQUIRED and records the money as unapplied (no refund in the application).</item>
 /// <item>The customer's acceptance opens the balance: DUE with deadline acceptance + configured hours (≤ 72 h).</item>
-/// <item>The overdue sweep opens one collection case per overdue installment (people follow up; nothing automatic happens to money or assets).</item>
+/// <item>The overdue sweep tells the customer once per overdue installment (<c>overdue_notified_at</c>); nothing automatic happens to money or assets.</item>
 /// </list>
 /// </summary>
 /// <param name="packageProvisioner">Provisions the bundled per-panel packages once the contract is fully paid (after-sales module); null in unit tests of
@@ -224,19 +224,6 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
                 // Bundled packages become eligible now (same transaction): provisioned against the real installed panels, or flagged for review.
                 if (packageProvisioner is not null) await packageProvisioner.ContractFullyPaidAsync(contract.Id, paidAt, now, cancellationToken);
             }
-            if (await unitOfWork.FindOpenCollectionCaseAsync(installment.Id, true, cancellationToken) is { } open)
-            {
-                unitOfWork.AddCollectionActivity(new ContractCollectionActivity
-                {
-                    Id = Guid.NewGuid(), CaseId = open.Id, Kind = CollectionActivityKinds.PaidResolved, FromStatus = open.Status, ToStatus = CollectionCaseStatuses.Resolved,
-                    Summary = $"Installment paid ({method}).", OccurredAt = now,
-                });
-                open.Status = CollectionCaseStatuses.Resolved;
-                open.ResolvedAt = now;
-                open.Resolution = "PAID";
-                open.UpdatedAt = now;
-                open.Revision++;
-            }
         }
         contract.UpdatedAt = now;
         contract.Revision++;
@@ -269,53 +256,47 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
 
     // ================================================================== Overdue sweep (own transactions)
 
-    /// <summary>Opens a collection case (SALES_CONTACT_REQUIRED) for each overdue installment without one. Returns the number opened.</summary>
+    /// <summary>
+    /// Tells the customer once that an installment is overdue (DUE and past its deadline): records the contract event INSTALLMENT_OVERDUE and the
+    /// CONTRACT_BALANCE_OVERDUE notification in the same transaction that claims <c>contract_installment.overdue_notified_at</c> (conditional UPDATE while
+    /// null), so concurrent sweeps or API instances never notify twice. The deadline, the amount and the installment status never change here; a later
+    /// payment is accepted and flagged <c>paid_late</c>. Returns the number of installments notified.
+    /// </summary>
     public async Task<int> SweepOverdueAsync(int limit, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
-        var opened = 0;
-        foreach (var installmentId in await unitOfWork.ListOverdueInstallmentsWithoutCaseAsync(now, Math.Clamp(limit, 1, 500), cancellationToken))
+        var notified = 0;
+        foreach (var installmentId in await unitOfWork.ListOverdueInstallmentsNotNotifiedAsync(now, Math.Clamp(limit, 1, 500), cancellationToken))
         {
             try
             {
-                var created = await unitOfWork.ExecuteInTransactionAsync<bool>(async token =>
+                var sent = await unitOfWork.ExecuteInTransactionAsync<bool>(async token =>
                 {
                     var probe = await unitOfWork.FindInstallmentAsync(installmentId, false, token);
                     if (probe is null) return (false, false);
                     await unitOfWork.LockContractAsync(probe.ContractId, token);
-                    var installment = await unitOfWork.FindInstallmentAsync(installmentId, false, token);
-                    if (installment is null || !PaymentPlanCalculator.IsOverdue(installment, now)) return (false, false);
-                    if (await unitOfWork.FindOpenCollectionCaseAsync(installmentId, false, token) is not null) return (false, false);
+                    if (!await unitOfWork.TryClaimOverdueNoticeAsync(installmentId, now, token)) return (false, false);
+                    var installment = (await unitOfWork.FindInstallmentAsync(installmentId, false, token))!;
                     var contract = (await unitOfWork.FindAsync(installment.ContractId, false, token))!;
-                    var collectionCase = new ContractCollectionCase
-                    {
-                        Id = Guid.NewGuid(), ContractId = contract.Id, InstallmentId = installment.Id, CustomerUserId = contract.CustomerUserId,
-                        Status = CollectionCaseStatuses.SalesContactRequired, OpenedAt = now, DueAt = installment.DueAt!.Value, AmountDue = installment.Amount, UpdatedAt = now,
-                    };
-                    unitOfWork.AddCollectionCase(collectionCase);
-                    unitOfWork.AddCollectionActivity(new ContractCollectionActivity
-                    {
-                        Id = Guid.NewGuid(), CaseId = collectionCase.Id, Kind = CollectionActivityKinds.Opened, ToStatus = collectionCase.Status,
-                        Summary = $"Installment {installment.Sequence} ({installment.Amount:0} VND) overdue since {installment.DueAt:O}.", OccurredAt = now,
-                    });
                     AddEvent(contract.Id, "INSTALLMENT_OVERDUE", null, null, contract.CustomerUserId,
-                        $"installment {installment.Sequence}: {installment.Amount:0} VND due {installment.DueAt:O}; collection case {collectionCase.Id} opened", now);
+                        $"installment {installment.Sequence}: {installment.Amount:0} VND due {installment.DueAt:O}; customer notified", now);
                     unitOfWork.AddNotification(contract.CustomerUserId, CustomerNotificationTypes.ContractBalanceOverdue,
-                        $"Khoản thanh toán đợt {installment.Sequence} ({installment.Amount:N0} VND) của hợp đồng {contract.ContractNumber} đã quá hạn. Nhân viên SmartSolar sẽ liên hệ với bạn.",
+                        $"Khoản thanh toán đợt {installment.Sequence} ({installment.Amount:N0} VND) của hợp đồng {contract.ContractNumber} đã quá hạn thanh toán. Vui lòng thanh toán sớm.",
                         now);
                     await unitOfWork.SaveChangesAsync(token);
                     return (true, true);
                 }, cancellationToken);
-                if (created) opened++;
+                if (sent) notified++;
             }
             catch (PersistenceConflictException)
             {
-                // A concurrent sweep opened the case first (one-open-case index): nothing to do.
+                // A concurrent write on the same contract: the claim rolled back with it and the next sweep retries.
             }
         }
-        if (opened > 0) logger?.LogInformation("Overdue sweep opened {Count} collection case(s).", opened);
-        return opened;
+        if (notified > 0) logger?.LogInformation("Overdue sweep notified {Count} overdue installment(s).", notified);
+        return notified;
     }
+
 
     private void AddEvent(Guid contractId, string type, string? from, string? to, Guid actor, string? detail, DateTimeOffset now)
         => unitOfWork.AddEvent(new ContractEvent { Id = Guid.NewGuid(), ContractId = contractId, EventType = type, FromStatus = from, ToStatus = to, ActorUserId = actor,

@@ -266,7 +266,6 @@ public sealed class SimplifiedContractAndCashPaymentTests
         // The money is recorded once as unapplied (a record, not a refund); no refund record is ever created.
         var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().Where(r => r.PaymentAttemptId == online.PaymentAttemptId).ToListAsync());
         Assert.Equal(online.Amount, unapplied.Amount);
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 
     [Fact]

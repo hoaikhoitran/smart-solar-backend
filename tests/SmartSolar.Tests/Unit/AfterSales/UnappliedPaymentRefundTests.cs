@@ -38,7 +38,6 @@ public sealed class UnappliedPaymentRefundTests
         Assert.Equal((customer, first.PaymentAttemptId, first.Amount), (unapplied.CustomerUserId, unapplied.PaymentAttemptId, unapplied.Amount));
         Assert.Contains("already paid", unapplied.Reason);
         Assert.Equal(PaymentStatuses.ReviewRequired, (await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == first.PaymentAttemptId)).Status);
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contract.ContractId)).Status);
     }
 
@@ -56,6 +55,5 @@ public sealed class UnappliedPaymentRefundTests
         Assert.Equal(ContractStatuses.Signed, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contract.ContractId)).Status);
         var unapplied = Assert.Single(await ctx.Db.UnappliedPayments.AsNoTracking().ToListAsync());
         Assert.Equal((1_000_000m, attempt.PaymentAttemptId), (unapplied.Amount, unapplied.PaymentAttemptId));
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 }

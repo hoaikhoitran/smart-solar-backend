@@ -71,7 +71,3 @@ public sealed record ReviewAiUsageRequest(decimal? CostUsd, string? Note);
 public sealed record ActivateRagConfigurationRequest(int ExpectedRevision);
 
 public sealed record RollbackRagConfigurationRequest(int Version);
-
-/// <summary>Admin reclassification of a knowledge document: audience INTERNAL or CUSTOMER, reason required.</summary>
-/// <summary>Retired (410): the audience classification no longer decides retrieval. Kept only so old clients get a clear 410.</summary>
-public sealed record SetKnowledgeAudienceRequest(int Revision, string? Audience, string? Reason);

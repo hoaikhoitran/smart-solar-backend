@@ -23,7 +23,14 @@ public sealed record ContractView(
     IReadOnlyList<SignatureSubmissionView>? Submissions, IReadOnlyList<ContractEventView>? Events, int? WarrantyMonths = null,
     ContractDiscardView? Discard = null, bool PaymentCompleted = false, Guid? PaymentAttemptId = null, DateTimeOffset? PaymentConfirmedAt = null,
     ContractPaymentPlanView? PaymentPlan = null, decimal? InstallationTotal = null, decimal? ServicePackagesTotal = null,
-    IReadOnlyList<ContractServicePackageView>? ServicePackages = null);
+    IReadOnlyList<ContractServicePackageView>? ServicePackages = null, ContractReviewDecisionView? ManagerReview = null);
+
+/// <summary>
+/// The Manager's review of the current contract revision (Business V4): PENDING_REVIEW (finalized, waiting for signatures), RETURNED (rejected: the reason is
+/// customer-facing and shown until the technician finalizes a corrected revision; every earlier decision stays in the contract events) or APPROVED
+/// (countersigned). Null for contracts without the review lifecycle.
+/// </summary>
+public sealed record ContractReviewDecisionView(string Status, string? RejectionReason, DateTimeOffset? DecidedAt, int Round);
 
 /// <summary>Staff-only record of a discarded draft (customers never see drafts, discarded or not).</summary>
 public sealed record ContractDiscardView(DateTimeOffset DiscardedAt, Guid DiscardedByUserId, string Reason);
@@ -598,7 +605,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
         var plan = c.PaymentPlan is null ? null
             : PaymentPlanViews.Build(c, await unitOfWork.GetInstallmentsAsync(c.Id, false, cancellationToken),
                 await unitOfWork.GetSignatureSetsAsync(c.Id, false, cancellationToken), await unitOfWork.GetSignedPagesAsync(c.Id, false, cancellationToken),
-                staff ? await unitOfWork.GetCollectionCasesAsync(c.Id, cancellationToken) : null, time.GetUtcNow(), packages);
+                time.GetUtcNow(), packages);
         return new ContractView(c.Id, c.ContractNumber, c.Version, c.PreviousContractId, c.QuotationId, c.QuotationVersion, c.SurveyRequestId, c.Status,
             c.Currency, c.TotalAmount, JsonDocument.Parse(c.PricingSnapshot).RootElement.Clone(), JsonDocument.Parse(c.CustomerSnapshot).RootElement.Clone(),
             c.Terms, c.CanonicalHash,
@@ -610,7 +617,11 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
             // A 30/70 contract is completed by its installments: PaymentCompleted = fully paid (both installments), never the deposit alone.
             prepayment is not null || c.Status == ContractStatuses.Paid, prepayment?.PaymentAttemptId, prepayment?.PaidAt ?? c.PaidAt, plan,
             // Contracts with bundled packages: totalAmount = installationTotal + servicePackagesTotal (the 30/70 base). Null for other contracts.
-            c.InstallationTotal, c.ServicePackagesTotal, packages.Select(PaymentPlanViews.Package).ToList());
+            c.InstallationTotal, c.ServicePackagesTotal, packages.Select(PaymentPlanViews.Package).ToList(),
+            c.TechnicalReviewStatus is { } review
+                ? new ContractReviewDecisionView(review, review == ContractTechnicalReviewStatuses.Returned ? c.TechnicalReviewReason : null, c.TechnicalReviewedAt,
+                    c.TechnicalReviewRound)
+                : null);
     }
 
     private static readonly JsonSerializerOptions CanonicalJson = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };

@@ -5,8 +5,32 @@ using SmartSolar.Modules.Warranty;
 
 namespace SmartSolar.Modules.CustomerContracts;
 
-/// <summary>A payment obligation of the contract (amount owed per installment), without its operational state (status, due date, payments).</summary>
-public sealed record PaymentObligation(int Sequence, string Kind, decimal Amount);
+/// <summary>
+/// A payment obligation of the contract (amount owed per installment), without its operational state (status, due date, payments). Since 2026-12-13 new
+/// signing content also states when it is payable (<see cref="DueRule"/> + Vietnamese <see cref="DueText"/>), matching the V4 flow: the deposit after both
+/// signatures, the balance within the configured hours after the customer's acceptance. Content frozen earlier has neither (its clauses govern).
+/// </summary>
+public sealed record PaymentObligation(int Sequence, string Kind, decimal Amount, string? DueRule = null, string? DueText = null);
+
+/// <summary>When an installment becomes payable (stated in the signing content).</summary>
+public static class PaymentDueRules
+{
+    public const string AfterBothSignatures = "AFTER_BOTH_SIGNATURES";
+    public const string WithinHoursAfterAcceptance = "WITHIN_HOURS_AFTER_ACCEPTANCE";
+
+    /// <remarks>
+    /// Since 2026-12-13 the balance text states only "after the customer's acceptance" (owner decision: no hour count in the contract). The rule code and
+    /// <paramref name="balanceDueHours"/> still describe the OPERATIONAL deadline the ledger applies (acceptance + configured hours); the text does not repeat it.
+    /// </remarks>
+    public static PaymentObligation For(ContractInstallment i, int balanceDueHours) => i.Kind switch
+    {
+        InstallmentKinds.Deposit => new(i.Sequence, i.Kind, i.Amount, AfterBothSignatures,
+            "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng"),
+        InstallmentKinds.Balance => new(i.Sequence, i.Kind, i.Amount, WithinHoursAfterAcceptance,
+            "Sau khi khách hàng nghiệm thu công trình"),
+        _ => new(i.Sequence, i.Kind, i.Amount),
+    };
+}
 
 /// <summary>
 /// The complete, immutable contractual content both parties sign (Business V3): contract identity and approval binding, SmartSolar's legal identity, customer and
@@ -57,14 +81,15 @@ public static class SigningContentSerializer
     /// Instants stay UTC and the survey's technician identity is removed, so the same records always give the same bytes.
     /// </summary>
     public static ContractSigningContent Build(CustomerContract c, ContractTechnicalReviewView view, IReadOnlyList<ContractWarrantyItem> schedule,
-        IReadOnlyList<ContractInstallment> installments, CompanyIdentity company, string statementVersion, string disclaimer)
+        IReadOnlyList<ContractInstallment> installments, CompanyIdentity company, string statementVersion, string disclaimer,
+        int balanceDueHours = PaymentPlanCalculator.MaxBalanceDueHours)
         => new(ContractSigningContent.CurrentFormat, c.Id, c.ContractNumber, c.Version, c.TechnicalApprovedRevision ?? 0, c.SigningSession, c.CanonicalHash ?? "",
             ContractWarrantySchedule.Fingerprint(schedule),
             new CompanyIdentity { LegalName = company.LegalName.Trim(), Address = company.Address.Trim(), TaxCode = Blank(company.TaxCode), Phone = Blank(company.Phone),
                 Email = Blank(company.Email) },
             view.Customer, view.References, view.TechnicalSurvey is { } survey ? survey with { TechnicianUserId = Guid.Empty } : null, view.EstimatedProduction,
             view.ApprovedConfiguration, c.Currency, c.TotalAmount, c.InstallationTotal, c.ServicePackagesTotal, view.Pricing,
-            installments.OrderBy(i => i.Sequence).Select(i => new PaymentObligation(i.Sequence, i.Kind, i.Amount)).ToList(), c.WarrantyMonths,
+            installments.OrderBy(i => i.Sequence).Select(i => PaymentDueRules.For(i, balanceDueHours)).ToList(), c.WarrantyMonths,
             view.WarrantySchedule.Items.OrderBy(i => i.LineNumber ?? int.MaxValue).ThenBy(i => i.LineKey, StringComparer.Ordinal).ToList(), c.Terms, view.Supplement,
             statementVersion, disclaimer);
 

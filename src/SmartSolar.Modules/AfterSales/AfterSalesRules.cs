@@ -26,13 +26,6 @@ public static class AfterSalesRules
         return local.AddMonths(months).ToUniversalTime();
     }
 
-    /// <summary>
-    /// The window of plan month <paramref name="planMonth"/> (1-based) of a term that starts at <paramref name="termStart"/>:
-    /// [start + (month − 1) months, start + month months). Example: a term from 20 Oct 2026 has month 6 = 20 Mar 2027 – 20 Apr 2027.
-    /// </summary>
-    public static (DateTimeOffset StartsAt, DateTimeOffset EndsAt) MaintenancePeriod(DateTimeOffset termStart, int planMonth, TimeZoneInfo zone)
-        => (AddMonths(termStart, planMonth - 1, zone), AddMonths(termStart, planMonth, zone));
-
     /// <summary>Whole VND, rounded DOWN, so support is never more than the computed share.</summary>
     public static decimal RoundDownVnd(decimal amount) => Math.Floor(amount);
 

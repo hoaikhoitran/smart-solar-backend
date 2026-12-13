@@ -116,16 +116,6 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
     }
 
     /// <summary>
-    /// Retired (2026-11-19): the customer accepts the installation (<c>POST /api/customers/me/installation-projects/{projectId}/acceptance</c>). A
-    /// Manager/Admin coordinates rework (<c>…/return-to-rework</c>) but never accepts on the customer's behalf.
-    /// </summary>
-    [HttpPost("installation-projects/{projectId:guid}/acceptance")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult AcceptInternally(Guid projectId)
-        => Retired("Customer: POST /api/customers/me/installation-projects/{projectId}/acceptance (ACCEPT | REQUEST_REWORK)");
-
-    /// <summary>
     /// Manager (only) approves, with a reason, that the installed panels / inverters differ from the accepted quotation (see
     /// <c>equipment.differences</c>). Internal and final (INTERNALLY_APPROVED): the customer is informed, not asked.
     /// </summary>
@@ -139,15 +129,6 @@ public sealed class ManagerInstallationsController(InstallationHandlers handlers
         if (request.Reason is { } reason && reason.Trim().Length > 400) return Invalid("reason", "'reason' must be at most 400 characters.");
         return Respond(await handlers.ApproveSubstitutionAsync(user, projectId, revision, request.Reason, cancellationToken));
     }
-
-    /// <summary>Retired (2026-12-12): there is no installation checklist (no legal-document workflow); older items stay readable in the project view.</summary>
-    [Authorize(Roles = RoleCodes.Manager)]
-    [HttpPut("installation-projects/{projectId:guid}/checklist/{itemId:guid}")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult Checklist(Guid projectId, Guid itemId)
-        => RetiredV4("The installation checklist (legal documents EVN / PCCC / structural) was retired (2026-12-12): the technician's survey assessment is the "
-            + "only technical gate; it is not a legal permit.", "Technician: POST /api/technicians/me/installation-projects/{projectId}/start");
 
     /// <summary>Evidence photo metadata (no storage locations). See <c>…/evidence/{evidenceId}/url</c> for a short-lived read URL.</summary>
     [ProducesResponseType(typeof(SmartSolar.Api.Contracts.ApiResponse<System.Collections.Generic.IReadOnlyList<SmartSolar.Modules.Installations.InstallationEvidenceFileView>>), StatusCodes.Status200OK)]
@@ -212,14 +193,6 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> Start(Guid projectId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await handlers.StartProjectAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
-
-    /// <summary>Retired (2026-12-12): there is no separate site safety check before the start.</summary>
-    [HttpPost("{projectId:guid}/safety-check")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    public IActionResult SafetyCheck(Guid projectId)
-        => RetiredV4("The separate site safety check before the start was retired (2026-12-12): the technician starts once the contract is signed, the "
-            + "deposit verified and the survey FEASIBLE.", "POST /api/technicians/me/installation-projects/{projectId}/start");
 
     /// <summary>Links a verified INSTALLATION_EVIDENCE photo uploaded by the responsible technician to the current round.</summary>
     [HttpPost("{projectId:guid}/evidence")]
@@ -351,7 +324,7 @@ public sealed class TechnicianInstallationsController(InstallationHandlers handl
 
 /// <summary>
 /// Customers follow their installation: progress, schedule, evidence, handover (no staff-only data). Read-only for decisions since 2026-11-18: the
-/// completion is accepted internally by SmartSolar and equipment substitutions are approved by a Manager; both former customer steps answer 410.
+/// completion is accepted by the customer on <c>…/acceptance</c> and equipment substitutions are approved by a Manager.
 /// </summary>
 [ApiController]
 [Route("api/customers/me/installation-projects")]
@@ -412,13 +385,6 @@ public sealed class CustomerInstallationsController(InstallationHandlers handler
             ? Respond(await handlers.DecideAcceptanceAsync(user, projectId, new CustomerAcceptanceInput(request.Decision, request.Reason, request.EvidenceFileIds,
                 request.ExpectedRevision), cancellationToken))
             : UnauthorizedFailure();
-
-    /// <summary>Retired (2026-11-18): a Manager approves equipment substitutions with a reason (internal, final); the customer is informed.</summary>
-    [HttpPost("{projectId:guid}/equipment-substitution/approve")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult ApproveSubstitution(Guid projectId)
-        => RetiredOnSite("None for the customer: POST /api/installation-projects/{projectId}/equipment-substitution/approve");
 
     [HttpGet("{projectId:guid}/handover")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]

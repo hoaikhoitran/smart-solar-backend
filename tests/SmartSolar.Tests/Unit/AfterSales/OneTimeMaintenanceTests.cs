@@ -190,27 +190,6 @@ public sealed class OneTimeMaintenanceTests
     }
 
     [Fact]
-    public async Task MAINT_011_A_prepaid_package_maintenance_visit_needs_no_quotation_and_no_payment()
-    {
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, visitMonths: "1,7"));
-        var month1 = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id && e.PlanMonth == 1);
-        var paidBefore = await ctx.Db.PaymentAttempts.CountAsync();
-        var booking = (await ctx.Customer().BookMaintenanceAsync(h.CustomerId, month1.Id, Later(10), null, None)).Value!;
-
-        var visit = await ctx.VisitStartedAsync(h, booking.RequestId, Later(10));
-        Assert.True((await ctx.Technician().ReportWorkAsync(h.TechnicianId, visit, "Cleaned panels", [], [], null, None)).Succeeded);
-        Assert.Equal(ServiceRequestStatuses.Completed, (await ctx.Customer().DecideCompletionAsync(h.CustomerId, booking.RequestId, true, null, null, None)).Value!.Status);
-
-        Assert.Equal(0, await ctx.Db.ServiceQuotations.CountAsync());
-        Assert.Equal(paidBefore, await ctx.Db.PaymentAttempts.CountAsync());
-        // A technician cannot quote a package visit.
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Quotations().IssueByTechnicianAsync(h.TechnicianId, booking.RequestId,
-            new TechnicianQuotationInput([Line(Guid.NewGuid(), (Guid.NewGuid(), 1))], null, null), None)).ErrorCode);
-    }
-
-    [Fact]
     public async Task MAINT_012_Additional_work_found_on_site_is_charged_alone_on_a_supplementary_quotation()
     {
         await using var ctx = Create();

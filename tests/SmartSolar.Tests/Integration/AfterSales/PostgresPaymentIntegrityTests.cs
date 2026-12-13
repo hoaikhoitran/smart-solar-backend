@@ -30,56 +30,49 @@ public sealed class PostgresPaymentIntegrityTests
     }
 
     [PostgresFact]
-    public async Task A_contract_is_paid_once_when_a_contract_only_link_and_a_combined_checkout_are_both_paid()
+    public async Task A_contract_is_paid_once_when_two_contract_payment_links_are_both_paid()
     {
-        // Arrange: a contract-only (legacy) link, cancelled but still open in a browser tab, and then a combined contract + package checkout.
+        // Arrange: a contract payment link, cancelled but still open in a browser tab, and then a new one. (The combined contract + package checkout
+        // this test used before is unreachable since FinalSchemaCleanup, 2026-12-12: no package can be bundled with the contract any more.)
         var (database, ctx) = await WorldAsync();
         await using var _ = database;
         await using var __ = ctx;
-        var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
-        var care = await ctx.PackageAsync(admin.Id, ServicePackageKinds.Maintenance);
         var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
         var customer = ready.Survey.Request.Customer.Id;
-        var legacy = (await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Value!;
-        var whileLive = await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, true), None);
-        Assert.Equal(PaymentErrorCodes.CheckoutInProgress, whileLive.ErrorCode);   // one payable checkout per contract
+        var first = (await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Value!;
+        Assert.Equal(first.PaymentAttemptId, (await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Value!.PaymentAttemptId);
+        Assert.Equal(AfterSalesErrorCodes.ValidationFailed, (await ctx.Packages().PurchaseAsync(customer,
+            new PurchaseInput(contract.ContractId, null, true), None)).ErrorCode);   // nothing to bundle
         Assert.True((await ctx.Payments().CancelCurrentAsync(customer, contract.ContractId, None)).Succeeded);
-        var combined = (await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, true), None)).Value!.Checkout;
+        var second = (await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Value!;
+        Assert.NotEqual(first.PaymentAttemptId, second.PaymentAttemptId);
 
         // Act: the customer completes both; the two PayOS webhooks race.
         var webhooks = new[]
         {
-            ctx.Installation.PayOs.Webhook(legacy.OrderCode, (long)legacy.Amount, "FT-LEGACY"),
-            ctx.Installation.PayOs.Webhook(combined.OrderCode, (long)combined.Amount, "FT-COMBINED"),
+            ctx.Installation.PayOs.Webhook(first.OrderCode, (long)first.Amount, "FT-FIRST"),
+            ctx.Installation.PayOs.Webhook(second.OrderCode, (long)second.Amount, "FT-SECOND"),
         };
         await RaceAsync(database, 2, (db, i) => ctx.Payments(db).HandleWebhookAsync(webhooks[i], None));
 
-        // Assert: one PAID checkout, one transition to PAID, the other money recorded as unapplied (no refund); packages follow their checkout.
+        // Assert: one PAID checkout, one transition to PAID, the other money held for review (no refund).
         await using var check = database.NewContext();
         var attempts = await check.PaymentAttempts.AsNoTracking().Where(a => a.ContractId == contract.ContractId).ToListAsync();
-        var paid = Assert.Single(attempts, a => a.Status == PaymentStatuses.Paid);
+        Assert.Single(attempts, a => a.Status == PaymentStatuses.Paid);
         Assert.Single(attempts, a => a.Status == PaymentStatuses.ReviewRequired);
-        Assert.Equal(0, await check.RefundRecords.CountAsync());
         Assert.Equal(ContractStatuses.Paid, (await check.CustomerContracts.SingleAsync(c => c.Id == contract.ContractId)).Status);
         Assert.Equal(1, await check.ContractEvents.CountAsync(e => e.ContractId == contract.ContractId && e.ToStatus == ContractStatuses.Paid));
-        var combinedWon = paid.Id == combined.PaymentAttemptId;
-        var contractLine = await check.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.ContractId == contract.ContractId);
-        Assert.Equal(combinedWon ? PaymentItemStatuses.Settled : PaymentItemStatuses.Pending, contractLine.Status);
-        var package = await check.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.ContractId == contract.ContractId);
-        Assert.Equal(combinedWon, package.Status == SubscriptionStatuses.Paid);
     }
 
     [PostgresFact]
     public async Task A_checkout_whose_order_code_repeats_an_issued_one_gets_a_fresh_code()
     {
-        // Reproduces the intermittent failure of the test above: under the frozen test clock both checkouts drew 7924652005645
-        // (same second, same 4 random digits, 1 in 10 000) and the order-code index turned the combined checkout into
-        // PAYMENT_CHECKOUT_IN_PROGRESS.
+        // Under the frozen test clock two checkouts can draw the same order code (same second, same 4 random digits, 1 in 10 000); the order-code
+        // index must make the second checkout draw again instead of failing with PAYMENT_CHECKOUT_IN_PROGRESS. (It used a combined contract + package
+        // checkout before FinalSchemaCleanup, 2026-12-12; the contract-only checkout runs the same order-code path.)
         var (database, ctx) = await WorldAsync();
         await using var _ = database;
         await using var __ = ctx;
-        var admin = await ctx.Installation.Scheduling.Inner.SeedUserAsync("Admin");
-        var care = await ctx.PackageAsync(admin.Id, ServicePackageKinds.Maintenance);
         var (ready, contract) = await ContractTests.SignedAsync(ctx.Installation);
         var customer = ready.Survey.Request.Customer.Id;
         var codes = new Queue<long>([7_924_652_005_645, 7_924_652_005_645, 7_924_652_005_646]);
@@ -87,15 +80,13 @@ public sealed class PostgresPaymentIntegrityTests
         Assert.True((await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None)).Succeeded);
         Assert.True((await ctx.Payments().CancelCurrentAsync(customer, contract.ContractId, None)).Succeeded);
 
-        var combined = await ctx.Packages().PurchaseAsync(customer, new PurchaseInput(contract.ContractId, care.Id, null, true), None);
+        var again = await ctx.Payments().CreateOrGetAttemptAsync(customer, contract.ContractId, None);
 
-        Assert.True(combined.Succeeded, combined.ErrorCode);
-        Assert.Equal(7_924_652_005_646, combined.Value!.Checkout.OrderCode);
+        Assert.True(again.Succeeded, again.ErrorCode);
+        Assert.Equal(7_924_652_005_646, again.Value!.OrderCode);
         Assert.Empty(codes);
         await using var check = database.NewContext();
         Assert.Equal(2, await check.PaymentAttempts.CountAsync(a => a.ContractId == contract.ContractId));
-        Assert.Equal(1, await check.ServiceSubscriptions.CountAsync(s => s.ContractId == contract.ContractId));
-        Assert.Equal(1, await check.PaymentAttemptItems.CountAsync(i => i.PaymentAttemptId == combined.Value.Checkout.PaymentAttemptId && i.ContractId == contract.ContractId));
     }
 
     [PostgresFact]
@@ -106,9 +97,11 @@ public sealed class PostgresPaymentIntegrityTests
         await using var _ = database;
         await using var __ = ctx;
         var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));
+        var shield = await SmartSolar.Tests.Unit.InstallationWorkflow.PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
+        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false), None);
+        Assert.True(bought.Succeeded, bought.Message);
         var contractCheckout = await ctx.Db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.ContractId == h.ContractId);
-        var serviceCheckout = term.CurrentPaymentAttemptId!.Value;
+        var serviceCheckout = bought.Value!.Checkout.PaymentAttemptId;
 
         // Act / Assert: a CONTRACT line inside a checkout that is not for that contract (here: service-only).
         var foreign = await SqlFailsAsync(database, $"""
@@ -133,21 +126,16 @@ public sealed class PostgresPaymentIntegrityTests
     [PostgresFact]
     public async Task Stored_checkout_and_request_references_must_point_to_existing_rows()
     {
-        // Arrange: an active maintenance term with planned visits.
+        // Arrange: an active package term (a historical installation-wide term, seeded as the data it left).
         var (database, ctx) = await WorldAsync();
         await using var _ = database;
         await using var __ = ctx;
         var h = await ctx.HandedOverAsync();
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));
-        var visit = await ctx.Db.MaintenanceEntitlements.AsNoTracking().FirstAsync(e => e.SubscriptionId == term.Id);
         var missing = Guid.NewGuid();
 
         // Act / Assert
         var attempt = await SqlFailsAsync(database, $"UPDATE service_subscription SET current_payment_attempt_id = {missing} WHERE id = {term.Id}");
         Assert.Equal("fk_service_subscription_current_payment_attempt", attempt.ConstraintName);
-        var request = await SqlFailsAsync(database, $"UPDATE maintenance_entitlement SET current_request_id = {missing} WHERE id = {visit.Id}");
-        Assert.Equal("fk_maintenance_entitlement_current_request", request.ConstraintName);
-        // The normal workflow writes both sides in one transaction, so the keys never get in its way.
-        Assert.NotNull(term.CurrentPaymentAttemptId);
     }
 }

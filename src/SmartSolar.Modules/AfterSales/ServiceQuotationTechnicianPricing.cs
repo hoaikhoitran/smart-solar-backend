@@ -46,10 +46,10 @@ public sealed partial class ServiceQuotationHandlers
             .Any(v => v.TechnicianUserId == technicianUserId && v.Status is not (VisitStatuses.Declined or VisitStatuses.Cancelled));
         if (request is null || !assigned) return Fail(AfterSalesErrorCodes.RequestNotFound, "Request was not found.");
         // FAULT requests, and one-time maintenance once inspected (diagnosed work items). A legacy one-time maintenance without inspection is priced by Sales.
-        if (request.Kind == ServiceRequestKinds.Maintenance
+        if (request.Kind is not (ServiceRequestKinds.Fault or ServiceRequestKinds.OneTimeMaintenance)
             || request.Kind == ServiceRequestKinds.OneTimeMaintenance && (await data.ListItemsAsync(requestId, false, cancellationToken)).Count == 0)
             return Fail(AfterSalesErrorCodes.InvalidState,
-                "Only fault requests and inspected one-time maintenance are priced by the technician (package visits are prepaid; a maintenance without inspection is priced by Sales).");
+                "Only fault requests and inspected one-time maintenance are priced by the technician (a maintenance without inspection is priced by Sales).");
 
         if (input.Lines.Count is 0 or > 50) return Invalid("lines", "Give between 1 and 50 lines.");
         foreach (var line in input.Lines)

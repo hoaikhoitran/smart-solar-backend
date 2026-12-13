@@ -1007,8 +1007,6 @@ public sealed partial class InstallationHandlers(
                 // HoldsSchedule: the assignment still reserves technician time (current and its work not reported); history rows never do.
                 Local(a.WorkReportedAt), AssignmentStatuses.IsCurrent(a.Status) && a.WorkReportedAt is null)).ToList(),
             await EvidenceAsync(projectId, cancellationToken), await AssetsAsync(projectId, cancellationToken), await AcceptancesAsync(projectId, cancellationToken),
-            (await unitOfWork.GetChecklistAsync(projectId, false, cancellationToken))
-                .Select(i => new ChecklistItemView(i.Id, i.Code, i.Title, i.IsRequired, i.Status, i.EvidenceFileId, i.Note, Local(i.VerifiedAt))).ToList(),
             (await unitOfWork.GetEventsAsync(projectId, cancellationToken))
                 .Select(e => new InstallationEventView(e.EventType, e.ActorUserId, e.FromStatus, e.ToStatus, e.Detail, Local(e.CreatedAt)!.Value)).ToList(),
             LocalSteps(await EquipmentComparisonAsync(p, cancellationToken)) with { History = await SubstitutionHistoryAsync(projectId, cancellationToken) },

@@ -22,7 +22,7 @@ namespace SmartSolar.Api.Controllers;
 [Route("api/technician/contracts/{contractId:guid}")]
 [Authorize(Roles = RoleCodes.Technician)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class TechnicianContractPaymentPlanController(InstallmentPaymentHandlers installments, PaperSignatureHandlers signatures, ContractDocumentHandlers documents)
+public sealed class TechnicianContractPaymentPlanController(InstallmentPaymentHandlers installments, PaperSignatureHandlers signatures)
     : OperationResultControllerBase
 {
     /// <summary>
@@ -40,27 +40,6 @@ public sealed class TechnicianContractPaymentPlanController(InstallmentPaymentHa
         if (request.PaymentAttemptId is not { } attemptId) return Invalid("paymentAttemptId", "'paymentAttemptId' is required.");
         if (request.Amount is null) return Invalid("amount", "'amount' is required.");
         return Respond(await installments.ConfirmCashAsync(user, contractId, sequence, attemptId, request.ToInput(), cancellationToken));
-    }
-
-    /// <summary>Retired (Business V4): cash receipts are no longer sent for review — use <c>…/payment/cash/confirm</c>.</summary>
-    [HttpPost("installments/{sequence:int}/payment/cash-receipt")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult SubmitCashReceipt(Guid contractId, int sequence)
-        => RetiredCashReceipt("Technician: POST /api/technician/contracts/{contractId}/installments/{sequence}/payment/cash/confirm");
-
-    /// <summary>Short-lived URL of the photo of one of this installment's receipts (<c>disposition</c> inline | attachment). Audited; <c>Cache-Control: no-store</c>.</summary>
-    [HttpGet("installments/{sequence:int}/payment/cash-receipts/{receiptId:guid}/evidence/url")]
-    [ProducesResponseType(typeof(ApiResponse<AttachedFileUrlView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid contractId, int sequence, Guid receiptId, [FromQuery] string? disposition, CancellationToken cancellationToken)
-    {
-        NoStore();
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
-        var receipt = await installments.FindCashReceiptForTechnicianAsync(user, contractId, sequence, receiptId, cancellationToken);
-        if (!receipt.Succeeded) return Respond(receipt);
-        return Respond(await documents.CashReceiptEvidenceUrlAsync(user, RoleCodes.Technician, receipt.Value!, parsed, cancellationToken));
     }
 
     /// <summary>ONLINE returns the PayOS <c>qrCode</c> / <c>checkoutUrl</c> to show on the device; CASH records a pending cash choice. Same method again → same payment.</summary>
@@ -261,70 +240,6 @@ public sealed class CustomerContractPaymentPlanController(InstallmentPaymentHand
         if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
         return Respond(await documents.SignedPageUrlAsync(ContractViewer.Customer, user, RoleCodes.Customer, contractId, fileId, parsed, cancellationToken));
     }
-}
-
-/// <summary>
-/// Collection follow-up of overdue installments (Sales, Manager, Admin). Recording never changes money or the contractual due date; legal review and
-/// resolution are Manager/Admin. No refund or repossession action exists here.
-/// </summary>
-[ApiController]
-[Route("api/collections")]
-[Authorize(Roles = $"{RoleCodes.Sales},{RoleCodes.Manager},{RoleCodes.Admin}")]
-[RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class CollectionsController(CollectionHandlers collections) : OperationResultControllerBase
-{
-    /// <summary>Cases, earliest due first, paged. Filters: <c>status</c>, <c>openOnly</c> (default true), <c>customerId</c>, <c>contractId</c>.</summary>
-    [HttpGet]
-    [ProducesResponseType(typeof(ApiResponse<PagedResult<CollectionCaseView>>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> List([FromQuery] int? page, [FromQuery] int? pageSize, [FromQuery] string? status, [FromQuery] bool? openOnly,
-        [FromQuery] Guid? customerId, [FromQuery] Guid? contractId, CancellationToken cancellationToken)
-    {
-        var paging = PageRequest.Parse(page ?? 1, pageSize ?? PageRequest.DefaultPageSize);
-        if (!paging.Succeeded) return Respond(paging);
-        return Respond(await collections.PageAsync(new CollectionCaseFilter(string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant(), openOnly ?? true,
-            customerId, contractId), paging.Value!, cancellationToken));
-    }
-
-    [HttpGet("{caseId:guid}")]
-    [ProducesResponseType(typeof(ApiResponse<CollectionCaseView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractReadPolicy)]
-    public async Task<IActionResult> Get(Guid caseId, CancellationToken cancellationToken) => Respond(await collections.GetAsync(caseId, cancellationToken));
-
-    /// <summary>CONTACT | NEGOTIATION | AGREEMENT (promisedPaymentDate required) | NOTE, with summary, optional channel and evidence.</summary>
-    [HttpPost("{caseId:guid}/activities")]
-    [ProducesResponseType(typeof(ApiResponse<CollectionCaseView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> Record(Guid caseId, [FromBody] CollectionActivityRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await collections.RecordActivityAsync(user, CurrentRole(), caseId, new CollectionActivityInput(request.Kind, request.Channel, request.Summary,
-                request.PromisedPaymentDate, request.EvidenceFileIds, request.ExpectedRevision), cancellationToken))
-            : UnauthorizedFailure();
-
-    [HttpPost("{caseId:guid}/escalate")]
-    [ProducesResponseType(typeof(ApiResponse<CollectionCaseView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> Escalate(Guid caseId, [FromBody] CollectionDecisionRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await collections.EscalateAsync(user, CurrentRole(), caseId, request.Reason, request.ExpectedRevision, cancellationToken))
-            : UnauthorizedFailure();
-
-    [HttpPost("{caseId:guid}/legal-review")]
-    [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
-    [ProducesResponseType(typeof(ApiResponse<CollectionCaseView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> LegalReview(Guid caseId, [FromBody] CollectionDecisionRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await collections.RequestLegalReviewAsync(user, CurrentRole(), caseId, request.Reason, request.ExpectedRevision, cancellationToken))
-            : UnauthorizedFailure();
-
-    [HttpPost("{caseId:guid}/resolve")]
-    [Authorize(Roles = $"{RoleCodes.Manager},{RoleCodes.Admin}")]
-    [ProducesResponseType(typeof(ApiResponse<CollectionCaseView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
-    public async Task<IActionResult> Resolve(Guid caseId, [FromBody] CollectionDecisionRequest request, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user ? Respond(await collections.ResolveAsync(user, CurrentRole(), caseId, request.Reason, request.ExpectedRevision, cancellationToken))
-            : UnauthorizedFailure();
-
-    private string CurrentRole() => new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales }.FirstOrDefault(IsInRole) ?? "UNKNOWN";
 }
 
 /// <summary>Admin finance overview of installation contracts (30/70 plan figures, period money by method, unapplied money).</summary>

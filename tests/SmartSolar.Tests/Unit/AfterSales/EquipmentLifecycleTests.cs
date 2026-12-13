@@ -139,7 +139,7 @@ public sealed class EquipmentLifecycleTests
         => new("NOT_REPAIRED", null, "Manufacturer test bench: cells dead", await PhotoAsync(ctx, manager), "Retained by the manufacturer under RMA-881");
 
     [Fact]
-    public async Task Not_repaired_starts_the_replacement_at_once_without_a_customer_step_or_a_charge_and_only_once()
+    public async Task Not_repaired_waits_for_the_eligible_replacement_device_without_a_customer_step_or_a_charge_and_is_recorded_once()
     {
         await using var ctx = Create();
         var o = await OffSiteRepairTests.RepairVisitAsync(ctx);
@@ -161,29 +161,33 @@ public sealed class EquipmentLifecycleTests
         var view = started.Value!.Items.Single();
         Assert.Equal((OffSiteRepairOutcomes.NotRepaired, PickupItemStatuses.UnderRepair, ReplacementBlockers.AwaitingReplacementDevice),
             (view.RepairOutcome, view.Status, view.ReplacementBlocker));
-        Assert.NotNull(view.ReplacementRequiredAt);
+        // 2026-12-12: no automatic replacement. The free replacement is re-evaluated on its own terms (eligible here: the previous remedy-scope rule of
+        // this installation warranty) and waits for the Manager to record the actual device; nothing is started or charged before that.
+        Assert.Null(view.ReplacementRequiredAt);
         Assert.Equal("Retained by the manufacturer under RMA-881", view.OriginalDisposition);
         // The customer is informed; nothing to choose, nothing to pay: no quotation, payment, Sales task or decision request.
-        Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == "EQUIPMENT_REPLACEMENT_INITIATED").ToListAsync());
+        Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking().Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == "EQUIPMENT_NOT_REPAIRED").ToListAsync());
         Assert.Equal(0, await ctx.Db.ServiceQuotations.CountAsync());
         Assert.Equal(0, await ctx.Db.PaymentAttemptItems.CountAsync());
         Assert.Empty(await ctx.Tasks().ListOpenAsync(None));
         // Repeating the decision changes nothing (idempotent).
         Assert.True((await pickups.RecordOutcomeAsync(o.H.ManagerId, item, await NotRepairedAsync(ctx, o.H.ManagerId), None)).Succeeded);
-        Assert.Single(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.EventType == "REPLACEMENT_INITIATED").ToListAsync());
+        Assert.Single(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.EventType == "OFF_SITE_REPAIR_FAILED").ToListAsync());
         Assert.Single(await ctx.Db.ServiceEvidence.AsNoTracking().Where(e => e.Caption!.StartsWith("repair failed")).ToListAsync());
-        // The broken device is not reinstalled, the outcome cannot be turned into REPAIRED, and the request cannot complete.
-        var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
-        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await pickups.VerifyReturnAsync(o.H.TechnicianId, visit, item,
-            await OffSiteRepairTests.ReturnAsync(ctx, o, o.Devices[0].SerialNumber!), None)).ErrorCode);
+        // The broken device is not returned, the outcome cannot be turned into REPAIRED, and its return cannot be booked yet.
         Assert.Equal(AfterSalesErrorCodes.InvalidState,
             (await pickups.RecordOutcomeAsync(o.H.ManagerId, item, new OffSiteOutcomeInput("REPAIRED", null, null), None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "done?",
-            [new ItemResultInput(o.ItemIds[0], "done", null)], [], null, None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.ReturnNotReady,
+            (await pickups.BookReturnAsync(o.H.CustomerId, o.RequestId, new ReturnBookingInput(null, Later(20), null), None)).ErrorCode);
 
-        // The Manager approves the actual replacement device; the technician verifies and installs it; the customer accepts.
+        // The Manager approves the actual replacement device (free: eligible); the customer books its return; the technician verifies and installs it.
         Assert.True((await pickups.ApproveReplacementAsync(o.H.ManagerId, item, new ReplacementApprovalInput("Jinko", "Tiger Neo", "JK-RPL-01", "550 W",
             "Manufacturer swap after failed repair", await PhotoAsync(ctx, o.H.ManagerId)), None)).Succeeded);
+        if ((await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReturnReadyAt is null)
+            Assert.True((await pickups.MarkReadyForReturnAsync(o.H.ManagerId, item, None)).Succeeded);
+        var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
+        Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "done?",
+            [new ItemResultInput(o.ItemIds[0], "done", null)], [], null, None)).ErrorCode);
         Assert.True((await pickups.VerifyReturnAsync(o.H.TechnicianId, visit, item, await OffSiteRepairTests.ReturnAsync(ctx, o, "JK-RPL-01"), None)).Succeeded);
         Assert.True((await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "Replacement installed",
             [new ItemResultInput(o.ItemIds[0], "replaced", null)], [], null, None)).Succeeded);
@@ -191,7 +195,7 @@ public sealed class EquipmentLifecycleTests
         var final = await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync();
         Assert.Equal((PickupItemStatuses.Replaced, OffSiteRepairOutcomes.ReplacedByManufacturer, "Retained by the manufacturer under RMA-881"),
             (final.Status, final.RepairOutcome, final.OriginalDisposition));
-        Assert.NotNull(final.ReplacementRequiredAt);   // the history of the failed repair is kept
+        Assert.Equal("WARRANTY", final.ReplacementFunding);
         Assert.Equal(0, await ctx.Db.ServiceQuotations.CountAsync());
     }
 
@@ -221,13 +225,14 @@ public sealed class EquipmentLifecycleTests
         var quotationsBefore = await ctx.Db.ServiceQuotations.CountAsync();
 
         var started = (await ctx.Pickups().RecordOutcomeAsync(o.H.ManagerId, item, await NotRepairedAsync(ctx, o.H.ManagerId), None)).Value!;
-        Assert.Equal(ReplacementBlockers.FinancialEligibilityUnresolved, started.Items.Single().ReplacementBlocker);
-        var initiated = await ctx.Db.AfterSalesEvents.AsNoTracking().SingleAsync(e => e.EventType == "REPLACEMENT_INITIATED");
-        Assert.Contains($"{ReplacementBlockers.FinancialEligibilityUnresolved}: item coverage {ItemCoverages.Chargeable}", initiated.Detail);
+        // 2026-12-12: a failed chargeable repair is not entitled to a free replacement; a Manager resolves it (chargeable replacement or unrepaired return).
+        Assert.Equal(ReplacementBlockers.ResolutionRequired, started.Items.Single().ReplacementBlocker);
+        var failed = await ctx.Db.AfterSalesEvents.AsNoTracking().SingleAsync(e => e.EventType == "OFF_SITE_REPAIR_FAILED");
+        Assert.Contains($"item coverage {ItemCoverages.Chargeable}", failed.Detail);
 
         var refused = await ctx.Pickups().ApproveReplacementAsync(o.H.ManagerId, item, new ReplacementApprovalInput("Jinko", "T", "JK-CHG-1", "550 W", "swap",
             await PhotoAsync(ctx, o.H.ManagerId)), None);
-        Assert.Equal(AfterSalesErrorCodes.ReplacementFundingUnresolved, refused.ErrorCode);
+        Assert.Equal(SmartSolar.Modules.Warranty.WarrantyErrorCodes.ReplacementNotEligible, refused.ErrorCode);   // never free without eligibility
         Assert.Equal(PickupItemStatuses.UnderRepair, (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(quotationsBefore, await ctx.Db.ServiceQuotations.CountAsync());        // no new quotation, price or charge invented
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, (await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == o.RequestId)).Status);

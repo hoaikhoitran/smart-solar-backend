@@ -243,6 +243,9 @@ public interface ISchedulingUnitOfWork : IInAppNotificationWriter
     Task<IReadOnlyList<CustomerSurveyRequestRow>> ListCustomerSurveyRequestsAsync(Guid customerUserId, CancellationToken cancellationToken);
     Task<IReadOnlyList<AppointmentSnapshot>> ListAppointmentHistoryAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
+    /// <summary>The COMPLETED on-site survey of the request (for the customer's result view), or null.</summary>
+    Task<PreSurveyAppointments.CustomerSurveyResultRow?> GetCompletedSurveyResultAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
     /// <summary>
     /// ACCEPTED, ASSIGNED and COMPLETED appointments of this technician. With <paramref name="includePast"/> false: those ending
     /// after <paramref name="nowUtc"/> plus overdue ones (ACCEPTED/ASSIGNED whose end passed, survey not completed). With true: all.

@@ -29,7 +29,7 @@ public sealed record PossibleDuplicateView(Guid RequestId, string RequestNumber,
 public sealed record ServiceRequestView(
     Guid RequestId, string RequestNumber, string Kind, string Status, Guid ProjectId, string Description, Guid? SuspectedAssetId, DateTimeOffset? PreferredStartsAt,
     DateTimeOffset? InstallationWarrantyEndsAt, bool WithinInstallationWarranty, bool WithinRepairWarranty, Guid? WarrantySourceRequestId, Guid? OriginRequestId,
-    Guid? DuplicateOfRequestId, Guid? MaintenanceEntitlementId, string? Outcome, string? CustomerDecisionReason, DateTimeOffset? AcceptanceRequestedAt,
+    Guid? DuplicateOfRequestId, string? Outcome, string? CustomerDecisionReason, DateTimeOffset? AcceptanceRequestedAt,
     DateTimeOffset? CompletedAt, int? RepairWarrantyMonths, DateTimeOffset? RepairWarrantyStartsAt, DateTimeOffset? RepairWarrantyEndsAt,
     DateTimeOffset? CancellationRequestedAt, string? CancellationReason, DateTimeOffset? CancelledAt, DateTimeOffset CreatedAt, int Revision,
     IReadOnlyList<ServiceItemView> Items, IReadOnlyList<ServiceVisitView> Visits, IReadOnlyList<ServiceQuotationView> Quotations, DisasterClaimView? Claim,
@@ -52,7 +52,8 @@ public sealed record PickupItemView(Guid PickupItemId, Guid AssetId, Guid Servic
     string? ReplacementFunding = null, string? ReplacementEligibilityResult = null, DateTimeOffset? UnrepairedReturnAuthorizedAt = null,
     string? UnrepairedReturnReason = null, DateTimeOffset? ReturnReadyAt = null, DateTimeOffset? ReturnBookedAt = null, DateTimeOffset? ReturnPreferredStartsAt = null,
     DateTimeOffset? HandedBackAt = null, DateTimeOffset? ReturnAcknowledgedAt = null, string? ReturnKind = null, bool CanBookReturn = false,
-    bool ReturnReceiptConfirmationRequired = false, Guid? ReturnBookingId = null, string? ReplacementBasis = null);
+    bool ReturnReceiptConfirmationRequired = false, Guid? ReturnBookingId = null, string? ReplacementBasis = null,
+    ReplacementPurchaseFact? ReplacementPurchase = null);
 
 /// <summary>What the customer gets back from an off-site repair (derived): the repaired original, the approved replacement, or the original unrepaired.</summary>
 public static class ReturnKinds
@@ -103,14 +104,11 @@ public static class InstallationWarrantyStatuses
     public const string Expired = "EXPIRED";
 }
 
-public sealed record EntitlementView(Guid EntitlementId, int PlanMonth, DateTimeOffset PeriodStartsAt, DateTimeOffset PeriodEndsAt, string Status,
-    Guid? CurrentRequestId, DateTimeOffset? ExtendedUntil, DateTimeOffset? ConsumedAt);
-
 public sealed record SubscriptionView(Guid SubscriptionId, Guid ContractId, Guid? ProjectId, string Kind, string Status, string PackageName, decimal Price,
     int DurationMonths, IReadOnlyList<int> VisitMonths, IReadOnlyList<string> CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit,
     decimal? TermLimit, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt, DateTimeOffset? CoverageStartsAt, decimal SupportReserved, decimal SupportConsumed,
-    decimal? SupportAvailable, int? RemainingVisits, DateTimeOffset? CheckoutExpiresAt, Guid? CurrentPaymentAttemptId, DateTimeOffset? PaidAt,
-    DateTimeOffset? CancellationRequestedAt, IReadOnlyList<EntitlementView> Entitlements, string CoverageScope = CoverageScopes.Installation,
+    decimal? SupportAvailable, DateTimeOffset? CheckoutExpiresAt, Guid? CurrentPaymentAttemptId, DateTimeOffset? PaidAt,
+    DateTimeOffset? CancellationRequestedAt, string CoverageScope = CoverageScopes.Installation,
     decimal? UnitPrice = null, int? CoveredUnits = null, IReadOnlyList<CoverageAllocationView>? CoveredPanels = null, Guid? ContractServicePackageId = null,
     Guid? RenewsSubscriptionId = null);
 
@@ -121,7 +119,7 @@ public sealed record PackageView(Guid PackageId, string Kind, string Name, strin
 
 public sealed record WarrantyOptionView(Guid OptionId, string Kind, int Months, bool IsDefault, bool IsActive);
 
-public sealed record SalesTaskView(Guid TaskId, string TaskType, string Status, Guid? RequestId, Guid? EntitlementId, Guid CustomerUserId, Guid? AssignedSalesUserId,
+public sealed record SalesTaskView(Guid TaskId, string TaskType, string Status, Guid? RequestId, Guid CustomerUserId, Guid? AssignedSalesUserId,
     DateTimeOffset? ClaimedAt, DateTimeOffset? StartedAt, DateTimeOffset? CompletedAt, string? Outcome, string? Note, DateTimeOffset CreatedAt, int Revision);
 
 
@@ -164,7 +162,7 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             : null;
         return new ServiceRequestView(r.Id, r.RequestNumber, r.Kind, r.Status, r.ProjectId, r.Description, r.SuspectedAssetId, L(r.PreferredStartsAt),
             L(r.InstallationWarrantyEndsAt), r.WithinInstallationWarranty, r.WithinRepairWarranty, r.WarrantySourceRequestId, r.OriginRequestId, r.DuplicateOfRequestId,
-            r.MaintenanceEntitlementId, r.Outcome, r.CustomerDecisionReason, L(r.AcceptanceRequestedAt), L(r.CompletedAt), r.RepairWarrantyMonths,
+            r.Outcome, r.CustomerDecisionReason, L(r.AcceptanceRequestedAt), L(r.CompletedAt), r.RepairWarrantyMonths,
             L(r.RepairWarrantyStartsAt), L(r.RepairWarrantyEndsAt), L(r.CancellationRequestedAt), r.CancellationReason, L(r.CancelledAt), L(r.CreatedAt), r.Revision,
             items.Select(Item).ToList(), visitViews, quotations.Select(Quotation).ToList(), claim is null ? null : Claim(claim),
             evidence.Select(e => new ServiceEvidenceView(e.Id, e.VisitId, e.FileId, e.Caption, L(e.AddedAt))).ToList(), duplicates, history,
@@ -183,6 +181,9 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         var visits = (await data.ListVisitsAsync(r.Id, false, token)).ToDictionary(v => v.Id);
         // A scheduled / started visit returns the ready devices: no separate booking meanwhile.
         var openVisit = visits.Values.Any(v => v.Status is VisitStatuses.Scheduled or VisitStatuses.InProgress);
+        // Paid replacement purchases (new contracts) opened from these devices: the latest one per device (traceability to the new Flow 2 lifecycle).
+        var purchases = (await data.ListReplacementPurchasesAsync(items.SelectMany(g => g).Select(i => i.Id).ToList(), token))
+            .GroupBy(p => p.PickupItemId).ToDictionary(g => g.Key, g => g.First());
         var technicians = receipts.Select(x => visits.TryGetValue(x.VisitId, out var v) ? v.TechnicianUserId : null).OfType<Guid>().Distinct().ToList();
         var names = await data.GetUserNamesAsync(technicians, token);
         var address = await data.GetSiteAddressAsync(r.PropertySiteId, token);
@@ -190,7 +191,8 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         {
             var technician = visits.TryGetValue(x.VisitId, out var visit) && visit.TechnicianUserId is { } t ? t : Guid.Empty;
             var devices = items[x.Id].Select(i => PickupItem(i, coverage.GetValueOrDefault(i.ServiceItemId) ?? ItemCoverages.Pending, x.Status, forStaff,
-                serviceItems.TryGetValue(i.ServiceItemId, out var serviceItem) ? serviceItem : null, openVisit)).ToList();
+                serviceItems.TryGetValue(i.ServiceItemId, out var serviceItem) ? serviceItem : null, openVisit)
+                with { ReplacementPurchase = purchases.GetValueOrDefault(i.Id) }).ToList();
             return new PickupReceiptView(x.Id, x.ReceiptNumber, r.Id, r.RequestNumber, x.VisitId, r.CustomerUserId, r.ProjectId, r.PropertySiteId,
                 address, technician, names.GetValueOrDefault(technician), x.Purpose, x.DestinationType, x.DestinationName, x.ManufacturerReference, L(x.ExpectedReturnAt),
                 x.Notes, x.Status, L(x.PickedUpAt), L(x.TechnicianAcknowledgedAt), L(x.CustomerAcknowledgedAt), x.CustomerAcknowledgementNote, L(x.CancelledAt),
@@ -286,17 +288,10 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
 
     public async Task<SubscriptionView> SubscriptionAsync(ServiceSubscription s, CancellationToken token)
     {
-        var entitlements = s.Kind == ServicePackageKinds.Maintenance ? await data.ListEntitlementsAsync(s.Id, false, token) : [];
-        var remaining = s.Kind == ServicePackageKinds.Maintenance
-            ? entitlements.Count(e => e.Status is EntitlementStatuses.Available or EntitlementStatuses.Booked or EntitlementStatuses.NotCompleted)
-            : (int?)null;
         return new SubscriptionView(s.Id, s.ContractId, s.ProjectId, s.Kind, s.Status, s.PackageName, s.Price, s.DurationMonths, AfterSalesRules.ParseMonths(s.VisitMonths),
             AfterSalesRules.ParseList(s.CoveredDisasterTypes), s.CoveragePercent, s.PerIncidentLimit, s.TermLimit, L(s.StartsAt), L(s.EndsAt), L(s.CoverageStartsAt),
-            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, remaining, L(s.CheckoutExpiresAt), s.CurrentPaymentAttemptId, L(s.PaidAt),
-            L(s.CancellationRequestedAt),
-            entitlements.Select(e => new EntitlementView(e.Id, e.PlanMonth, L(e.PeriodStartsAt), L(e.PeriodEndsAt), e.Status, e.CurrentRequestId, L(e.ExtendedUntil),
-                L(e.ConsumedAt))).ToList(),
-            s.CoverageScope, s.UnitPrice, s.CoveredUnits, s.CoverageScope == CoverageScopes.Panel ? await CoveredPanelsAsync(s, token) : null,
+            s.SupportReserved, s.SupportConsumed, s.TermLimit is null ? null : s.SupportAvailable, L(s.CheckoutExpiresAt), s.CurrentPaymentAttemptId, L(s.PaidAt),
+            L(s.CancellationRequestedAt), s.CoverageScope, s.UnitPrice, s.CoveredUnits, s.CoverageScope == CoverageScopes.Panel ? await CoveredPanelsAsync(s, token) : null,
             s.ContractServicePackageId, s.RenewsSubscriptionId);
     }
 
@@ -317,7 +312,7 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
     public static WarrantyOptionView Option(WarrantyOption o) => new(o.Id, o.Kind, o.Months, o.IsDefault, o.IsActive);
 
     public SalesTaskView Task(SalesTask t)
-        => new(t.Id, t.TaskType, t.Status, t.RequestId, t.EntitlementId, t.CustomerUserId, t.AssignedSalesUserId, L(t.ClaimedAt), L(t.StartedAt), L(t.CompletedAt),
+        => new(t.Id, t.TaskType, t.Status, t.RequestId, t.CustomerUserId, t.AssignedSalesUserId, L(t.ClaimedAt), L(t.StartedAt), L(t.CompletedAt),
             t.Outcome, t.Note, L(t.CreatedAt), t.Revision);
 
     public NotificationView Notification(AfterSalesNotification n) => new(n.Id, n.Type, n.Message, n.RequestId, n.SubscriptionId, L(n.CreatedAt), L(n.ReadAt));

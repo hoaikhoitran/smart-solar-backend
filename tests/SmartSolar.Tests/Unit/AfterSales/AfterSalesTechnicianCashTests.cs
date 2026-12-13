@@ -60,22 +60,6 @@ public sealed class AfterSalesTechnicianCashTests
         Assert.Equal(PaymentStatuses.Paid, confirmed.Value!.Current!.Status);
     }
 
-    /// <summary>Legacy data from before Business V4: an after-sales receipt SUBMITTED for a Sales review (written directly).</summary>
-    internal static async Task<CashReceiptSubmission> LegacyReceiptAsync(AfterSalesTestContext ctx, Quoted t, Guid attemptId, string number)
-    {
-        var receipt = new CashReceiptSubmission
-        {
-            Id = Guid.NewGuid(), PaymentAttemptId = attemptId, Kind = CashReceiptKinds.ServiceQuotation, ServiceQuotationId = t.Quotation.QuotationId,
-            ServiceRequestId = t.RequestId, Amount = t.Quotation.CustomerAmount, ReceiptNumber = number, CollectedByUserId = t.H.TechnicianId,
-            CollectedAt = ctx.Clock.GetUtcNow(), EvidenceFileId = await ctx.Installation.VerifiedFileAsync(t.H.TechnicianId, FilePurposes.PaymentEvidence),
-            Status = CashReceiptStatuses.Submitted, SubmittedAt = ctx.Clock.GetUtcNow(), Revision = 1,
-        };
-        ctx.Db.CashReceiptSubmissions.Add(receipt);
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-        return receipt;
-    }
-
     private static DiagnosedItemInput Item(string description) => new(null, description, $"{description}: needs work", null);
 
     private static async Task<string> RequestStatusAsync(AfterSalesTestContext ctx, Guid requestId) => (await ctx.Manager().GetAsync(requestId, None)).Value!.Status;
@@ -100,11 +84,10 @@ public sealed class AfterSalesTechnicianCashTests
         Assert.All(await ctx.Db.PaymentAttemptItems.AsNoTracking().Where(i => i.PaymentAttemptId == attemptId).ToListAsync(), i => Assert.Equal(PaymentItemStatuses.Settled, i.Status));
         Assert.Equal(PaymentSources.Technician,
             (await ctx.Db.PaymentEvents.AsNoTracking().SingleAsync(e => e.PaymentAttemptId == attemptId && e.EventType == "CASH_CONFIRMED")).Source);
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
         // Retry: same payment, nothing written twice; another payment's attempt cannot be confirmed through this quotation.
         await ConfirmedAsync(ctx, t.H.TechnicianId, t.Quotation.QuotationId, attemptId, 450_000m, "PT-REPAIR-01");
-        Assert.Equal(CashReceiptErrorCodes.ContextMismatch, (await ctx.Payments().ConfirmCashByTechnicianAsync(t.H.TechnicianId,
-            CashReceiptContext.ForInstallment(t.H.ContractId, Guid.NewGuid()), attemptId, new TechnicianCashConfirmation(450_000m, null, null), None)).ErrorCode);
+        Assert.Equal(PaymentErrorCodes.CashContextMismatch, (await ctx.Payments().ConfirmCashByTechnicianAsync(t.H.TechnicianId,
+            CashPaymentContext.ForInstallment(t.H.ContractId, Guid.NewGuid()), attemptId, new TechnicianCashConfirmation(450_000m, null, null), None)).ErrorCode);
     }
 
     // ------------------------------------------------------------------ 2. PayOS unchanged
@@ -154,7 +137,6 @@ public sealed class AfterSalesTechnicianCashTests
         Assert.Equal(PaymentErrorCodes.AlreadyPaid, (await storm.Quotations().StartPaymentOnSiteAsync(hs.TechnicianId, q.QuotationId, "CASH", None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ConfirmAsync(storm, hs.TechnicianId, q.QuotationId, Guid.NewGuid(), 1m)).ErrorCode);
         Assert.Equal(0, await storm.Db.PaymentAttemptItems.CountAsync(i => i.QuotationId == q.QuotationId));   // no 0 VND checkout
-        Assert.Equal(0, await storm.Db.CashReceiptSubmissions.CountAsync());
         Assert.True((await storm.Quotations().GetPaymentOnSiteAsync(hs.TechnicianId, q.QuotationId, None)).Value!.NothingToPay);
     }
 
@@ -186,33 +168,6 @@ public sealed class AfterSalesTechnicianCashTests
         await ConfirmedAsync(ctx, m.H.TechnicianId, q.QuotationId, attemptId, q.CustomerAmount);
         Assert.Equal(QuotationStatuses.Paid, (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync(x => x.Id == q.QuotationId)).Status);
         Assert.Equal(ServiceRequestStatuses.ReadyForWork, await RequestStatusAsync(ctx, m.RequestId));
-    }
-
-    // ------------------------------------------------------------------ 6. package maintenance with chargeable work found
-
-    [Fact]
-    public async Task AS_CASH_06_fault_work_found_during_a_package_maintenance_visit_is_paid_in_cash_and_the_package_visit_stays_free()
-    {
-        await using var ctx = Create();
-        var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, visitMonths: "1,7"));
-        var month1 = await ctx.Db.MaintenanceEntitlements.AsNoTracking().SingleAsync(e => e.SubscriptionId == term.Id && e.PlanMonth == 1);
-        var booking = (await ctx.Customer().BookMaintenanceAsync(h.CustomerId, month1.Id, Later(10), null, None)).Value!;
-        var visit = await ctx.VisitStartedAsync(h, booking.RequestId, Later(10));
-        Assert.True((await ctx.Technician().ReportWorkAsync(h.TechnicianId, visit, "Cleaned panels; cracked junction box found", [], [], null, None)).Succeeded);
-        var fault = await ctx.Customer().ReportFaultFromMaintenanceAsync(h.CustomerId, booking.RequestId, "Junction box cracked (found during maintenance)", None);
-        Assert.True(fault.Succeeded, fault.Message);
-        var items = await ctx.InspectedAsync(h, fault.Value!.RequestId, ctx.Clock.GetUtcNow().AddDays(12), Item("Junction box"));
-        await ctx.DecideAsync(h, fault.Value.RequestId, (items[0], ItemCoverages.Chargeable));
-        var box = await CatalogAsync(ctx, "JB-IP68", "JUNCTION_BOX", 120_000m);
-        var issued = await ctx.Quotations().IssueByTechnicianAsync(h.TechnicianId, fault.Value.RequestId, new TechnicianQuotationInput([Line(items[0], (box.Id, 1))], null, null), None);
-        Assert.True(issued.Succeeded, issued.Message);
-        var q = Assert.Single(issued.Value!.Quotations);
-        var attemptId = await CashOpenedAsync(ctx, h.TechnicianId, q.QuotationId);
-        await ConfirmedAsync(ctx, h.TechnicianId, q.QuotationId, attemptId, 120_000m);
-        Assert.Equal(QuotationStatuses.Paid, (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync(x => x.Id == q.QuotationId)).Status);
-        // The package visit itself never got a quotation or a payment.
-        Assert.Equal(0, await ctx.Db.ServiceQuotations.CountAsync(x => x.RequestId == booking.RequestId));
     }
 
     // ------------------------------------------------------------------ 8 + 9. disaster

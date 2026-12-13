@@ -139,4 +139,60 @@ public sealed class ManufacturerWarrantyTests
         await ctx.Db.Database.ExecuteSqlInterpolatedAsync($"UPDATE installed_asset SET warranty_months = 60, warranty_source = 'LEGACY_UNVERIFIED' WHERE id = {panel.Id}");
         Assert.Equal(AfterSalesErrorCodes.WarrantySourceUnverified, (await manager.RecordWarrantyActivationAsync(h.ManagerId, panel.Id, activatedAt, document, "invoice", None)).ErrorCode);
     }
+
+    // ================================================================== free replacement (INDEPENDENT model): ReplacementEligibilityEngine, pure
+
+    /// <summary>
+    /// The contractual free-replacement decision (2026-12-12), evaluated purely from the frozen snapshot: N = inside the agreed period with a
+    /// replacement-eligible fault and the facts confirmed; B = the period is [warranty start, start + months), so the exact end is already expired and the
+    /// minute before the start is not started; A = no agreed period (null duration), a covered but not replacement-eligible fault, unconfirmed facts (a
+    /// Manager must confirm them), and a legacy device without snapshot (previous remedy-scope rule, never an invented period).
+    /// </summary>
+    [Theory]
+    [InlineData("within", "ELIGIBLE", "WITHIN_REPLACEMENT_PERIOD")]
+    [InlineData("at_end", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_EXPIRED")]
+    [InlineData("before_start", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_NOT_STARTED")]
+    [InlineData("no_duration", "NOT_ELIGIBLE", "NO_REPLACEMENT_ENTITLEMENT")]
+    [InlineData("fault_not_eligible", "NOT_ELIGIBLE", "FAULT_NOT_REPLACEMENT_ELIGIBLE")]
+    [InlineData("facts_unconfirmed", "REQUIRES_REVIEW", "DEFECT_CAUSE_UNCONFIRMED")]
+    [InlineData("legacy_no_snapshot", "REQUIRES_REVIEW", "LEGACY_DEVICE_WITHOUT_SNAPSHOT")]
+    public void Free_replacement_is_decided_only_by_the_agreed_period_fault_and_confirmed_facts(string scenario, string expected, string reason)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
+        var contractId = Guid.NewGuid();
+        var start = new DateTimeOffset(2026, 1, 10, 3, 0, 0, TimeSpan.Zero);
+        var fault = new SmartSolar.Modules.Warranty.DiagnosticFault { Id = Guid.NewGuid(), Code = "PNL-CELL", Name = "Cell failure", AppliesTo = "PANEL", IsActive = true };
+        var snapshot = new SmartSolar.Modules.Warranty.ContractWarrantyItem
+        {
+            Id = Guid.NewGuid(), ContractId = contractId, LineKey = "LINE:1", Name = "Panel", Category = SmartSolar.Modules.Warranty.WarrantyCategories.Manufacturer,
+            Status = SmartSolar.Modules.Warranty.ContractWarrantyItemStatuses.Snapshotted, ReplacementTermsModel = SmartSolar.Modules.Warranty.ReplacementTermsModels.Independent,
+            ReplacementDurationMonths = scenario == "no_duration" ? null : 24, DurationMonths = 120,
+            FaultsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new SmartSolar.Modules.Warranty.SnapshotFault(fault.Id, fault.Code, fault.Name, null,
+                SmartSolar.Modules.Warranty.FaultTreatments.Covered, scenario != "fault_not_eligible") }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)),
+        };
+        var legacy = scenario == "legacy_no_snapshot";
+        var asset = new SmartSolar.Modules.Warranty.EligibilityAsset(Guid.NewGuid(), AssetTypes.Panel, InstalledAssetStatuses.Active, "SN-1", start, start.AddYears(10),
+            legacy ? null : snapshot.Id);
+        var end = legacy ? null : SmartSolar.Modules.Warranty.ContractWarrantySchedule.ReplacementEndsAt(snapshot, start, zone);
+        var incident = scenario switch
+        {
+            "at_end" => end!.Value,
+            "before_start" => start.AddMinutes(-1),
+            _ => (end ?? start.AddMonths(24)).AddDays(-1),
+        };
+        var confirmations = scenario == "facts_unconfirmed" ? Array.Empty<SmartSolar.Modules.Warranty.PolicyFactConfirmation>() : new[]
+        {
+            new SmartSolar.Modules.Warranty.PolicyFactConfirmation(SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer, snapshot.Id,
+                SmartSolar.Modules.Warranty.PolicyFacts.DefectCause, SmartSolar.Modules.Warranty.PolicyFacts.ProductDefect),
+        };
+
+        var result = SmartSolar.Modules.Warranty.ReplacementEligibilityEngine.Evaluate(new SmartSolar.Modules.Warranty.ReplacementEvaluationInput(fault, true, contractId, asset,
+            legacy ? null : snapshot, end, incident, true, confirmations), start.AddMonths(30));
+
+        Assert.Equal(expected, result.Result);
+        Assert.Contains(reason, result.ReasonCodes);
+        Assert.Equal(legacy ? SmartSolar.Modules.Warranty.ReplacementBases.LegacyRemedyScope : SmartSolar.Modules.Warranty.ReplacementBases.Independent, result.Basis);
+        if (scenario == "within") Assert.Equal(new DateTimeOffset(2028, 1, 10, 3, 0, 0, TimeSpan.Zero), result.ReplacementEndsAt);   // 24 months from the warranty start
+        if (scenario is "no_duration" or "legacy_no_snapshot") Assert.Null(result.ReplacementEndsAt);   // never an invented period
+    }
 }

@@ -45,11 +45,11 @@ public static class AfterSalesSettingKeys
     public const string InspectionDurationMinutes = "afterSales.inspectionDurationMinutes";
     public const string QuotationValidityDays = "afterSales.quotationValidityDays";
     public const string CheckoutExpiryMinutes = "afterSales.checkoutExpiryMinutes";
+    /// <summary>Booking lead of a one-time maintenance (historical key name).</summary>
     public const string MaintenanceBookingLeadDays = "afterSales.maintenanceBookingLeadDays";
+    /// <summary>Lead time of the package-expiry reminder (historical key name: it was also the periodic maintenance notice lead).</summary>
     public const string MaintenanceNoticeLeadDays = "afterSales.maintenanceNoticeLeadDays";
     public const string CustomerResponseHours = "afterSales.customerResponseHours";
-    public const string FollowUpMaxDays = "afterSales.followUpMaxDays";
-    public const string DelayedMaintenanceExtensionDays = "afterSales.delayedMaintenanceExtensionDays";
     public const string AppointmentChangeLeadHours = "afterSales.appointmentChangeLeadHours";
     public const string DisasterWaitingDays = "afterSales.disasterWaitingDays";
 }
@@ -137,17 +137,13 @@ public sealed class SchedulingPolicyDefinitions
             new(AfterSalesSettingKeys.CheckoutExpiryMinutes, I, M, 5, 1440, 30,
                 "Lifetime of an after-sales PayOS checkout (service packages, combined contract + packages, quotations)."),
             new(AfterSalesSettingKeys.MaintenanceBookingLeadDays, I, D, 0, 60, 7,
-                "A maintenance visit must be booked at least this many days before its start."),
+                "A one-time maintenance must be requested at least this many days before its preferred start."),
             new(AfterSalesSettingKeys.MaintenanceNoticeLeadDays, I, D, 1, 90, 14,
-                "Customers are notified this many days before a maintenance period opens."),
+                "Customers are reminded this many days before a purchased package term ends."),
             new(AfterSalesSettingKeys.CustomerResponseHours, I, H, 1, 336, 24,
-                "Without a booking this long after the maintenance notice, a Sales follow-up task is created."),
-            new(AfterSalesSettingKeys.FollowUpMaxDays, I, D, 1, 60, 7,
-                "After this long without reaching the customer, the follow-up closes and the planned visit is marked NOT_COMPLETED."),
-            new(AfterSalesSettingKeys.DelayedMaintenanceExtensionDays, I, D, 0, 180, 30,
-                "A valid booking that SmartSolar had to postpone may be completed until this many days after the term ends."),
+                "Completed after-sales work waiting for the customer's acceptance is reminded (and followed up by Sales) every this many hours."),
             new(AfterSalesSettingKeys.AppointmentChangeLeadHours, I, H, 0, 336, 24,
-                "Customers may cancel or reschedule a maintenance appointment online until this long before its start."),
+                "Customers may cancel or reschedule an after-sales appointment online until this long before its start."),
             new(AfterSalesSettingKeys.DisasterWaitingDays, I, D, 0, 60, 7,
                 "Waiting period of a new disaster-protection term (inside its duration; none for a continuous renewal)."),
         ]);

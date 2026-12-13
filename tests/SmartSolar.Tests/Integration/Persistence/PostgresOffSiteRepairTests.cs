@@ -226,7 +226,7 @@ public sealed class PostgresOffSiteRepairTests
     }
 
     [PostgresFact]
-    public async Task Concurrent_not_repaired_submissions_start_the_replacement_once()
+    public async Task Concurrent_not_repaired_submissions_record_the_failure_once()
     {
         var database = await PostgresTestDatabase.CreateAsync();
         await using var _ = database;
@@ -243,7 +243,8 @@ public sealed class PostgresOffSiteRepairTests
         Assert.Contains(results, r => r.Succeeded);
         Assert.All(results.Where(r => !r.Succeeded), r => Assert.Equal(AfterSalesErrorCodes.StaleRevision, r.ErrorCode));
         await using var check = database.NewContext();
-        Assert.Equal(1, await check.AfterSalesEvents.CountAsync(e => e.EventType == "REPLACEMENT_INITIATED"));
+        // 2026-12-12: a failed repair starts no replacement by itself; the failure (with its eligibility re-evaluation) is recorded exactly once.
+        Assert.Equal(1, await check.AfterSalesEvents.CountAsync(e => e.EventType == "OFF_SITE_REPAIR_FAILED"));
         Assert.Equal(1, await check.ServiceEvidence.CountAsync(e => e.Caption!.StartsWith("repair failed")));
     }
 

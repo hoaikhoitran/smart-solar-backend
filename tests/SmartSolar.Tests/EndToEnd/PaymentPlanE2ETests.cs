@@ -106,9 +106,9 @@ public sealed class PaymentPlanE2ETests
         Assert.All(rounds, r => Assert.Equal(flow.CustomerId, r.DecidedByUserId));
     }
 
-    /// <summary>E2E-3070-4: overdue balance → collection case → Sales contact + agreement → escalation → late payment closes the case.</summary>
+    /// <summary>E2E-3070-4: overdue balance → one overdue notice (overdue_notified_at) → late payment accepted and flagged late (collections retired 2026-12-13).</summary>
     [Fact]
-    public async Task E2E_3070_4_overdue_balance_collection_follow_up_and_late_payment()
+    public async Task E2E_3070_4_overdue_balance_is_notified_once_and_a_late_payment_is_accepted()
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var flow = await AgreedAsync(ctx);
@@ -117,25 +117,16 @@ public sealed class PaymentPlanE2ETests
         var due = (await InstallmentAsync(ctx, flow.ContractId, 2)).DueAt!.Value;
         ctx.Clock.Now = due.AddDays(1);
         Assert.Equal(1, await ctx.Ledger().SweepOverdueAsync(50, None));
-        var sales = await ctx.Scheduling.SeedSalesAsync("Collector");
-        var list = (await ctx.Collections().PageAsync(new CollectionCaseFilter(OpenOnly: true), new PageRequest(1, 20), None)).Value!;
-        var collectionCase = Assert.Single(list.Items);
-        Assert.Equal((flow.ContractId, 1), (collectionCase.ContractId, collectionCase.DaysOverdue));
-        Assert.True((await ctx.Collections().RecordActivityAsync(sales.Id, RoleCodes.Sales, collectionCase.CaseId,
-            new CollectionActivityInput("CONTACT", "PHONE", "Customer will transfer this week", null, null, null), None)).Succeeded);
-        Assert.True((await ctx.Collections().RecordActivityAsync(sales.Id, RoleCodes.Sales, collectionCase.CaseId,
-            new CollectionActivityInput("AGREEMENT", "PHONE", "Promised Friday", DateOnly.FromDateTime(due.UtcDateTime.AddDays(4)), null, null), None)).Succeeded);
-        Assert.True((await ctx.Collections().EscalateAsync(sales.Id, RoleCodes.Sales, collectionCase.CaseId, "Friday passed", null, None)).Succeeded);
+        ctx.Clock.Now = due.AddDays(3);
+        Assert.Equal(0, await ctx.Ledger().SweepOverdueAsync(50, None));
+        var overdue = (await ctx.Directory().PageAsync(new ContractListFilter(Overdue: true, Now: ctx.Clock.GetUtcNow()), new PageRequest(1, 20), None)).Value!;
+        Assert.Equal(flow.ContractId, Assert.Single(overdue.Items).ContractId);
 
         ctx.Clock.Now = due.AddDays(6);
         await PayOnlineAsync(ctx, flow, 2, InstallmentPayer.Customer, "FT-LATE");
         var balance = await InstallmentAsync(ctx, flow.ContractId, 2);
-        Assert.Equal((InstallmentStatuses.Paid, true, due), (balance.Status, balance.PaidLate, balance.DueAt!.Value));
-        var closed = (await ctx.Collections().GetAsync(collectionCase.CaseId, None)).Value!;
-        Assert.Equal((CollectionCaseStatuses.Resolved, "PAID"), (closed.Status, closed.Resolution));
-        Assert.Empty((await ctx.Collections().PageAsync(new CollectionCaseFilter(OpenOnly: true), new PageRequest(1, 20), None)).Value!.Items);
+        Assert.Equal((InstallmentStatuses.Paid, true, due, due.AddDays(1)), (balance.Status, balance.PaidLate, balance.DueAt!.Value, balance.OverdueNotifiedAt!.Value));
         Assert.Equal(ContractStatuses.Paid, (await StaffViewAsync(ctx, flow.ContractId)).Status);
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
     }
 
     /// <summary>E2E-3070-5: the customer asks for changes before paying; the agreed contract is discarded, the new version is agreed with its own contract.</summary>
@@ -218,15 +209,16 @@ public sealed class PaymentPlanE2ETests
 
         // After-sales: never bundled with a 30/70 contract; packages only once the contract is fully paid, and then paid 100% upfront.
         var admin = await ctx.Scheduling.Inner.SeedUserAsync("Admin");
-        var care = await after.PackageAsync(admin.Id, ServicePackageKinds.Maintenance);
+        var shield = await PerPanelServicePackageTests.PerPanelPackageAsync(after, admin.Id, ServicePackageKinds.DisasterProtection, 700_000m);
         Assert.Equal(AfterSalesErrorCodes.InvalidState,
-            (await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, care.Id, null, true), None)).ErrorCode);
+            (await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, shield.Id, true), None)).ErrorCode);
         Assert.Equal(AfterSalesErrorCodes.InvalidState,
-            (await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, care.Id, null, false), None)).ErrorCode);
+            (await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, shield.Id, false), None)).ErrorCode);
         await PayOnlineAsync(ctx, flow, 2, InstallmentPayer.Customer, "FT-BAL-7");
-        var bought = await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, care.Id, null, false), None);
+        var bought = await after.Packages().PurchaseAsync(flow.CustomerId, new PurchaseInput(flow.ContractId, shield.Id, false), None);
         Assert.True(bought.Succeeded, bought.Message);
-        Assert.Equal(care.Price, bought.Value!.Checkout.Amount);                      // 100% of the package, no installment
+        var units = (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(x => x.Id == bought.Value!.SubscriptionIds[0])).CoveredUnits!.Value;
+        Assert.Equal(700_000m * units, bought.Value!.Checkout.Amount);                // 100% of the package (unit price × panels), no installment
         var paid = await after.PayAsync(bought.Value.Checkout);
         Assert.Equal(PaymentStatuses.Paid, paid!.Status);
         Assert.DoesNotContain(await ctx.Db.PaymentAttemptItems.AsNoTracking().Where(i => i.PaymentAttemptId == paid.Id).Select(i => i.ItemType).ToListAsync(),

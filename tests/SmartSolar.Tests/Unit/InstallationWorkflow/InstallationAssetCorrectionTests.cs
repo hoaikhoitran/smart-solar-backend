@@ -113,16 +113,15 @@ public sealed class InstallationAssetCorrectionTests
 
     private static readonly JsonSerializerOptions SnapshotJson = new() { ReferenceHandler = ReferenceHandler.IgnoreCycles };
 
-    /// <summary>Every money row of the contract, serialised: contract, installments, payment attempts, cash receipts, refunds.</summary>
+    /// <summary>Every money row of the contract, serialised: contract, installments, payment attempts, unapplied money.</summary>
     internal static async Task<string> MoneySnapshotAsync(InstallationWorkflowTestContext ctx, Guid contractId)
     {
         ctx.Db.ChangeTracker.Clear();
         var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contractId);
         var installments = await ctx.Db.ContractInstallments.AsNoTracking().Where(i => i.ContractId == contractId).OrderBy(i => i.Sequence).ToListAsync();
         var attempts = (await ctx.Db.PaymentAttempts.AsNoTracking().ToListAsync()).OrderBy(a => a.Id).ToList();
-        var receipts = (await ctx.Db.CashReceiptSubmissions.AsNoTracking().ToListAsync()).OrderBy(r => r.Id).ToList();
-        var refunds = (await ctx.Db.RefundRecords.AsNoTracking().ToListAsync()).OrderBy(r => r.Id).ToList();
-        return JsonSerializer.Serialize(new { contract, installments, attempts, receipts, refunds }, SnapshotJson);
+        var unapplied = (await ctx.Db.UnappliedPayments.AsNoTracking().ToListAsync()).OrderBy(r => r.Id).ToList();
+        return JsonSerializer.Serialize(new { contract, installments, attempts, unapplied }, SnapshotJson);
     }
 
     // ================================================================== A. contracted equipment

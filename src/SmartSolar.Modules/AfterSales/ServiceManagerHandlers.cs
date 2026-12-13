@@ -83,8 +83,8 @@ public sealed class ServiceManagerHandlers(
     // ================================================================== visits
 
     /// <summary>
-    /// Assigns a technician for the next visit the request needs: inspection (new fault), repair (authorized work), maintenance, or
-    /// rework (Manager-confirmed complaint). Moving an open visit needs a reason. The technician is checked with the same rules as
+    /// Assigns a technician for the next visit the request needs: inspection (new fault or one-time maintenance), repair (authorized work), one-time
+    /// maintenance (paid), or rework (Manager-confirmed complaint). Moving an open visit needs a reason. The technician is checked with the same rules as
     /// installation work (account, role, scheduling flag, working hours, leave, buffer, other commitments); pending survey holds in
     /// the interval make them unavailable. The interval is written to installation_assignment, whose exclusion constraint forbids
     /// overlaps with any other current commitment of that technician.
@@ -125,19 +125,6 @@ public sealed class ServiceManagerHandlers(
         // planning horizon): no separate night-time duration policy.
         if (input.AfterHoursAuthorized && await planner.ValidateIntervalAsync(startsAt, endsAt, now, cancellationToken) is { } invalidInterval)
             return Fail(AfterSalesErrorCodes.ValidationFailed, invalidInterval);
-
-        // A maintenance visit stays inside its term (or the extension window when SmartSolar moved a valid booking).
-        DateTimeOffset? extendedUntil = null;
-        if (request.Kind == ServiceRequestKinds.Maintenance)
-        {
-            var entitlement = (await data.FindEntitlementAsync(request.MaintenanceEntitlementId!.Value, false, cancellationToken))!;
-            var term = (await data.FindSubscriptionAsync(entitlement.SubscriptionId, false, cancellationToken))!;
-            var latest = entitlement.ExtendedUntil ?? term.EndsAt!.Value;
-            if (input.CompanyCaused) latest = term.EndsAt!.Value.AddDays(policy.Get(AfterSalesSettingKeys.DelayedMaintenanceExtensionDays));
-            if (startsAt < entitlement.PeriodStartsAt || endsAt > latest)
-                return Fail(AfterSalesErrorCodes.OutsidePeriod, $"The visit must be between {DisplayTime.Format(entitlement.PeriodStartsAt, calendar.TimeZone)} and {DisplayTime.Format(latest, calendar.TimeZone)}.");
-            if (input.CompanyCaused && endsAt > term.EndsAt) extendedUntil = latest;
-        }
 
         // Zone membership: a technician of another zone needs an explicit cross-zone authorization with a reason.
         var site = await scheduling.GetSiteCoverageAsync(request.PropertySiteId, cancellationToken);
@@ -194,13 +181,6 @@ public sealed class ServiceManagerHandlers(
                     Id = Guid.NewGuid(), ProjectId = tracked.ProjectId, TechnicianUserId = input.TechnicianUserId, StartsAt = startsAt, EndsAt = endsAt,
                     Status = AssignmentStatuses.Pending, AssignedByUserId = managerUserId, AssignedAt = now, AssignmentReason = reason, ServiceVisitId = visit.Id,
                 });
-                if (extendedUntil is not null)
-                {
-                    var entitlement = (await data.FindEntitlementAsync(tracked.MaintenanceEntitlementId!.Value, true, token))!;
-                    entitlement.ExtendedUntil = extendedUntil;
-                    entitlement.UpdatedAt = now;
-                    entitlement.Revision++;
-                }
                 var detail = $"{purpose} visit, technician {input.TechnicianUserId}, {startsAt:O} – {endsAt:O}";
                 if (!member) detail += $"; cross-zone: {reason}";
                 if (afterHours)
@@ -253,7 +233,6 @@ public sealed class ServiceManagerHandlers(
     {
         (ServiceRequestKinds.Fault, ServiceRequestStatuses.Submitted) => VisitPurposes.Inspection,
         (ServiceRequestKinds.Fault, ServiceRequestStatuses.ReadyForWork) => VisitPurposes.Repair,
-        (ServiceRequestKinds.Maintenance, ServiceRequestStatuses.Submitted) => VisitPurposes.Maintenance,
         // Technician-priced one-time maintenance (2026-11-18): inspected first, maintained after payment.
         (ServiceRequestKinds.OneTimeMaintenance, ServiceRequestStatuses.Submitted) => VisitPurposes.Inspection,
         (ServiceRequestKinds.OneTimeMaintenance, ServiceRequestStatuses.ReadyForWork) => VisitPurposes.Maintenance,
@@ -451,7 +430,7 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
                 AfterSalesWorkflow.Move(data, request, AfterSalesWorkflow.NextStatus(items), managerUserId, "coverage decided", now);
             if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open))
-                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, requestId, null, "Prepare the repair quotation.", now, token);
+                await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, requestId, "Prepare the repair quotation.", now, token);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "COVERAGE_DECIDED", $"The diagnosis of {request.RequestNumber} was reviewed.", now, requestId);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
@@ -529,7 +508,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             if (await data.HasEquipmentOffSiteAsync(request.Id, token)) return EquipmentOffSite();
             if ((await data.ListQuotationsAsync(requestId, false, token)).Any(q => q.Status == QuotationStatuses.Paid))
                 return Bad("A request with a paid quotation cannot be closed as a duplicate.");
-            if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             await CloseEverythingAsync(request, managerUserId, "duplicate", now, token);
             request.DuplicateOfRequestId = originalRequestId;
             AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.ClosedDuplicate, managerUserId, $"duplicate of {original.RequestNumber}: {Text.Trim(reason, 500)}", now);
@@ -587,7 +565,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             if (paid > 0)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
                     $"The customer paid {paid:0} VND for this work: paid work cannot be cancelled in the application (SmartSolar does not support refunds). Reject the request, or handle the case outside the system first.");
-            if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             await CloseEverythingAsync(request, managerUserId, "cancelled", now, token);
             request.CancelledAt = now;
             AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.Cancelled, managerUserId, Text.Trim(note, 500), now);
@@ -608,7 +585,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
         return await MutateAsync(requestId, null, async (request, now, token) =>
         {
             if (ServiceRequestStatuses.IsFinal(request.Status)) return Bad("The request is already closed.");
-            if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             if (await data.HasEquipmentOffSiteAsync(request.Id, token)) return EquipmentOffSite();
             await CloseEverythingAsync(request, managerUserId, "work stopped", now, token);
             request.CancelledAt = now;
@@ -640,7 +616,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             if (paid > 0)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.PaidCancellationUnsupported,
                     $"The customer paid {paid:0} VND for this maintenance: paid work cannot be closed as not fulfilled in the application (SmartSolar does not support refunds). Handle the case outside the system first.");
-            if (await data.HasCashReceiptUnderReviewAsync(request.Id, token)) return CashUnderReview();
             await CloseEverythingAsync(request, managerUserId, "not fulfilled", now, token);
             request.CancelledAt = now;
             request.CancellationReason ??= why;
@@ -760,14 +735,6 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
             paid.Revision++;
         }
         await AfterSalesWorkflow.CloseTasksAsync(data, request.Id, now, token);
-        if (request.MaintenanceEntitlementId is { } entitlementId && await data.FindEntitlementAsync(entitlementId, true, token) is { } entitlement
-            && entitlement.CurrentRequestId == request.Id)
-        {
-            entitlement.Status = EntitlementStatuses.Available;
-            entitlement.CurrentRequestId = null;
-            entitlement.UpdatedAt = now;
-            entitlement.Revision++;
-        }
     }
 
     /// <summary>Loads the request tracked, checks the revision when given, applies <paramref name="change"/> and commits.</summary>
@@ -803,13 +770,10 @@ if (decision.Coverage == ItemCoverages.WarrantyExtension)
         => OperationResult<ServiceRequestView>.Ok(await views.RequestAsync((await data.FindRequestAsync(requestId, false, token))!, forStaff: true, token));
 
     private static OperationResult<bool> Bad(string message) => OperationResult<bool>.Fail(AfterSalesErrorCodes.InvalidState, message);
-    /// <summary>A technician cash receipt of this request waits for review (2026-11-27): review it first, the collected cash must not be lost.</summary>
     private static OperationResult<bool> EquipmentOffSite()
         => OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite,
             "Devices of this request are off site (or their pickup is waiting for the customer's acknowledgment): return and reinstall them first.");
 
-    private static OperationResult<bool> CashUnderReview() => OperationResult<bool>.Fail(Payments.CashReceiptErrorCodes.UnderReview,
-        "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
     private static OperationResult<T> Stale<T>(int revision)
         => OperationResult<T>.Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.", new { currentRevision = revision });
     private static OperationResult<ServiceRequestView> Fail(string code, string message, object? details = null) => OperationResult<ServiceRequestView>.Fail(code, message, details);

@@ -44,7 +44,7 @@ public sealed class IdentityTestContext : IAsyncDisposable
         TokenFactory = new EmailVerificationTokenFactory();
         VerificationOptions = new EmailVerificationOptions { LifetimeMinutes = 1440 };
         SecureTokens = new SecureTokenFactory();
-        RefreshTokenOptions = new RefreshTokenOptions { LifetimeDays = 14 };
+        RefreshTokenOptions = new RefreshTokenOptions { SessionLifetimeHours = 24 };
         PasswordResetOptions = new PasswordResetOptions { LifetimeMinutes = 60 };
         AccessTokens = new JwtAccessTokenService(new JwtOptions
         {

@@ -59,7 +59,6 @@ public sealed class TechnicianCashConfirmationE2ETests
         Assert.All(paid, a => Assert.Equal((flow.TechnicianId, (Guid?)null), (a.ConfirmedByUserId!.Value, a.EvidenceFileId)));
         Assert.Equal(["PT-BAL-01", "PT-DEP-01"], paid.Select(a => a.ProviderReference!).Order());
         Assert.Equal(view.TotalAmount, await ctx.Db.PaymentAttemptItems.Where(i => i.Status == PaymentItemStatuses.Settled).SumAsync(i => i.Amount));
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
         // The finalized signed document comes from the frozen snapshot with both signatures.
         var final = await ctx.Db.ContractFinalDocuments.AsNoTracking().SingleAsync(d => d.ContractId == flow.ContractId);
         Assert.Equal((await ctx.Db.ContractSigningSnapshots.AsNoTracking().SingleAsync(s => s.ContractId == flow.ContractId)).ContentSha256, final.DocumentHash);
@@ -99,7 +98,7 @@ public sealed class TechnicianCashConfirmationE2ETests
         // Correction by the technician, finalized again, both sign again.
         var revision = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Revision;
         Assert.True((await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
-            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Trần Văn B"}""").RootElement, None)).Succeeded);
+            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Trần Văn B","identityNumber":"001099012345"}""").RootElement, None)).Succeeded);
         await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
         Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
         Assert.True((await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).Succeeded);

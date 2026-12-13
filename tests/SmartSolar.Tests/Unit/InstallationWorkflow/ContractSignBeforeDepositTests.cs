@@ -111,7 +111,16 @@ public sealed class ContractSignBeforeDepositTests
         var otherManager = await ctx.Scheduling.SeedStaffAsync("Unauthorized manager", RoleCodes.Manager);
         Assert.Equal(ContractSigningErrorCodes.SignatoryNotAuthorized, (await ContractSigningFlow.TryManagerCountersignAsync(ctx, otherManager.Id, flow.ContractId)).ErrorCode);
         Assert.Equal(ContractStatuses.Draft, (await ContractAsync(ctx, flow.ContractId)).Status);
-        Assert.True((await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).Succeeded);
+        // N: the authorized Manager countersigns; the decision (who, revision, optional review note) is recorded once. B: a review note above 1000 is refused.
+        var reviewed = (await ctx.ContractSigning().StaffPackageAsync(flow.Manager.Id, flow.ContractId, None)).Value!;
+        var image = await ctx.VerifiedFileAsync(flow.Manager.Id, FilePurposes.ContractSignature, "png");
+        Assert.Equal(CommonErrorCodes.ValidationFailed, (await ctx.ContractSigning().SignAsCompanyAsync(flow.Manager.Id, flow.ContractId,
+            new SignContractInput(reviewed.DocumentHash, reviewed.ApprovedRevision, true, ContractSigningHandlers.StatementVersion, image, new string('n', 1001)), None)).ErrorCode);
+        Assert.True((await ctx.ContractSigning().SignAsCompanyAsync(flow.Manager.Id, flow.ContractId,
+            new SignContractInput(reviewed.DocumentHash, reviewed.ApprovedRevision, true, ContractSigningHandlers.StatementVersion, image, "  Đã kiểm tra cấu hình.  "), None)).Succeeded);
+        var approval = await ctx.Db.ContractEvents.AsNoTracking().SingleAsync(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_APPROVED_BY_MANAGER");
+        Assert.Equal(flow.Manager.Id, approval.ActorUserId);
+        Assert.Contains($"approved revision {reviewed.ApprovedRevision}; review round 1; note: Đã kiểm tra cấu hình.", approval.Detail);
         // A second countersignature or a late customer signature is refused.
         Assert.Equal(ContractSigningErrorCodes.AlreadySigned, (await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).ErrorCode);
     }
@@ -125,24 +134,34 @@ public sealed class ContractSignBeforeDepositTests
         Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
         var signing = ctx.ContractSigning();
 
-        Assert.Equal(ContractErrorCodes.ReasonRequired, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "  ", null, None)).ErrorCode);
+        // A: no reason, empty, whitespace only, or above the 1000-character limit (B) — refused, nothing changes.
+        foreach (var invalid in new[] { null, "", "  ", new string('x', 1001) })
+            Assert.Equal(ContractErrorCodes.ReasonRequired, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, invalid, null, None)).ErrorCode);
+        Assert.Equal(ContractTechnicalReviewStatuses.PendingReview, (await ContractAsync(ctx, flow.ContractId)).TechnicalReviewStatus);
         Assert.Equal(CommonErrorCodes.Forbidden, (await signing.RejectAsync(flow.TechnicianId, flow.ContractId, "not mine", null, None)).ErrorCode);
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
         Assert.Equal(ContractErrorCodes.StaleRevision, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "stale", revision - 1, None)).ErrorCode);
-        var rejected = await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "Sai số lượng tấm pin trên hợp đồng", revision, None);
+        // B: a reason of exactly 1000 characters is accepted and kept whole; notifications stay within their 500-character column.
+        var reason = ("Sai số lượng tấm pin trên hợp đồng. " + new string('x', 1000))[..1000];
+        var rejected = await signing.RejectAsync(flow.Manager.Id, flow.ContractId, reason, revision, None);
         Assert.True(rejected.Succeeded, rejected.ErrorCode + " " + rejected.Message);
 
         var contract = await ContractAsync(ctx, flow.ContractId);
-        Assert.Equal((ContractStatuses.Draft, ContractTechnicalReviewStatuses.Returned, "Sai số lượng tấm pin trên hợp đồng", 2, (string?)null),
+        Assert.Equal((ContractStatuses.Draft, ContractTechnicalReviewStatuses.Returned, reason, 2, (string?)null),
             (contract.Status, contract.TechnicalReviewStatus, contract.TechnicalReviewReason, contract.SigningSession, contract.TechnicalApprovedFingerprint));
         var signature = await ctx.Db.ContractInAppSignatures.AsNoTracking().SingleAsync(s => s.ContractId == flow.ContractId);
         Assert.Equal(InAppSignatureStatuses.Withdrawn, signature.Status);   // invalidated, kept as evidence
         Assert.Contains("Manager", signature.WithdrawalReason);
         Assert.Single(await ctx.Db.ContractSigningSnapshots.AsNoTracking().Where(s => s.ContractId == flow.ContractId && s.SigningSession == 1).ToListAsync());   // previous version kept
         Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_REJECTED_BY_MANAGER").ToListAsync());
-        var notified = await ctx.Db.AfterSalesNotifications.AsNoTracking().Select(n => new { n.RecipientUserId, n.Type }).ToListAsync();
-        Assert.Contains(notified, n => n.RecipientUserId == flow.TechnicianId && n.Type == "CONTRACT_REJECTED_BY_MANAGER");
-        Assert.Contains(notified, n => n.RecipientUserId == flow.CustomerId && n.Type == "CONTRACT_RETURNED_FOR_CORRECTION");
+        var technicianNotice = await ctx.Db.AfterSalesNotifications.AsNoTracking().SingleAsync(n => n.RecipientUserId == flow.TechnicianId && n.Type == "CONTRACT_REJECTED_BY_MANAGER");
+        var customerNotice = await ctx.Db.AfterSalesNotifications.AsNoTracking().SingleAsync(n => n.RecipientUserId == flow.CustomerId && n.Type == "CONTRACT_RETURNED_FOR_CORRECTION");
+        Assert.StartsWith($"Hợp đồng {contract.ContractNumber} chưa được phê duyệt. Lý do: Sai số lượng tấm pin", customerNotice.Message);
+        Assert.Contains("Lý do: Sai số lượng tấm pin", technicianNotice.Message);
+        Assert.All(new[] { customerNotice.Message, technicianNotice.Message }, m => Assert.Equal(500, m.Length));
+        // The customer-facing reason is on the customer's contract detail while the revision is RETURNED.
+        var customerView = (await ctx.Contracts().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!;
+        Assert.Equal((ContractTechnicalReviewStatuses.Returned, reason, 1), (customerView.ManagerReview!.Status, customerView.ManagerReview.RejectionReason, customerView.ManagerReview.Round));
         Assert.Equal(PaymentPlanErrorCodes.InstallmentNotPayable, (await OpenDepositAsync(ctx, flow)).ErrorCode);
         Assert.Equal(ContractSigningErrorCodes.NotReady, (await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).ErrorCode);
         Assert.Equal(ContractErrorCodes.InvalidState, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "again", null, None)).ErrorCode);
@@ -170,7 +189,7 @@ public sealed class ContractSignBeforeDepositTests
         // Changing the finalized (unsigned) content un-finalizes it: the package the customer read can no longer be signed.
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
         var supplemented = await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, revision,
-            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A"}""").RootElement, None);
+            System.Text.Json.JsonDocument.Parse("""{"representativeName":"Nguyễn Văn A","identityNumber":"001099012345"}""").RootElement, None);   // the full set of particulars
         Assert.True(supplemented.Succeeded, supplemented.ErrorCode + " " + supplemented.Message);
         Assert.Equal(ContractTechnicalReviewStatuses.Draft, supplemented.Value!.Review.Status);
         var image = await ctx.VerifiedFileAsync(flow.CustomerId, FilePurposes.ContractSignature, "png");
@@ -228,7 +247,7 @@ public sealed class ContractSignBeforeDepositTests
         var revision = (await ContractAsync(ctx, flow.ContractId)).Revision;
         // No warranty policy yet.
         var missing = await ctx.ContractReviews().SubmitAsync(flow.TechnicianId, flow.ContractId, revision, None);
-        Assert.Contains(missing.ErrorCode, new[] { ContractErrorCodes.WarrantyPolicyMissing, ContractErrorCodes.SurveyNotFeasible });
+        Assert.Contains(missing.ErrorCode, new[] { ContractErrorCodes.WarrantyPolicyMissing, ContractErrorCodes.SurveyNotFeasible, ContractErrorCodes.CustomerIdentityInvalid });
         await ContractSigningFlow.PrepareAsync(ctx, flow.ContractId, flow.Manager.Id);
         var other = await ctx.Scheduling.SeedTechnicianAsync("Other technician", SchedulingTestContext.BinhTan);
         Assert.Equal(ContractErrorCodes.NotFound, (await ctx.ContractReviews().SubmitAsync(other.Id, flow.ContractId, revision, None)).ErrorCode);

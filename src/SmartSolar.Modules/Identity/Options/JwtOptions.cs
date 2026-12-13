@@ -18,4 +18,7 @@ public sealed class JwtOptions
     public string SigningKey { get; set; } = string.Empty;
 
     public int AccessTokenLifetimeMinutes { get; set; } = 15;
+
+    /// <summary>Clock skew accepted when validating a token's lifetime; access tokens end this much before the session so none validates after it.</summary>
+    public const int ClockSkewSeconds = 30;
 }

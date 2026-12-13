@@ -27,13 +27,10 @@ public enum InstallmentPayer
 }
 
 /// <param name="Overdue">DUE and past its deadline (derived).</param>
-/// <param name="CurrentCashReceipt">Technician / staff only: the latest receipt of the open (or settling) CASH payment — SUBMITTED (waiting for a Manager),
-/// REJECTED (send a new one; see its reviewReason) or ACCEPTED. Null when none was sent, and always null for the customer.</param>
-/// <param name="CashReceipts">Technician / staff only: every receipt sent for this installment's payments, oldest first (review history). Null for the customer.</param>
 public sealed record InstallmentPaymentView(Guid ContractId, string ContractNumber, Guid InstallmentId, int Sequence, string Kind, decimal Amount, string Currency,
     string InstallmentStatus, DateTimeOffset? DueAt, bool Overdue, DateTimeOffset? PaidAt, bool PaidLate, string PaymentState, PaymentAttemptView? Current,
     IReadOnlyList<PaymentAttemptView> Attempts, decimal ContractTotal = 0, decimal? InstallationTotal = null, decimal? ServicePackagesTotal = null,
-    InstallmentAllocation? Allocation = null, CashReceiptView? CurrentCashReceipt = null, IReadOnlyList<CashReceiptView>? CashReceipts = null);
+    InstallmentAllocation? Allocation = null);
 
 /// <summary>
 /// Opening, reading and cancelling the payment of one installment of a 30/70 contract (2026-11-19):
@@ -71,7 +68,7 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
                 : attempt;
             if (!PaymentStatuses.Payable.Contains(current.Status)) continue;
             var view = PaymentService.View(current);
-            if (view.Method == chosen) return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(c.Id, i.Id, cancellationToken, payer != InstallmentPayer.Customer));
+            if (view.Method == chosen) return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(c.Id, i.Id, cancellationToken));
             return view.Method == PaymentMethods.Cash
                 ? Fail(PaymentErrorCodes.CashSelected, "Cash was chosen for this installment. Cancel the cash choice first to show a QR code.")
                 : Fail(PaymentErrorCodes.CheckoutInProgress, "An online payment is open for this installment. Cancel it first to take cash.");
@@ -101,7 +98,7 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
             : await payments.CreateCheckoutAsync(c.CustomerUserId, null, [item],
                 time.GetUtcNow().AddMinutes(Math.Clamp(paymentOptions.LinkExpiryMinutes, 5, 1440)), Reserve, cancellationToken, source);
         if (!created.Succeeded) return created.As<InstallmentPaymentView>();
-        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(c.Id, i.Id, cancellationToken, payer != InstallmentPayer.Customer));
+        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(c.Id, i.Id, cancellationToken));
     }
 
     /// <summary>The installment's payment (an open online link is checked with the provider, throttled).</summary>
@@ -112,7 +109,7 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
         if (error is not null) return error;
         foreach (var live in (await payments.ListInstallmentAttemptsAsync(installment!.Id, cancellationToken)).Where(a => PaymentStatuses.Payable.Contains(a.Status)))
             await payments.ReconcileAsync(live.Id, force: false, cancellationToken);
-        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract!.Id, installment.Id, cancellationToken, payer != InstallmentPayer.Customer));
+        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract!.Id, installment.Id, cancellationToken));
     }
 
     /// <summary>Cancels the open payment (switch method / customer stopped). A payment the provider reports paid is confirmed instead.</summary>
@@ -124,14 +121,12 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
         if (error is not null) return error;
         var live = (await payments.ListInstallmentAttemptsAsync(installment!.Id, cancellationToken)).FirstOrDefault(a => PaymentStatuses.Payable.Contains(a.Status));
         if (live is null) return Fail(PaymentErrorCodes.AttemptNotFound, "There is no open payment for this installment.");
-        if (live.Provider == PaymentProviders.Cash && (await payments.ListCashReceiptsAsync([live.Id], cancellationToken)).Any(r => r.Status == CashReceiptStatuses.Submitted))
-            return Fail(CashReceiptErrorCodes.UnderReview, "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
         var ended = await payments.CancelAttemptAsync(live.Id, payer == InstallmentPayer.Technician ? "cancelled on site by the technician" : "cancelled by the customer",
             cancellationToken);
         if (ended?.Status == PaymentStatuses.Paid) return Fail(PaymentErrorCodes.AlreadyPaid, "The payment was completed meanwhile; it cannot be cancelled.");
         if (ended is not null && PaymentStatuses.Payable.Contains(ended.Status) && ended.Provider == PaymentProviders.Cash)
-            return Fail(CashReceiptErrorCodes.UnderReview, "A cash receipt sent before Business V4 is still open for this payment: the assigned technician confirms the cash received (which closes it) before the cash choice changes.");
-        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract!.Id, installment.Id, cancellationToken, payer != InstallmentPayer.Customer));
+            return Fail(PaymentErrorCodes.CashSelected, "The cash choice changed meanwhile. Reload and try again.");
+        return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract!.Id, installment.Id, cancellationToken));
     }
 
     /// <summary>
@@ -144,22 +139,10 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
     {
         var (contract, installment, error) = await ResolveAsync(InstallmentPayer.Technician, technicianUserId, contractId, sequence, cancellationToken);
         if (error is not null) return error;
-        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashReceiptContext.ForInstallment(contract!.Id, installment!.Id), paymentAttemptId,
+        var confirmed = await payments.ConfirmCashByTechnicianAsync(technicianUserId, CashPaymentContext.ForInstallment(contract!.Id, installment!.Id), paymentAttemptId,
             input, cancellationToken);
         if (!confirmed.Succeeded) return confirmed.As<InstallmentPaymentView>();
         return OperationResult<InstallmentPaymentView>.Ok(await ViewAsync(contract.Id, installment.Id, cancellationToken));
-    }
-
-    /// <summary>The receipt <paramref name="receiptId"/> of this installment as the assigned technician sees it (for the photo URL); null = 404.</summary>
-    public async Task<OperationResult<CashReceiptSubmission>> FindCashReceiptForTechnicianAsync(Guid technicianUserId, Guid contractId, int sequence, Guid receiptId,
-        CancellationToken cancellationToken)
-    {
-        var (_, installment, error) = await ResolveAsync(InstallmentPayer.Technician, technicianUserId, contractId, sequence, cancellationToken);
-        if (error is not null) return error.As<CashReceiptSubmission>();
-        var receipt = await payments.FindCashReceiptAsync(receiptId, cancellationToken);
-        return receipt is null || receipt.ContractInstallmentId != installment!.Id
-            ? OperationResult<CashReceiptSubmission>.Fail(CashReceiptErrorCodes.NotFound, "The cash receipt was not found.")
-            : OperationResult<CashReceiptSubmission>.Ok(receipt);
     }
 
     /// <summary>Why the installment cannot be paid now (null = payable).</summary>
@@ -199,7 +182,7 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
             : (contract, installment, null);
     }
 
-    private async Task<InstallmentPaymentView> ViewAsync(Guid contractId, Guid installmentId, CancellationToken cancellationToken, bool withReceipts = true)
+    private async Task<InstallmentPaymentView> ViewAsync(Guid contractId, Guid installmentId, CancellationToken cancellationToken)
     {
         var c = (await contracts.FindAsync(contractId, false, cancellationToken))!;
         var i = (await contracts.FindInstallmentAsync(installmentId, false, cancellationToken))!;
@@ -211,15 +194,10 @@ public sealed class InstallmentPaymentHandlers(IContractUnitOfWork contracts, Pa
             : PayableProblem(c, i) is null ? InstallmentPaymentStates.AwaitingPayment
             : InstallmentPaymentStates.NotPayable;
         var current = paid ?? live;
-        var receipts = withReceipts ? (await payments.ListCashReceiptsAsync(attempts.Select(a => a.Id).ToList(), cancellationToken)).Select(CashReceiptView.From).ToList() : null;
-        var ofCurrent = current is null ? [] : receipts?.Where(r => r.PaymentAttemptId == current.Id).ToList() ?? [];
-        // The open one first (waiting for review), then the accepted one, else the latest reviewed (e.g. REJECTED → send again).
-        var currentReceipt = ofCurrent.LastOrDefault(r => r.Status == CashReceiptStatuses.Submitted) ?? ofCurrent.LastOrDefault(r => r.Status == CashReceiptStatuses.Accepted)
-            ?? ofCurrent.LastOrDefault();
         return new InstallmentPaymentView(c.Id, c.ContractNumber, i.Id, i.Sequence, i.Kind, i.Amount, c.Currency, i.Status, i.DueAt,
             PaymentPlanCalculator.IsOverdue(i, time.GetUtcNow()), i.PaidAt, i.PaidLate, state, current is null ? null : PaymentService.View(current),
             attempts.Select(a => PaymentService.View(a)).ToList(), c.TotalAmount, c.InstallationTotal, c.ServicePackagesTotal,
-            PaymentPlanViews.Allocation(i, await contracts.GetServicePackagesAsync(c.Id, false, cancellationToken)), currentReceipt, receipts);
+            PaymentPlanViews.Allocation(i, await contracts.GetServicePackagesAsync(c.Id, false, cancellationToken)));
     }
 
     private static OperationResult<InstallmentPaymentView> Fail(string code, string message) => OperationResult<InstallmentPaymentView>.Fail(code, message);

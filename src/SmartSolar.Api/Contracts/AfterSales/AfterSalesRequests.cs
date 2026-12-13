@@ -21,16 +21,23 @@ public sealed record OneTimeMaintenanceRequest(Guid ProjectId, DateTimeOffset Pr
 
 public sealed record PurchaseRequest(
     Guid ContractId,
-    Guid? MaintenancePackageId,
     Guid? DisasterPackageId,
     bool IncludeContract,
     string? PaymentMethod = null,
     int? Quantity = null,
     IReadOnlyList<PurchaseTargetAssetRequest>? TargetAssets = null,
     Guid? RenewsSubscriptionId = null,
-    Guid? WarrantyExtensionPackageId = null);
+    Guid? WarrantyExtensionPackageId = null,
+    string? OffSiteDisclosureToken = null,
+    bool OffSiteDisclosureAcknowledged = false);
 
 public sealed record PurchaseTargetAssetRequest(Guid AssetId, int Units);
+
+/// <summary>Customer: the panels whose off-site disclosure is requested (null / empty = every operational panel of the contract).</summary>
+public sealed record PackageDisclosureRequest(IReadOnlyList<Guid>? AssetIds);
+
+/// <summary>Customer: acknowledges the disclosure (token) of exactly these panels; <c>acknowledged</c> must be true (never preselected by the client).</summary>
+public sealed record PackageDisclosureAcknowledgementRequest(IReadOnlyList<Guid>? AssetIds, string? DisclosureToken, bool Acknowledged);
 
 /// <summary>
 /// Technician order of ONE per-panel package for the installation's customer (2026-12-12): disaster protection or warranty extension. Quantity / targetAssets as
@@ -88,7 +95,7 @@ public sealed record AssignTaskRequest(Guid SalesUserId, string? Reason);
 /// Cover picture: <c>imageUrl</c> (https link, or the stored address of an earlier upload) or <c>imageFileId</c> (a VERIFIED PACKAGE_IMAGE file the
 /// caller uploaded; the API stores its public address). Both empty = no picture.
 /// </summary>
-public sealed record PackageRequest(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths, IReadOnlyList<int>? VisitMonths,
+public sealed record PackageRequest(string? Kind, string? Name, string? Description, decimal Price, int DurationMonths,
     IReadOnlyList<string>? CoveredDisasterTypes, decimal? CoveragePercent, decimal? PerIncidentLimit, decimal? TermLimit, bool IsActive, int Revision = 0,
     string? ImageUrl = null, Guid? ImageFileId = null, string? PricingUnit = null);
 public sealed record WarrantyOptionRequest(string? Kind, int Months, bool IsActive, bool IsDefault);

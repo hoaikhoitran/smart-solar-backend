@@ -17,7 +17,6 @@ public sealed record AssetView(Guid AssetId, string AssetType, Guid? ProductId, 
 /// </summary>
 public sealed record StartConditionsView(bool ContractReady, bool SurveyFeasible, string? BlockedReason);
 
-public sealed record ChecklistItemView(Guid ItemId, string Code, string Title, bool IsRequired, string Status, Guid? EvidenceFileId, string? Note, DateTimeOffset? VerifiedAt);
 public sealed record InstallationEventView(string EventType, Guid ActorUserId, string? FromStatus, string? ToStatus, string? Detail, DateTimeOffset CreatedAt);
 public sealed record AssignmentView(Guid AssignmentId, Guid TechnicianUserId, string TechnicianName, DateTimeOffset StartsAt, DateTimeOffset EndsAt, string Status,
     Guid AssignedByUserId, DateTimeOffset AssignedAt, string? AssignmentReason, DateTimeOffset? RespondedAt, string? ResponseReason, DateTimeOffset? ClosedAt,
@@ -32,7 +31,7 @@ public sealed record InstallationStaffView(
     DateOnly? PlannedStartDate, DateOnly? PlannedEndDate, DateTimeOffset? StartedAt, DateTimeOffset? AcceptanceRequestedAt,
     DateTimeOffset? CompletedAt, DateTimeOffset? HandoverAt, DateTimeOffset? CancelledAt, string? CancellationReason, int CurrentRound, int Revision,
     InstallationSiteInfo? Site, IReadOnlyList<AssignmentView> Assignments, IReadOnlyList<EvidenceView> Evidence, IReadOnlyList<AssetView> Assets,
-    IReadOnlyList<AcceptanceView> Acceptances, IReadOnlyList<ChecklistItemView> Checklist, IReadOnlyList<InstallationEventView> Events,
+    IReadOnlyList<AcceptanceView> Acceptances, IReadOnlyList<InstallationEventView> Events,
     EquipmentComparisonView? Equipment = null, StartConditionsView? StartConditions = null);
 
 /// <summary>Row of the Manager project list.</summary>

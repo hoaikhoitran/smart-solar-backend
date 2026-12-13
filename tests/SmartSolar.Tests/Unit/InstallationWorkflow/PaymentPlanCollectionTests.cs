@@ -10,7 +10,10 @@ using static SmartSolar.Tests.TestSupport.PaymentPlanFlow;
 
 namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
-/// <summary>Overdue balance → collection case (people follow up; nothing automatic on money or assets), late payment, staff directory, finance overview.</summary>
+/// <summary>
+/// Overdue balance → one customer notice recorded in contract_installment.overdue_notified_at (collection cases were retired on 2026-12-13; nothing automatic
+/// on money or assets), late payment, staff directory, finance overview.
+/// </summary>
 public sealed class PaymentPlanCollectionTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
@@ -24,7 +27,7 @@ public sealed class PaymentPlanCollectionTests
     }
 
     [Fact]
-    public async Task OVERDUE_sweep_opens_one_case_only_after_the_deadline_and_never_twice()
+    public async Task OVERDUE_sweep_notifies_the_customer_once_only_after_the_deadline_and_never_twice()
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var (flow, due) = await BalanceDueAsync(ctx);
@@ -32,94 +35,36 @@ public sealed class PaymentPlanCollectionTests
 
         ctx.Clock.Now = due;                                           // exactly at the deadline: on time
         Assert.Equal(0, await ledger.SweepOverdueAsync(50, None));
+        Assert.Null((await InstallmentAsync(ctx, flow.ContractId, 2)).OverdueNotifiedAt);
         ctx.Clock.Now = due.AddSeconds(1);
         Assert.Equal(1, await ledger.SweepOverdueAsync(50, None));
-        Assert.Equal(0, await ledger.SweepOverdueAsync(50, None));      // one open case per installment
-        var collectionCase = await ctx.Db.ContractCollectionCases.AsNoTracking().SingleAsync();
-        Assert.Equal((CollectionCaseStatuses.SalesContactRequired, due, (await InstallmentAsync(ctx, flow.ContractId, 2)).Amount),
-            (collectionCase.Status, collectionCase.DueAt, collectionCase.AmountDue));
-        // Overdue is information: the installment stays DUE (payable), the contract stays SIGNED, no money or ownership action.
+        Assert.Equal(0, await ledger.SweepOverdueAsync(50, None));      // one notice per installment
+        ctx.Clock.Now = due.AddDays(3);
+        Assert.Equal(0, await ledger.SweepOverdueAsync(50, None));      // still overdue days later: never notified again
+        // Overdue is information: the installment stays DUE (payable) with its deadline, the contract stays SIGNED, no money or ownership action.
         var balance = await InstallmentAsync(ctx, flow.ContractId, 2);
-        Assert.Equal((InstallmentStatuses.Due, due), (balance.Status, balance.DueAt!.Value));
+        Assert.Equal((InstallmentStatuses.Due, due, due.AddSeconds(1)), (balance.Status, balance.DueAt!.Value, balance.OverdueNotifiedAt!.Value));
         var view = await StaffViewAsync(ctx, flow.ContractId);
         Assert.Equal((ContractStatuses.Signed, PaymentPlanStages.BalanceOverdue, OwnershipStatuses.Retained, true),
             (view.Status, view.PaymentPlan!.Stage, view.PaymentPlan.OwnershipStatus, view.PaymentPlan.Overdue));
-        Assert.Single(view.PaymentPlan.Collection!);
-        Assert.Contains(PaymentPlanWorkflowTests.CustomerNotificationTypesSeen(ctx, flow.CustomerId),
+        Assert.Equal(due.AddSeconds(1), view.PaymentPlan.Installments.Single(i => i.Sequence == 2).OverdueNotifiedAt);
+        Assert.Single(PaymentPlanWorkflowTests.CustomerNotificationTypesSeen(ctx, flow.CustomerId),
             t => t == SmartSolar.Modules.Common.Notifications.CustomerNotificationTypes.ContractBalanceOverdue);
-        // The customer never sees the collection case.
-        Assert.Null((await ctx.Contracts().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!.PaymentPlan!.Collection);
+        Assert.Single(view.Events!, e => e.EventType == "INSTALLMENT_OVERDUE");
     }
 
     [Fact]
-    public async Task COLLECTION_sales_records_contacts_and_agreements_manager_escalates_to_legal_review_and_resolves()
-    {
-        await using var ctx = InstallationWorkflowTestContext.Create();
-        var (flow, due) = await BalanceDueAsync(ctx);
-        ctx.Clock.Now = due.AddHours(5);
-        await ctx.Ledger().SweepOverdueAsync(50, None);
-        var caseId = (await ctx.Db.ContractCollectionCases.AsNoTracking().SingleAsync()).Id;
-        var sales = await ctx.Scheduling.SeedSalesAsync("Collector");
-        var collections = ctx.Collections();
-
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("CONTACT", "PHONE", " ", null, null, null), None)).ErrorCode);
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("AGREEMENT", "PHONE", "promised", null, null, null), None)).ErrorCode);   // promised date required
-        Assert.Equal(CommonErrorCodes.ValidationFailed, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("REPOSSESS", null, "x", null, null, null), None)).ErrorCode);
-
-        var contacted = await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId, new CollectionActivityInput("CONTACT", "PHONE", "Called, customer travelling", null, null, null), None);
-        Assert.Equal(CollectionCaseStatuses.Contacted, contacted.Value!.Status);
-        var evidence = await ctx.VerifiedFileAsync(sales.Id, FilePurposes.CollectionEvidence);
-        var promised = DateOnly.FromDateTime(due.UtcDateTime.AddDays(7));
-        var agreed = await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("AGREEMENT", "ZALO", "Will pay next week", promised, [evidence], contacted.Value.Revision), None);
-        Assert.True(agreed.Succeeded, agreed.Message);
-        Assert.Equal((CollectionCaseStatuses.AgreementRecorded, promised), (agreed.Value!.Status, agreed.Value.PromisedPaymentDate!.Value));
-        // An agreement never extends the contractual deadline.
-        Assert.Equal(due, (await InstallmentAsync(ctx, flow.ContractId, 2)).DueAt);
-        Assert.Equal(PaymentPlanErrorCodes.StaleRevision, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("NOTE", null, "stale", null, null, contacted.Value.Revision), None)).ErrorCode);
-
-        // Sales escalates; legal review and resolution are Manager/Admin only.
-        Assert.True((await collections.EscalateAsync(sales.Id, RoleCodes.Sales, caseId, "Promise broken twice", null, None)).Succeeded);
-        Assert.Equal(PaymentPlanErrorCodes.CollectionInvalidTransition, (await collections.EscalateAsync(sales.Id, RoleCodes.Sales, caseId, "again", null, None)).ErrorCode);
-        Assert.Equal(CommonErrorCodes.Forbidden, (await collections.RequestLegalReviewAsync(sales.Id, RoleCodes.Sales, caseId, "x", null, None)).ErrorCode);
-        Assert.Equal(CommonErrorCodes.Forbidden, (await collections.ResolveAsync(sales.Id, RoleCodes.Sales, caseId, "x", null, None)).ErrorCode);
-        // Sales activity while escalated is recorded but does not take the case back from the Manager.
-        Assert.Equal(CollectionCaseStatuses.EscalatedToManager, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("CONTACT", "VISIT", "Visited, nobody home", null, null, null), None)).Value!.Status);
-        var legal = await collections.RequestLegalReviewAsync(flow.Manager.Id, RoleCodes.Manager, caseId, "Retention clause enforceability to be checked", null, None);
-        Assert.Equal(CollectionCaseStatuses.LegalReviewRequired, legal.Value!.Status);
-        Assert.True((await StaffViewAsync(ctx, flow.ContractId)).PaymentPlan!.LegalReviewRequired);
-        var resolved = await collections.ResolveAsync(flow.Manager.Id, RoleCodes.Manager, caseId, "Instalment plan signed by both parties (outside the system)", null, None);
-        Assert.Equal(CollectionCaseStatuses.Resolved, resolved.Value!.Status);
-        Assert.Equal(PaymentPlanErrorCodes.CollectionClosed, (await collections.RecordActivityAsync(sales.Id, RoleCodes.Sales, caseId,
-            new CollectionActivityInput("NOTE", null, "late", null, null, null), None)).ErrorCode);
-
-        // Every step is attributed; nothing touched money: the balance is still DUE and payable.
-        var activities = resolved.Value.Activities!;
-        Assert.Equal(new[] { "OPENED", "CONTACT", "AGREEMENT", "ESCALATE", "CONTACT", "LEGAL_REVIEW", "RESOLVE" }, activities.Select(a => a.Kind));
-        Assert.All(activities.Skip(1), a => Assert.NotNull(a.ActorUserId));
-        Assert.Equal(new[] { evidence }, activities[2].EvidenceFileIds);
-        Assert.Equal(InstallmentStatuses.Due, (await InstallmentAsync(ctx, flow.ContractId, 2)).Status);
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
-    }
-
-    [Fact]
-    public async Task LATE_balance_is_accepted_flagged_late_and_closes_the_open_case_automatically()
+    public async Task LATE_balance_is_accepted_and_flagged_late_after_the_overdue_notice()
     {
         await using var ctx = InstallationWorkflowTestContext.Create();
         var (flow, due) = await BalanceDueAsync(ctx);
         ctx.Clock.Now = due.AddDays(2);
-        await ctx.Ledger().SweepOverdueAsync(50, None);
+        Assert.Equal(1, await ctx.Ledger().SweepOverdueAsync(50, None));
         await PayCashAsync(ctx, flow, 2, InstallmentPayer.Customer);
 
         var balance = await InstallmentAsync(ctx, flow.ContractId, 2);
         Assert.Equal((InstallmentStatuses.Paid, true), (balance.Status, balance.PaidLate));
-        var collectionCase = await ctx.Db.ContractCollectionCases.AsNoTracking().SingleAsync();
-        Assert.Equal((CollectionCaseStatuses.Resolved, "PAID"), (collectionCase.Status, collectionCase.Resolution));
+        Assert.NotNull(balance.OverdueNotifiedAt);                     // the notice stays as history
         var view = await StaffViewAsync(ctx, flow.ContractId);
         Assert.Equal((ContractStatuses.Paid, PaymentPlanStages.FullyPaid, false), (view.Status, view.PaymentPlan!.Stage, view.PaymentPlan.Overdue));
         Assert.Contains(view.Events!, e => e.EventType == "BALANCE_PAID" && e.Detail!.Contains("LATE"));

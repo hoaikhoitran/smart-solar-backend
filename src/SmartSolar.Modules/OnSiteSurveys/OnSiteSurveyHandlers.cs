@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using SmartSolar.Modules.Common.Notifications;
 using SmartSolar.Modules.Common.Persistence;
 using SmartSolar.Modules.Common.Results;
 using SmartSolar.Modules.Files;
@@ -215,10 +216,20 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The appointment is no longer accepted or assigned to you.");
             if (!await unitOfWork.TryCompleteSurveyRequestAsync(report.SurveyRequestId, token))
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The survey request is not in the Scheduled state.");
+            // A failed survey is told to the customer in the same transaction (persisted result + one notification; a repeated completion returns early).
+            await NotifyNotFeasibleAsync(report, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         // Since 2026-11-17 no quotation is generated here: the technician builds it as a cart (POST /api/technician/survey-requests/{id}/quotation).
         return completed;
+    }
+
+    private async Task NotifyNotFeasibleAsync(OnSiteSurveyReport report, DateTimeOffset now, CancellationToken token)
+    {
+        if (report.InstallationFeasibility != OnSiteSurveyVocabulary.NotFeasible) return;
+        if (await unitOfWork.GetSurveyRequestCustomerUserIdAsync(report.SurveyRequestId, token) is not { } customer) return;
+        var failed = OnSiteSurveyVocabulary.FailedCriteria(report.FireSafetySuitability, report.StructuralSuitability, report.ElectricalSuitability);
+        unitOfWork.AddNotification(customer, CustomerNotificationTypes.SurveyNotFeasible, OnSiteSurveyVocabulary.NotFeasibleMessage(failed, report.FeasibilityReasons), now);
     }
 
     /// <summary>Correction after completion: changed fields are applied, the previous values are recorded and Version is incremented.</summary>
@@ -286,8 +297,11 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
                     AddedAt = now, AmendmentId = amendment.Id,
                 });
             }
+            var feasibilityBefore = report.InstallationFeasibility;
             ApplyData(report, merged);
             report.Version++;
+            // An amendment that turns the result NOT_FEASIBLE informs the customer once (never for an unchanged NOT_FEASIBLE result).
+            if (feasibilityBefore != OnSiteSurveyVocabulary.NotFeasible) await NotifyNotFeasibleAsync(report, now, token);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         if (!amended.Succeeded) return amended;
@@ -418,17 +432,26 @@ public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, Fil
     }
 
     /// <summary>Amendment fields: a non-null value replaces the current one; null keeps it.</summary>
-    private static OnSiteSurveyData Merge(OnSiteSurveyData current, OnSiteSurveyData changes) => new(
-        changes.RoofType ?? current.RoofType, changes.RoofMaterial ?? current.RoofMaterial, changes.RoofLengthM ?? current.RoofLengthM,
-        changes.RoofWidthM ?? current.RoofWidthM, changes.UsableAreaM2 ?? current.UsableAreaM2, changes.TiltDegree ?? current.TiltDegree,
-        changes.AzimuthDegree ?? current.AzimuthDegree, changes.RoofCondition ?? current.RoofCondition,
-        changes.ElectricalCabinetNotes ?? current.ElectricalCabinetNotes, changes.ElectricalConnectionNotes ?? current.ElectricalConnectionNotes,
-        changes.InstallationFeasibility /* derived again from the criteria, never carried over */, changes.ProposedInverterLocation ?? current.ProposedInverterLocation,
-        changes.ProposedPanelLayoutNotes ?? current.ProposedPanelLayoutNotes, changes.MeasuredLatitude ?? current.MeasuredLatitude,
-        changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
-        changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
-        changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
-        changes.FeasibilityReasons ?? current.FeasibilityReasons, changes.FireSafetySuitability ?? current.FireSafetySuitability);
+    private static OnSiteSurveyData Merge(OnSiteSurveyData current, OnSiteSurveyData changes)
+    {
+        var merged = new OnSiteSurveyData(
+            changes.RoofType ?? current.RoofType, changes.RoofMaterial ?? current.RoofMaterial, changes.RoofLengthM ?? current.RoofLengthM,
+            changes.RoofWidthM ?? current.RoofWidthM, changes.UsableAreaM2 ?? current.UsableAreaM2, changes.TiltDegree ?? current.TiltDegree,
+            changes.AzimuthDegree ?? current.AzimuthDegree, changes.RoofCondition ?? current.RoofCondition,
+            changes.ElectricalCabinetNotes ?? current.ElectricalCabinetNotes, changes.ElectricalConnectionNotes ?? current.ElectricalConnectionNotes,
+            null, changes.ProposedInverterLocation ?? current.ProposedInverterLocation,
+            changes.ProposedPanelLayoutNotes ?? current.ProposedPanelLayoutNotes, changes.MeasuredLatitude ?? current.MeasuredLatitude,
+            changes.MeasuredLongitude ?? current.MeasuredLongitude, changes.Notes ?? current.Notes, null, null,
+            changes.StructuralSuitability ?? current.StructuralSuitability, changes.StructuralAssessmentNotes ?? current.StructuralAssessmentNotes,
+            changes.ElectricalSuitability ?? current.ElectricalSuitability, changes.SafetyRequirements ?? current.SafetyRequirements,
+            changes.FeasibilityReasons ?? current.FeasibilityReasons, changes.FireSafetySuitability ?? current.FireSafetySuitability);
+        // The conclusion is never carried over: it is derived again from the merged criteria, exactly as ApplyData stores it. (Passing the
+        // amendment's own null through made every amendment look like a change "FEASIBLE -> null", so an empty amendment created a version.)
+        return merged with
+        {
+            InstallationFeasibility = OnSiteSurveyVocabulary.DeriveFeasibility(merged.FireSafetySuitability, merged.StructuralSuitability, merged.ElectricalSuitability),
+        };
+    }
 
     private static Dictionary<string, object?> Diff(OnSiteSurveyData before, OnSiteSurveyData after)
     {

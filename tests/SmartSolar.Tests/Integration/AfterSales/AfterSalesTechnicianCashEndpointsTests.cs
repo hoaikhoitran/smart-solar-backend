@@ -23,7 +23,6 @@ public sealed class AfterSalesTechnicianCashEndpointsTests
         ["RateLimiting:InstallationWrite:PermitLimit"] = "1000", ["RateLimiting:InstallationRead:PermitLimit"] = "1000",
         ["RateLimiting:QuotationWrite:PermitLimit"] = "1000", ["RateLimiting:ContractRead:PermitLimit"] = "1000", ["RateLimiting:ContractWrite:PermitLimit"] = "1000",
         ["RateLimiting:PaymentCreate:PermitLimit"] = "1000", ["RateLimiting:PaymentStatus:PermitLimit"] = "1000", ["RateLimiting:FilesWrite:PermitLimit"] = "1000",
-        ["RateLimiting:RetiredEndpoint:PermitLimit"] = "1000",
         ["Payments:ReconciliationWorkerEnabled"] = "false", ["Installation:ScheduleWorkerEnabled"] = "false", ["AfterSales:WorkerEnabled"] = "false",
     };
 
@@ -80,12 +79,12 @@ public sealed class AfterSalesTechnicianCashEndpointsTests
         var customerPayment = await DataOf(await customer.GetAsync($"/api/customers/me/after-sales/payments/{attemptId}"));
         Assert.Equal(("PAID", JsonValueKind.Null), (customerPayment.GetProperty("status").GetString(), customerPayment.GetProperty("confirmedByUserId").ValueKind));
 
-        // Retired receipt routes: 410 with the replacement; the queue stays readable (empty history here).
+        // The receipt routes and the receipt queue were removed on 2026-12-13: not served any more.
         var retired = await technician.PostAsJsonAsync($"{route}/payment/cash-receipt", new { paymentAttemptId = attemptId, receiptNumber = "PT-X" });
-        await AssertFailureAsync(retired, HttpStatusCode.Gone, "ENDPOINT_RETIRED");
+        await AssertFailureAsync(retired, HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
         foreach (var action in new[] { "accept", "reject" })
             await AssertFailureAsync(await sales.PostAsJsonAsync($"/api/manager/payments/cash-receipts/{Guid.NewGuid()}/{action}", new { revision = 1, reason = "x" }),
-                HttpStatusCode.Gone, "ENDPOINT_RETIRED");
-        Assert.Equal(0, (await DataOf(await sales.GetAsync("/api/manager/payments/cash-receipts"))).GetProperty("items").GetArrayLength());
+                HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
+        Assert.Equal(HttpStatusCode.NotFound, (await sales.GetAsync("/api/manager/payments/cash-receipts")).StatusCode);
     }
 }

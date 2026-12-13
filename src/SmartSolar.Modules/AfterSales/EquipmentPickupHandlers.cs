@@ -41,6 +41,15 @@ public sealed record ReplacementApprovalInput(string? Manufacturer, string? Mode
 /// </summary>
 public sealed record ReturnBookingInput(IReadOnlyList<Guid>? PickupItemIds, DateTimeOffset? PreferredStartsAt, string? Note);
 
+/// <summary>
+/// The paid replacement purchase opened from the equipment-return visit (2026-12-13): a REPLACEMENT_PURCHASE survey request with the technician's on-site
+/// survey appointment. Next steps are the existing Flow 2 endpoints with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: on-site survey
+/// (start → save → complete with the three criteria), quotation cart → issue → customer's on-site decision (AGREED creates the new contract), contract
+/// finalization, customer signature, Manager countersignature, 30% deposit, installation, acceptance, 70% balance.
+/// </summary>
+public sealed record ReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginPickupItemId,
+    Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId);
+
 /// <summary>Identifies one physical unit of a count-based lot: its real serial read on the device, with a device photo and a serial-label photo.</summary>
 public sealed record DeviceIdentificationInput(Guid LotAssetId, string? SerialNumber, Guid? DevicePhotoFileId, Guid? SerialLabelPhotoFileId);
 
@@ -360,6 +369,83 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
         if (mismatch is { } m) await RecordMismatchAsync(m.RequestId, technicianUserId, m.Detail, cancellationToken);
         return result.Succeeded ? await ReceiptViewAsync(receiptId, forStaff: false, cancellationToken) : result.As<PickupReceiptView>();
     }
+
+    /// <summary>
+    /// Technician, during their own started return visit of the request: the customer agreed to BUY a new device to replace one that could not be repaired
+    /// and is being (or was) returned unrepaired. Opens the new commercial transaction as the existing Flow 2 — a REPLACEMENT_PURCHASE survey request for
+    /// the same site, linked to the original request and pickup item, with an on-site survey appointment accepted by this technician for now (no customer
+    /// re-booking: the technician is on site). Nothing is copied from the earlier survey: the technician completes the required assessment (three criteria,
+    /// photos, bill of materials) through the existing on-site survey endpoints. The original contract, its quantity, warranty and payments are never
+    /// changed; the new device belongs to the new contract. Idempotent: an open replacement purchase of the device is returned (one per device; a declined /
+    /// withdrawn one can be followed by a new one). A free warranty replacement is never sold this way.
+    /// </summary>
+    public async Task<OperationResult<ReplacementPurchaseView>> StartReplacementPurchaseAsync(Guid technicianUserId, Guid visitId, Guid pickupItemId,
+        CancellationToken cancellationToken)
+    {
+        ReplacementPurchaseView? view = null;
+        var result = await RunAsync(async token =>
+        {
+            var (visit, request, problem) = await OpenVisitAsync(technicianUserId, visitId, token);
+            if (problem is not null) return problem;
+            var item = await data.FindPickupItemAsync(pickupItemId, false, token);
+            var receipt = item is null ? null : await data.FindPickupReceiptAsync(item.ReceiptId, false, token);
+            if (item is null || receipt is null || receipt.RequestId != request!.Id || receipt.Status != PickupReceiptStatuses.Confirmed)
+                return NotFound(AfterSalesErrorCodes.PickupItemNotFound, "Pickup item was not found.");
+            var installation = await data.GetInstallationAsync(request.ProjectId, token);
+            if (installation is null) return Bad("The request has no installation.");
+            if ((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.SurveyRequestStatus is not ("Cancelled" or "Closed")) is { } open)
+            {
+                view = new ReplacementPurchaseView(open.SurveyRequestId, open.AppointmentId ?? Guid.Empty, false, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber,
+                    installation.ContractId, request.PropertySiteId);
+                return OperationResult<bool>.Fail(Noop, "already open");
+            }
+            // Only for a device that could not be repaired and goes back unrepaired (the existing unrepaired-return workflow); a free warranty replacement or
+            // a replacement already approved / paid in the previous flow is never sold again.
+            if (item.RepairOutcome != OffSiteRepairOutcomes.NotRepaired || item.UnrepairedReturnAuthorizedAt is null || item.ReplacementSerialNumber is not null)
+                return Bad("A replacement is sold only for a device that could not be repaired and is returned unrepaired (authorize the unrepaired return first).");
+            if (item.Status is not (PickupItemStatuses.UnderRepair or PickupItemStatuses.Returned))
+                return Bad("The pickup of this device is not active.");
+            if (item.ReplacementServiceItemId is { } legacyId
+                && (await data.ListItemsAsync(request.Id, false, token)).FirstOrDefault(i => i.Id == legacyId) is { Status: ItemStatuses.Authorized or ItemStatuses.Done })
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementPurchaseExists,
+                    "A replacement of this device was already agreed and paid in the previous replacement flow: it is completed there, not sold again.");
+
+            var now = time.GetUtcNow();
+            var surveyRequest = new PreSurvey.Entities.SurveyRequest
+            {
+                Id = Guid.NewGuid(), PreSurveyId = null, PropertySiteId = request.PropertySiteId, Source = PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase,
+                Status = PreSurvey.Enums.SurveyRequestStatus.Scheduled, SubmittedAt = now, AssignedAt = now, ScheduledAt = now,
+                OriginServiceRequestId = request.Id, OriginPickupItemId = item.Id,
+            };
+            data.Add(surveyRequest);
+            await data.SaveChangesAsync(token);   // the open-purchase unique index decides a concurrent second request before the appointment is written
+            var appointment = new Scheduling.Entities.TechnicianAppointment
+            {
+                Id = Guid.NewGuid(), AppointmentType = Scheduling.Constants.AppointmentTypes.PreSurvey, SurveyRequestId = surveyRequest.Id,
+                PropertySiteId = request.PropertySiteId, OperationalZoneId = installation.OperationalZoneId, StartsAt = now, EndsAt = now.AddMinutes(ReplacementSurveyMinutes),
+                ReservedTechnicianUserId = technicianUserId, AssignedTechnicianUserId = technicianUserId, Status = Scheduling.Constants.AppointmentStatuses.Accepted,
+                AssignmentSource = Scheduling.Constants.AssignmentSources.SelfAccepted, CustomerNote = Text.Trim($"Mua thiết bị thay thế cho {item.OriginalSerialNumber} ({request.RequestNumber})", 1000),
+                BookedByUserId = technicianUserId, BookedAt = now, AcceptedAt = now, AssignedAt = now, CreatedAt = now, UpdatedAt = now,
+            };
+            data.Add(appointment);
+            Touch(request, now);
+            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
+                $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber} — new purchase survey request {surveyRequest.Id} (new contract; original contract {installation.ContractId} unchanged)", now);
+            AfterSalesHistory.Record(data, EventSubjects.Asset, item.AssetId, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
+                $"survey request {surveyRequest.Id} (paid replacement under a new contract)", now);
+            view = new ReplacementPurchaseView(surveyRequest.Id, appointment.Id, true, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber, installation.ContractId,
+                request.PropertySiteId);
+            return OperationResult<bool>.Ok(true);
+        }, cancellationToken);
+        if (result.Succeeded || result.ErrorCode == Noop) return OperationResult<ReplacementPurchaseView>.Ok(view!);
+        if (result.ErrorCode == AfterSalesErrorCodes.ReplacementPurchaseRace)
+            // A concurrent request opened it first: return that one.
+            return await StartReplacementPurchaseAsync(technicianUserId, visitId, pickupItemId, cancellationToken);
+        return result.As<ReplacementPurchaseView>();
+    }
+
+    /// <summary>Length of the on-site survey appointment opened during the return visit (the survey itself ends when the technician completes it).</summary>
+    private const int ReplacementSurveyMinutes = 60;
 
     // ================================================================== customer
 
@@ -843,56 +929,15 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
 
     /// <summary>Whether the item's contractual remedy includes a replacement (legacy items: the existing warranty rule applies).</summary>
     /// <summary>
-    /// Manager: the repair failed and the device is not eligible for a free replacement — proposes a replacement as a supplementary REPLACEMENT item of the same
-    /// device (same fault code, re-evaluated). It follows the normal decision → quotation → customer agreement → verified payment path; the earlier (failed) item
-    /// and its settled payment are untouched (no double charge). The replacement device is approved only once that item is paid. A purchased replacement keeps
-    /// the purchased-device warranty rules (its own product policy), never the free manufacturer replacement.
+    /// Retired (2026-12-13): a replacement the customer buys is a NEW installation contract opened from the return visit
+    /// (<see cref="StartReplacementPurchaseAsync"/> → Flow 2 with its own 30/70 plan), never a chargeable after-sales item, so the same device is never sold
+    /// through two competing workflows. Proposals created before stay valid: their quotation, payment and the PURCHASED approval
+    /// (<see cref="ApproveReplacementAsync"/>) are unchanged, and a paid one is completed there.
     /// </summary>
-    public async Task<OperationResult<PickupReceiptView>> ProposeChargeableReplacementAsync(Guid managerUserId, Guid pickupItemId, string? reason, CancellationToken cancellationToken)
-    {
-        if (await RoleProblemAsync(managerUserId, RoleCodes.Manager, cancellationToken) is { } forbidden) return forbidden.As<PickupReceiptView>();
-        var text = Text.Trim(reason, 1000);
-        if (text is null) return OperationResult<PickupReceiptView>.Fail(AfterSalesErrorCodes.ReasonRequired, "Explain the proposed replacement.");
-        Guid receiptId = Guid.Empty;
-        var result = await RunAsync(async token =>
-        {
-            var (item, receipt, request, problem) = await OffSiteItemAsync(pickupItemId, token);
-            if (problem is not null) return problem;
-            receiptId = receipt!.Id;
-            if (item!.RepairOutcome != OffSiteRepairOutcomes.NotRepaired) return Bad("A replacement is proposed only after the repair was recorded as failed.");
-            if (item.ReplacementServiceItemId is not null || item.ReplacementSerialNumber is not null || item.UnrepairedReturnAuthorizedAt is not null)
-                return Bad("A replacement or an unrepaired return was already decided for this device.");
-            var items = await data.ListItemsAsync(request!.Id, true, token);
-            var original = items.First(i => i.Id == item.ServiceItemId);
-            if ((await FreeReplacementAsync(request, original, token)).Entitled)
-                return Bad("The device is entitled to a free replacement under its contract: approve the replacement device without charge instead.");
-            var now = time.GetUtcNow();
-            var proposal = new ServiceItem
-            {
-                Id = Guid.NewGuid(), RequestId = request.Id, AssetId = item.AssetId, Description = Text.Trim($"Thay thế thiết bị {item.OriginalSerialNumber} (sửa ngoài thất bại)", 500)!,
-                Diagnosis = Text.Trim($"{original.Diagnosis}\n\nRepair failed ({receipt.ReceiptNumber}): {text}", 2000)!, Coverage = ItemCoverages.Pending,
-                Status = ItemStatuses.Open, IsSupplementary = true, FaultId = original.FaultId, FaultCode = original.FaultCode, ObservedCondition = original.ObservedCondition,
-                DiagnosedCause = original.DiagnosedCause, DiagnosisState = original.DiagnosisState is null ? null : DiagnosisStates.Classified,
-                RepairMethod = RepairMethods.Replacement, ReportedByUserId = managerUserId, CreatedAt = now, UpdatedAt = now,
-            };
-            if (diagnosis is not null && proposal.FaultId is { } faultId && await diagnosis.ReevaluateAsync(request, proposal, token) is { } evaluationProblem)
-                return evaluationProblem;
-            data.Add(proposal);
-            item.ReplacementServiceItemId = proposal.Id;
-            item.UpdatedAt = now;
-            receipt.UpdatedAt = now;
-            receipt.Revision++;
-            if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
-                AfterSalesWorkflow.Move(data, request, ServiceRequestStatuses.AwaitingDecision, managerUserId, "chargeable replacement proposed after a failed repair", now);
-            else Touch(request, now);
-            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "CHARGEABLE_REPLACEMENT_PROPOSED", managerUserId,
-                $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber}; item {proposal.Id}; {text}", now);
-            AfterSalesHistory.Notify(data, request.CustomerUserId, "REPLACEMENT_PROPOSED",
-                $"{request.RequestNumber}: thiết bị {item.OriginalSerialNumber} không sửa được và không thuộc phạm vi thay thế bảo hành; SmartSolar sẽ gửi báo giá thay thế để bạn quyết định.", now, request.Id);
-            return OperationResult<bool>.Ok(true);
-        }, cancellationToken);
-        return result.Succeeded ? await ReceiptViewAsync(receiptId, forStaff: true, cancellationToken) : result.As<PickupReceiptView>();
-    }
+    public Task<OperationResult<PickupReceiptView>> ProposeChargeableReplacementAsync(Guid managerUserId, Guid pickupItemId, string? reason, CancellationToken cancellationToken)
+        => Task.FromResult(OperationResult<PickupReceiptView>.Fail(AfterSalesErrorCodes.ChargeableReplacementRetired,
+            "A replacement the customer buys is a new contract: during the return visit the technician opens it with "
+            + "POST /api/technicians/me/after-sales/visits/{visitId}/pickup-items/{pickupItemId}/replacement-purchase."));
 
     /// <summary>
     /// Manager: the device could not be repaired, is not replaced free of charge and the customer does not buy a replacement — authorizes returning the original
@@ -1126,11 +1171,18 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
         catch (PersistenceConflictException ex) when (ex.Kind == PersistenceConflictException.UniqueViolation)
         {
             var constraint = ex.Constraint ?? "";
+            if (constraint.Contains("open_replacement_purchase", StringComparison.OrdinalIgnoreCase))
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementPurchaseRace, "A replacement purchase of this device was opened meanwhile.");
             if (constraint.Contains("active_asset", StringComparison.OrdinalIgnoreCase) || constraint.Contains("equipment_pickup_item.asset_id", StringComparison.OrdinalIgnoreCase))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentAlreadyOffSite, "A device of this pickup is already in an active off-site repair.");
             if (constraint.Contains("serial", StringComparison.OrdinalIgnoreCase) || constraint.Contains("installed_asset", StringComparison.OrdinalIgnoreCase))
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.DuplicateSerial, "This serial number is already registered or approved.");
             return OperationResult<bool>.Fail(AfterSalesErrorCodes.ValidationFailed, "A photo or a receipt number is already used. Reload and try again.");
+        }
+        catch (PersistenceConflictException ex) when (ex.Kind == PersistenceConflictException.ExclusionViolation)
+        {
+            return OperationResult<bool>.Fail(AfterSalesErrorCodes.TechnicianConflict,
+                "You have another survey appointment in this hour: finish or reschedule it, or let the customer book the survey normally.");
         }
         catch (PersistenceConflictException)
         {

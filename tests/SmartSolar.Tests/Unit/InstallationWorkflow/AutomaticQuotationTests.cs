@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SmartSolar.Modules.Catalog.Enums;
+using SmartSolar.Modules.Common.Results;
 using SmartSolar.Modules.OnSiteSurveys;
 using SmartSolar.Modules.Quotations;
 using SmartSolar.Tests.TestSupport;
@@ -121,7 +122,6 @@ public sealed class AutomaticQuotationTests
     }
 
     [Theory]
-    [InlineData("FEASIBLE_WITH_CONDITIONS", AutomaticQuotationOutcomes.PendingSalesReview, 1)]
     [InlineData("NOT_FEASIBLE", AutomaticQuotationOutcomes.NotFeasible, 0)]
     public async Task Feasibility_decides_whether_an_installation_quotation_can_be_issued(string feasibility, string outcome, int quotations)
     {

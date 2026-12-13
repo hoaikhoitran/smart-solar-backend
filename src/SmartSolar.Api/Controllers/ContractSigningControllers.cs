@@ -11,7 +11,9 @@ namespace SmartSolar.Api.Controllers;
 
 // Business V3 (2026-12-11): in-app handwritten contract signing, alongside the paper-page flow.
 
-public sealed record SignContractRequest(string? DocumentHash, int? ApprovedRevision, bool AcceptTerms, string? AcceptanceStatementVersion, Guid? SignatureFileId);
+/// <param name="ReviewNote">Manager countersignature only (optional, at most 1000 characters): recorded with the approval in the contract events.</param>
+public sealed record SignContractRequest(string? DocumentHash, int? ApprovedRevision, bool AcceptTerms, string? AcceptanceStatementVersion, Guid? SignatureFileId,
+    string? ReviewNote = null);
 public sealed record SignatoryRequest(Guid UserId, string? Title, string? MandateReference);
 public sealed record SignatoryRevokeRequest(string? Reason);
 public sealed record SigningReasonRequest(string? Reason, int? SigningSession = null);
@@ -23,7 +25,8 @@ public sealed record SigningResetAnswerRequest(bool Confirm, int? SigningSession
 
 internal static class SigningMapping
 {
-    public static SignContractInput Input(SignContractRequest r) => new(r.DocumentHash, r.ApprovedRevision, r.AcceptTerms, r.AcceptanceStatementVersion, r.SignatureFileId);
+    public static SignContractInput Input(SignContractRequest r) => new(r.DocumentHash, r.ApprovedRevision, r.AcceptTerms, r.AcceptanceStatementVersion, r.SignatureFileId,
+        r.ReviewNote);
 }
 
 /// <summary>Customer: read the approved contract (with its warranty schedule) and sign it in the app after the verified deposit.</summary>

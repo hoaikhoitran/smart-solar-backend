@@ -53,7 +53,8 @@ public sealed class GetSurveySlotsHandler(
             return SchedulingResult<SurveySlotsView>.Ok(View(query, coverage.Zone, [], coverage.Status, CoverageMessages.Describe(coverage.Status)));
 
         var technicians = await eligibility.LoadDaysAsync(query.Date, new TechnicianScope(ZoneIds: coverage.ZoneIds), cancellationToken);
-        var windows = calendar.Bookable(calendar.CandidateWindows(query.Date, technicians), query.Date, now, policy.Booking);
+        // Every slot listed here opens a job to technicians: it must leave time for the acceptance deadline (see OpenJobBooking).
+        var windows = calendar.Bookable(calendar.CandidateWindows(query.Date, technicians), query.Date, now, policy.OpenJobBooking);
         var cap = Math.Max(1, options.MaxReportedSlotCapacity);
 
         var slots = new List<SurveySlotView>();
@@ -90,7 +91,7 @@ internal static class SlotGrid
 {
     public static async Task<(AppointmentWindow? Window, string? Code, string? Reason)> ResolveAsync(
         ISchedulingUnitOfWork unitOfWork, TechnicianEligibility eligibility, WorkingCalendar calendar, Guid propertySiteId,
-        DateTimeOffset requested, DateTimeOffset now, CancellationToken cancellationToken, Guid? crossZoneTechnicianId = null)
+        DateTimeOffset requested, DateTimeOffset now, CancellationToken cancellationToken, Guid? crossZoneTechnicianId = null, bool opensJob = true)
     {
         var policy = await eligibility.PolicyAsync(cancellationToken);
         var coverage = await unitOfWork.GetSiteCoverageAsync(propertySiteId, cancellationToken);
@@ -106,7 +107,9 @@ internal static class SlotGrid
         var technicians = await eligibility.LoadDaysAsync(date, scope, cancellationToken);
         var windows = calendar.CandidateWindows(date, technicians);
         if (windows.Count == 0) windows = calendar.CandidateWindows(date);   // explain grid errors even with nobody working
-        return calendar.TryResolveBookable(requested, now, policy.Booking, windows, out var window, out var reason)
+        // A start that may open the job to technicians (PENDING_ACCEPTANCE) needs the acceptance lead too; a start given to a named
+        // technician directly needs only the booking lead.
+        return calendar.TryResolveBookable(requested, now, opensJob ? policy.OpenJobBooking : policy.Booking, windows, out var window, out var reason)
             ? (window, null, null)
             : (null, SchedulingErrorCodes.InvalidBookingTime, reason);
     }
@@ -180,6 +183,13 @@ internal static class Appointments
         var byLead = startsAt.AddMinutes(-policy.AcceptanceMinimumLeadMinutes);
         return byWindow < byLead ? byWindow : byLead;
     }
+
+    /// <summary>False for a PENDING_ACCEPTANCE appointment whose acceptance deadline is at or before <paramref name="now"/>.</summary>
+    public static bool HasFutureDeadline(TechnicianAppointment appointment, DateTimeOffset now)
+        => appointment.Status != AppointmentStatuses.PendingAcceptance || appointment.AcceptanceDeadlineAt is { } d && d > now;
+
+    public static string TooLateMessage(SchedulingPolicySnapshot policy)
+        => $"This start time is too soon: appointments waiting for a technician must start more than {policy.OpenJobBooking.MinimumLeadMinutes} minutes from now. Choose a later time.";
 
     public static bool SameStart(AppointmentSnapshot appointment, DateTimeOffset requested) => appointment.StartsAt == requested.ToUniversalTime();
 
@@ -257,6 +267,9 @@ public sealed class BookSurveyAppointmentHandler(
                         return ApplyResult.Abort(SchedulingErrorCodes.DispatchRequestOpen, OpenDispatchMessage);
 
                     var appointment = Appointments.New(context, window, ctx, command.CustomerUserId, command.Note, policy, ctx.NowUtc);
+                    // Time passed between the slot check and the reservation: never store an open job whose deadline is already due.
+                    if (!Appointments.HasFutureDeadline(appointment, ctx.NowUtc))
+                        return ApplyResult.Abort(SchedulingErrorCodes.InvalidBookingTime, Appointments.TooLateMessage(policy));
                     unitOfWork.AddAppointment(appointment);
                     AppointmentHistory.Record(unitOfWork, appointment, AppointmentEventTypes.Booked, command.CustomerUserId, ctx.NowUtc,
                         newTechnicianUserId: appointment.ReservedTechnicianUserId, newStartsAt: appointment.StartsAt);
@@ -473,6 +486,9 @@ public sealed class AppointmentMover(
                 next.AcceptedAt = old.AcceptedAt;
             }
         }
+        // A moved job that is open again needs a future acceptance deadline (the slot check ran before the reservation).
+        if (!Appointments.HasFutureDeadline(next, ctx.NowUtc))
+            return ApplyResult.Abort(SchedulingErrorCodes.InvalidBookingTime, Appointments.TooLateMessage(await assignments.Eligibility.PolicyAsync(token)));
         unitOfWork.AddAppointment(next);
         old.ReplacedByAppointmentId = next.Id;
 
@@ -692,7 +708,20 @@ public sealed class CustomerSurveyRequestQueries(ISchedulingUnitOfWork unitOfWor
                 TimeZoneInfo.ConvertTime(a.StartsAt, calendar.TimeZone), TimeZoneInfo.ConvertTime(a.EndsAt, calendar.TimeZone), a.Status, a.BookedAt))
             .ToList();
         var policy = await policies.GetAsync(cancellationToken);
-        return SchedulingResult<CustomerSurveyRequestDetailView>.Ok(new CustomerSurveyRequestDetailView(Map(row, policy, time.GetUtcNow()), history));
+        return SchedulingResult<CustomerSurveyRequestDetailView>.Ok(new CustomerSurveyRequestDetailView(Map(row, policy, time.GetUtcNow()), history,
+            Result(await unitOfWork.GetCompletedSurveyResultAsync(surveyRequestId, cancellationToken))));
+    }
+
+    /// <summary>Customer-facing survey result: the explanation is shown only for a NOT_FEASIBLE result (the reason the technician stated for the customer).</summary>
+    private CustomerSurveyResultView? Result(CustomerSurveyResultRow? r)
+    {
+        if (r is null) return null;
+        var failed = OnSiteSurveys.OnSiteSurveyVocabulary.FailedCriteria(r.FireSafetySuitability, r.StructuralSuitability, r.ElectricalSuitability)
+            .Select(f => new CustomerSurveyCriterionView(f.Criterion, f.Label)).ToList();
+        var result = r.Feasibility ?? "";
+        return new CustomerSurveyResultView(result, OnSiteSurveys.OnSiteSurveyVocabulary.FeasibilityLabel(r.Feasibility), failed,
+            result == OnSiteSurveys.OnSiteSurveyVocabulary.NotFeasible ? r.FeasibilityReasons : null,
+            TimeZoneInfo.ConvertTime(r.CompletedAt, calendar.TimeZone), r.Version);
     }
 
     private CustomerSurveyRequestView Map(CustomerSurveyRequestRow r, SchedulingPolicySnapshot policy, DateTimeOffset now) => new(

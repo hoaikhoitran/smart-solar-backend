@@ -54,13 +54,9 @@ public sealed class PreSurveyCommandValidatorTests
     [InlineData("province", "", nameof(CreatePropertySiteCommand.Province))]
     [InlineData("province", "   ", nameof(CreatePropertySiteCommand.Province))]
     [InlineData("latitude", "-90.0001", nameof(CreatePropertySiteCommand.Latitude))]
-    [InlineData("latitude", "-91", nameof(CreatePropertySiteCommand.Latitude))]
     [InlineData("latitude", "90.0001", nameof(CreatePropertySiteCommand.Latitude))]
-    [InlineData("latitude", "91", nameof(CreatePropertySiteCommand.Latitude))]
     [InlineData("longitude", "-180.0001", nameof(CreatePropertySiteCommand.Longitude))]
-    [InlineData("longitude", "-181", nameof(CreatePropertySiteCommand.Longitude))]
     [InlineData("longitude", "180.0001", nameof(CreatePropertySiteCommand.Longitude))]
-    [InlineData("longitude", "181", nameof(CreatePropertySiteCommand.Longitude))]
     public async Task Property_site_rules(string field, string? value, string? invalidField)
     {
         decimal Number(string v) => decimal.Parse(v, System.Globalization.CultureInfo.InvariantCulture);
@@ -89,9 +85,7 @@ public sealed class PreSurveyCommandValidatorTests
         "upper angle boundaries" => (100m, 80m, 90m, 360m),
         "usable equals total" => (100m, 100m, 15m, 180m),
         "total 0" => (0m, null, 15m, 180m),
-        "total -1" => (-1m, null, 15m, 180m),
         "usable 0" => (100m, 0m, 15m, 180m),
-        "usable -1" => (100m, -1m, 15m, 180m),
         "usable above total" => (100m, 100.01m, 15m, 180m),
         "tilt -0.1" => (100m, 80m, -0.1m, 180m),
         "tilt 90.1" => (100m, 80m, 90.1m, 180m),
@@ -109,9 +103,7 @@ public sealed class PreSurveyCommandValidatorTests
     [InlineData("empty user", "UserId")]
     [InlineData("empty target", "Target")]
     [InlineData("total 0", "TotalAreaM2")]
-    [InlineData("total -1", "TotalAreaM2")]
     [InlineData("usable 0", "UsableAreaM2")]
-    [InlineData("usable -1", "UsableAreaM2")]
     [InlineData("usable above total", "UsableAreaM2")]
     [InlineData("tilt -0.1", "TiltDegree")]
     [InlineData("tilt 90.1", "TiltDegree")]

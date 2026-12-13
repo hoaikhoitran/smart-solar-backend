@@ -180,6 +180,8 @@ public sealed class CustomerAfterSalesController(
 
     /// <summary>Buys packages (optionally together with the signed contract payment) and returns the PayOS checkout.</summary>
     [HttpPost("purchases")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PurchaseView>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PackageDisclosureView>), StatusCodes.Status409Conflict)]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
 
     public async Task<IActionResult> Purchase(
@@ -191,7 +193,6 @@ public sealed class CustomerAfterSalesController(
                     user,
                     new PurchaseInput(
                     body.ContractId,
-                    body.MaintenancePackageId,
                     body.DisasterPackageId,
                     body.IncludeContract,
                     body.PaymentMethod,
@@ -201,7 +202,9 @@ public sealed class CustomerAfterSalesController(
                             t.AssetId, t.Units))
                         .ToList(),
                     body.RenewsSubscriptionId,
-                    body.WarrantyExtensionPackageId),
+                    body.WarrantyExtensionPackageId,
+                    body.OffSiteDisclosureToken,
+                    body.OffSiteDisclosureAcknowledged),
                 cancellationToken),
             StatusCodes.Status201Created)
         : UnauthorizedFailure();
@@ -212,9 +215,32 @@ public sealed class CustomerAfterSalesController(
     /// still be bought, renewable per-panel terms and the active PER_PANEL packages. The FE uses it instead of guessing quantities.
     /// </summary>
     [HttpGet("contracts/{contractId:guid}/panel-coverage")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PanelEligibilityView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> PanelCoverage(Guid contractId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await coverage.EligibilityAsync(user, contractId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>The off-site disclosure of the selected panels (devices collected for repair): what the customer must read before covering them.</summary>
+    [HttpPost("contracts/{contractId:guid}/package-disclosures")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PackageDisclosureView>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
+    public async Task<IActionResult> PackageDisclosure(Guid contractId, [FromBody] PackageDisclosureRequest body, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await coverage.DisclosureAsync(user, contractId, body.AssetIds, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>Acknowledges the disclosure of exactly these panels (single use, 24 h): used by your purchase or a technician-assisted order.</summary>
+    [HttpPost("contracts/{contractId:guid}/package-disclosures/acknowledgements")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PackageDisclosureAcknowledgementView>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PackageDisclosureView>), StatusCodes.Status409Conflict)]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> AcknowledgePackageDisclosure(Guid contractId, [FromBody] PackageDisclosureAcknowledgementRequest body,
+        CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await coverage.AcknowledgeAsync(user, contractId, body.AssetIds, body.DisclosureToken, body.Acknowledged, cancellationToken),
+                StatusCodes.Status201Created)
+            : UnauthorizedFailure();
 
     [HttpGet("subscriptions")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
@@ -232,14 +258,6 @@ public sealed class CustomerAfterSalesController(
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
     public async Task<IActionResult> CancelSubscription(Guid subscriptionId, [FromBody] ReasonRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await packages.RequestCancellationAsync(user, subscriptionId, body.Reason, cancellationToken)) : UnauthorizedFailure();
-
-    /// <summary>Books an included maintenance visit for a preferred time (a request; a Manager plans the technician).</summary>
-    [HttpPost("maintenance/{entitlementId:guid}/book")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> Book(Guid entitlementId, [FromBody] PreferredTimeRequest body, CancellationToken cancellationToken)
-        => CurrentUserId() is { } user
-            ? Respond(await requests.BookMaintenanceAsync(user, entitlementId, body.PreferredStartsAt, body.Note, cancellationToken), StatusCodes.Status201Created)
-            : UnauthorizedFailure();
 
     [HttpGet("notifications")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
@@ -309,7 +327,7 @@ public sealed class TechnicianAfterSalesQuotationsController(ServiceQuotationHan
 [Route("api/technicians/me/after-sales/quotations")]
 [Authorize(Roles = RoleCodes.Technician)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandlers quotations, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
+public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandlers quotations) : OperationResultControllerBase
 {
     /// <summary>
     /// Business V4: confirms the cash you received for the quotation's open CASH payment (you must have a live visit on the request). The quotation becomes
@@ -324,27 +342,6 @@ public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandler
         if (request.PaymentAttemptId is not { } attemptId) return Invalid("paymentAttemptId", "'paymentAttemptId' is required.");
         if (request.Amount is null) return Invalid("amount", "'amount' is required.");
         return Respond(await quotations.ConfirmCashOnSiteAsync(user, quotationId, attemptId, request.ToInput(), cancellationToken));
-    }
-
-    /// <summary>Retired (Business V4): use <c>…/payment/cash/confirm</c>.</summary>
-    [HttpPost("{quotationId:guid}/payment/cash-receipt")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult SubmitCashReceipt(Guid quotationId)
-        => RetiredCashReceipt("Technician: POST /api/technicians/me/after-sales/quotations/{quotationId}/payment/cash/confirm");
-
-    /// <summary>Short-lived URL of the photo of one of this quotation's receipts (<c>disposition</c> inline | attachment); <c>Cache-Control: no-store</c>.</summary>
-    [HttpGet("{quotationId:guid}/payment/cash-receipts/{receiptId:guid}/evidence/url")]
-    [ProducesResponseType(typeof(Contracts.ApiResponse<SmartSolar.Modules.Files.AttachedFileUrlView>), StatusCodes.Status200OK)]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid quotationId, Guid receiptId, [FromQuery] string? disposition, CancellationToken cancellationToken)
-    {
-        NoStore();
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
-        var receipt = await quotations.FindCashReceiptForTechnicianAsync(user, quotationId, receiptId, cancellationToken);
-        if (!receipt.Succeeded) return Respond(receipt);
-        return Respond(await evidenceUrls.CashReceiptAsync(receipt.Value!, parsed, cancellationToken));
     }
 
     [HttpPost("{quotationId:guid}/on-site-decision")]
@@ -378,32 +375,18 @@ public sealed class TechnicianAfterSalesOnSiteController(ServiceQuotationHandler
 [Route("api/technicians/me/after-sales/projects/{projectId:guid}/package-payments")]
 [Authorize(Roles = RoleCodes.Technician)]
 [RequireFeature(FeatureOptions.InstallationWorkflow)]
-public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers packages, AfterSalesEvidenceUrlHandlers evidenceUrls) : OperationResultControllerBase
+public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers packages) : OperationResultControllerBase
 {
     [HttpGet]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> List(Guid projectId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await packages.ListCashPackagePaymentsAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
 
-    /// <summary>One order (any state) with the latest receipt, its revision / review reason and every earlier submission.</summary>
+    /// <summary>One order (any state) and its payment state.</summary>
     [HttpGet("{attemptId:guid}")]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> Get(Guid projectId, Guid attemptId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await packages.GetPackagePaymentForTechnicianAsync(user, projectId, attemptId, cancellationToken)) : UnauthorizedFailure();
-
-    /// <summary>Short-lived URL of the photo of one of this order's receipts (<c>disposition</c> inline | attachment); <c>Cache-Control: no-store</c>.</summary>
-    [HttpGet("{attemptId:guid}/cash-receipts/{receiptId:guid}/evidence/url")]
-    [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
-    public async Task<IActionResult> CashReceiptEvidenceUrl(Guid projectId, Guid attemptId, Guid receiptId, [FromQuery] string? disposition,
-        CancellationToken cancellationToken)
-    {
-        NoStore();
-        if (CurrentUserId() is not { } user) return UnauthorizedFailure();
-        if (ParseDisposition(disposition) is not { } parsed) return Invalid("disposition", "'disposition' must be inline or attachment.");
-        var receipt = await packages.FindPackageCashReceiptForTechnicianAsync(user, projectId, attemptId, receiptId, cancellationToken);
-        if (!receipt.Succeeded) return Respond(receipt);
-        return Respond(await evidenceUrls.CashReceiptAsync(receipt.Value!, parsed, cancellationToken));
-    }
 
     /// <summary>
     /// Business V4: confirms the cash you received for this package-only CASH order (you must be the installation's technician). The subscriptions are paid and
@@ -419,13 +402,6 @@ public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers p
         if (request.Amount is null) return Invalid("amount", "'amount' is required.");
         return Respond(await packages.ConfirmPackageCashAsync(user, projectId, attemptId, request.ToInput(), cancellationToken));
     }
-
-    /// <summary>Retired (Business V4): use <c>…/{attemptId}/cash/confirm</c>.</summary>
-    [HttpPost("{attemptId:guid}/cash-receipt")]
-    [ProducesResponseType(StatusCodes.Status410Gone)]
-    [EnableRateLimiting(RateLimitingExtensions.RetiredEndpointPolicy)]
-    public IActionResult SubmitCashReceipt(Guid projectId, Guid attemptId)
-        => RetiredCashReceipt("Technician: POST /api/technicians/me/after-sales/projects/{projectId}/package-payments/{attemptId}/cash/confirm");
 }
 
 /// <summary>
@@ -439,15 +415,18 @@ public sealed class TechnicianPackagePaymentsController(ServicePackageHandlers p
 public sealed class TechnicianPackageOrdersController(ServicePackageHandlers packages, PanelCoverageService coverage) : OperationResultControllerBase
 {
     [HttpGet("panel-coverage")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PanelEligibilityView>), StatusCodes.Status200OK)]
     [EnableRateLimiting(RateLimitingExtensions.InstallationReadPolicy)]
     public async Task<IActionResult> PanelCoverage(Guid projectId, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await coverage.TechnicianEligibilityAsync(user, projectId, cancellationToken)) : UnauthorizedFailure();
 
     [HttpPost("package-orders")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PurchaseView>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<PackageDisclosureView>), StatusCodes.Status409Conflict)]
     [EnableRateLimiting(RateLimitingExtensions.PaymentCreatePolicy)]
     public async Task<IActionResult> Order(Guid projectId, [FromBody] TechnicianPackageOrderRequest body, CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await packages.PurchaseForCustomerAsync(user, projectId, new PurchaseInput(Guid.Empty, null, body.DisasterPackageId, false, body.PaymentMethod,
+            ? Respond(await packages.PurchaseForCustomerAsync(user, projectId, new PurchaseInput(Guid.Empty, body.DisasterPackageId, false, body.PaymentMethod,
                 body.Quantity, body.TargetAssets?.Select(t => new AssetUnitsInput(t.AssetId, t.Units)).ToList(), body.RenewsSubscriptionId,
                 body.WarrantyExtensionPackageId), cancellationToken), StatusCodes.Status201Created)
             : UnauthorizedFailure();
@@ -515,6 +494,21 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
         => CurrentUserId() is { } user
             ? Respond(await pickups.VerifyReturnAsync(user, visitId, pickupItemId, new ReturnVerificationInput(body.ReturnedSerialNumber, body.ReturnPhotoFileId,
                 body.SerialLabelPhotoFileId, body.Note), cancellationToken))
+            : UnauthorizedFailure();
+
+    /// <summary>
+    /// The customer agreed to buy a new device to replace this irreparable one (returned unrepaired): opens the paid purchase as a NEW contract (Flow 2) — a
+    /// REPLACEMENT_PURCHASE survey request with your on-site survey appointment (accepted, now). Continue with the existing on-site survey, quotation cart,
+    /// on-site decision, contract finalization, signatures, 30/70 payments and installation. Idempotent per device (200 with created = false).
+    /// </summary>
+    [HttpPost("{visitId:guid}/pickup-items/{pickupItemId:guid}/replacement-purchase")]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<ReplacementPurchaseView>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status409Conflict)]
+    [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
+    public async Task<IActionResult> StartReplacementPurchase(Guid visitId, Guid pickupItemId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await pickups.StartReplacementPurchaseAsync(user, visitId, pickupItemId, cancellationToken))
             : UnauthorizedFailure();
 
     [HttpGet]
@@ -995,7 +989,7 @@ public sealed class AdminAfterSalesController(ServicePackageHandlers packages, A
             if (!publicUrl.Succeeded) return publicUrl.As<PackageInput>();
             imageUrl = publicUrl.Value;
         }
-        return OperationResult<PackageInput>.Ok(new PackageInput(b.Kind, b.Name, b.Description, b.Price, b.DurationMonths, b.VisitMonths, b.CoveredDisasterTypes,
+        return OperationResult<PackageInput>.Ok(new PackageInput(b.Kind, b.Name, b.Description, b.Price, b.DurationMonths, b.CoveredDisasterTypes,
             b.CoveragePercent, b.PerIncidentLimit, b.TermLimit, b.IsActive, imageUrl, b.PricingUnit));
     }
 }

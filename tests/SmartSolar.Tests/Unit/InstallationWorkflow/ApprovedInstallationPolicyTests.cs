@@ -188,28 +188,6 @@ public sealed class ApprovedInstallationPolicyTests
         Assert.Equal(InstallationStatuses.Completed, (await installs2.GetForCustomerAsync(paid2.CustomerId, project2.ProjectId, None)).Value!.Status);
     }
 
-    [Fact]
-    public async Task Legacy_checklist_rows_never_block_the_start_and_stay_unchanged_as_history()
-    {
-        var ctx = InstallationWorkflowTestContext.Create();
-        await using var _ = ctx;
-        var (_, project, tech, _) = await InstallationTests.ScheduledAsync(ctx);
-        var installs = ctx.Installations();
-
-        // A project of an earlier version with legal-document rows still pending (required) or waived by a note only (2026-12-12: no checklist any more).
-        foreach (var (code, status) in new[] { ("GRID_CONNECTION_APPROVAL", ChecklistStatuses.Pending), ("FIRE_SAFETY_APPROVAL", ChecklistStatuses.NotApplicable) })
-            ctx.Db.InstallationChecklistItems.Add(new InstallationChecklistItem { Id = Guid.NewGuid(), ProjectId = project.ProjectId, Code = code, Title = code,
-                IsRequired = true, Status = status, Note = status == ChecklistStatuses.NotApplicable ? "Manager: not needed" : null });
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-
-        ctx.Clock.Now = SchedulingTestContext.At(8, 30, SchedulingTestContext.Day.AddDays(1)).ToUniversalTime();
-        await InstallationTests.StartAsync(ctx, project.ProjectId, tech);   // survey FEASIBLE: the rows do not block
-        var started = (await installs.GetForManagerAsync(project.ProjectId, None)).Value!;
-        Assert.Equal(InstallationStatuses.InProgress, started.Status);
-        Assert.Equal(new[] { ChecklistStatuses.NotApplicable, ChecklistStatuses.Pending }, started.Checklist.Select(i => i.Status).Order());   // history unchanged
-    }
-
     // ------------------------------------------------------------------ D-10
 
     [Theory]

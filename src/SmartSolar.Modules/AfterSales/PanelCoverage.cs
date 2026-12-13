@@ -23,13 +23,15 @@ public sealed record CoverageAllocationView(Guid AllocationId, Guid AssetId, int
 public sealed record KindCapacityView(string Kind, int ActivePanelUnits, int HeldUnits, int AvailableUnits, string? Blocker,
     IReadOnlyList<Guid> RenewableSubscriptionIds, int DefaultQuantity = 0, bool SelectionRequired = false);
 
-/// <summary>An installed panel row that cannot be covered and why (NON_OPERATIONAL, PENDING_ACCEPTANCE, REPLACED).</summary>
+/// <summary>An installed panel row that cannot be covered and why (NON_OPERATIONAL, NOT_REPAIRED, REPLACEMENT_APPROVED, PENDING_ACCEPTANCE, REPLACED).</summary>
 public sealed record ExcludedPanelView(Guid AssetId, string? SerialNumber, int Quantity, string Status, string Reason);
 
 public sealed record PanelUnitsView(string Kind, int HeldUnits, int AvailableUnits);
 
+/// <param name="OffSite">The panel is temporarily off site (collected for inspection / repair, no final outcome): what must be disclosed and acknowledged
+/// before it is covered. Null when the panel is on site.</param>
 public sealed record PanelAssetView(Guid AssetId, string Manufacturer, string Model, string? SerialNumber, bool IsLot, int Quantity, string? PositionCode,
-    IReadOnlyList<PanelUnitsView> Coverage);
+    IReadOnlyList<PanelUnitsView> Coverage, OffSiteDisclosure? OffSite = null);
 
 /// <summary>What the customer can buy per panel for one installation (computed by the backend; the FE never guesses the quantity).</summary>
 public sealed record PanelEligibilityView(Guid ContractId, Guid? ProjectId, bool ContractFullyPaid, bool HandedOver, bool CanPurchase, string? Reason,
@@ -147,7 +149,8 @@ public static async Task<string?> ConflictAsync(
                 asset.WarrantySource != EquipmentWarrantySources.CatalogProduct ||
                 asset.WarrantyStartsAt is null ||
                 asset.WarrantyEndsAt is not { } warrantyEnd ||
-                warrantyEnd <= now ||
+                // A new extension needs a running manufacturer warranty; a renewal continues the renewed extension term on the same panel.
+                warrantyEnd <= now && subscription.RenewsSubscriptionId is null ||
                 asset.ProjectId != subscription.ProjectId)
             {
                 return "The panel is no longer eligible for warranty extension.";
@@ -179,6 +182,30 @@ public static async Task<string?> ConflictAsync(
         => ActivePanels(assets).Where(a => a.NonOperationalSince is null);
 
     /// <summary>Warranty extension: a serialised single panel whose catalog manufacturer warranty is recorded and still running.</summary>
+    /// <summary>
+    /// The panels a per-panel package can cover now (authoritative, never from the client): sellable panel rows of the installation, without those whose
+    /// off-site repair ended with a final outcome. For disaster protection this is the complete set every order must cover.
+    /// </summary>
+    public static async Task<Dictionary<Guid, InstalledAsset>> SellablePanelsAsync(IAfterSalesUnitOfWork data, Guid projectId, CancellationToken token)
+    {
+        var panels = SellablePanels(await data.ListAssetsAsync(projectId, false, token)).ToList();
+        var offSite = await PackageDisclosures.OffSiteAsync(data, panels.Select(a => a.Id).ToList(), token);
+        return panels.Where(a => !(offSite.TryGetValue(a.Id, out var s) && s.Final)).ToDictionary(a => a.Id);
+    }
+
+    /// <summary>True when <paramref name="allocations"/> cover exactly every eligible panel unit (full-contract disaster protection).</summary>
+    public static bool CoversEveryEligiblePanel(IReadOnlyCollection<ServiceCoverageAllocation> allocations, IReadOnlyDictionary<Guid, InstalledAsset> eligible)
+        => eligible.Count > 0 && allocations.Count == eligible.Count
+           && allocations.All(a => eligible.TryGetValue(a.InstalledAssetId, out var panel) && panel.Quantity == a.UnitCount);
+
+    /// <summary>
+    /// Renewal of a warranty-extension term (2026-12-13): the same physical panel — serialised, one unit, a catalog manufacturer warranty with recorded
+    /// dates — whatever the date (the renewal continues the renewed extension term, not the manufacturer warranty, which has usually ended).
+    /// </summary>
+    public static bool CanRenewWarrantyExtension(InstalledAsset asset)
+        => asset.SerialNumber is not null && asset.Quantity == 1 && asset.WarrantySource == EquipmentWarrantySources.CatalogProduct
+           && asset.WarrantyStartsAt is not null && asset.WarrantyEndsAt is not null;
+
     public static bool CanExtendWarranty(InstalledAsset asset, DateTimeOffset now)
         => asset.SerialNumber is not null && asset.Quantity == 1 && asset.WarrantySource == EquipmentWarrantySources.CatalogProduct
            && asset.WarrantyStartsAt is not null && asset.WarrantyEndsAt is { } end && end > now;
@@ -195,7 +222,8 @@ public static async Task<string?> ConflictAsync(
 /// are notified; after the asset record is corrected a Manager/Admin retries.</item>
 /// </list>
 /// </summary>
-public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, SubscriptionTerms terms, TimeProvider time) : IBundledPackageProvisioner
+public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, SubscriptionTerms terms, TimeProvider time, Scheduling.Domain.WorkingCalendar? calendar = null)
+    : IBundledPackageProvisioner
 {
     /// <summary>Inside the payment confirmation transaction (contract just became PAID). Never throws for business conditions.</summary>
     public async Task ContractFullyPaidAsync(Guid contractId, DateTimeOffset paidAt, DateTimeOffset now, CancellationToken cancellationToken)
@@ -338,6 +366,75 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
 
     // ================================================================== customer eligibility
 
+    // ================================================================== off-site disclosure (customer)
+
+    /// <summary>
+    /// Customer: the disclosure of the selected panels of an owned contract that are temporarily off site (each device's actual state, collection date,
+    /// destination, outcome and expected return when recorded) with its token and the statement to acknowledge. Panels on site need nothing (empty list).
+    /// </summary>
+    public async Task<OperationResult<PackageDisclosureView>> DisclosureAsync(Guid customerUserId, Guid contractId, IReadOnlyList<Guid>? assetIds,
+        CancellationToken cancellationToken)
+    {
+        var contract = await data.GetContractAsync(contractId, cancellationToken);
+        if (contract is null || contract.CustomerUserId != customerUserId || contract.ProjectId is not { } projectId)
+            return OperationResult<PackageDisclosureView>.Fail(AfterSalesErrorCodes.ProjectNotFound, "Contract was not found.");
+        var (selected, problem) = await SelectionAsync(projectId, assetIds, cancellationToken);
+        if (problem is not null) return problem.As<PackageDisclosureView>();
+        var (view, offSite) = await PackageDisclosures.ForSelectionAsync(data, contract, selected!, calendar?.TimeZone ?? TimeZoneInfo.Utc, cancellationToken);
+        if (selected!.FirstOrDefault(a => offSite.TryGetValue(a.Id, out var s) && s.Final) is { } final)
+            return OperationResult<PackageDisclosureView>.Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
+                "This device could not be repaired (or is being replaced): it cannot be covered by a new package.", new { assetId = final.Id });
+        return OperationResult<PackageDisclosureView>.Ok(view);
+    }
+
+    /// <summary>
+    /// Customer: acknowledges the disclosure of exactly these off-site panels in their current state (the token of the disclosure they read). Recorded with
+    /// the customer's identity, time and an immutable snapshot; usable once, within <see cref="PackageDisclosures.ValidHours"/> hours, by the customer's own
+    /// purchase or a technician-assisted order of the same selection. A changed state or selection needs a new acknowledgement.
+    /// </summary>
+    public async Task<OperationResult<PackageDisclosureAcknowledgementView>> AcknowledgeAsync(Guid customerUserId, Guid contractId, IReadOnlyList<Guid>? assetIds,
+        string? disclosureToken, bool acknowledged, CancellationToken cancellationToken)
+    {
+        if (!acknowledged)
+            return OperationResult<PackageDisclosureAcknowledgementView>.Fail(AfterSalesErrorCodes.ValidationFailed, "One or more fields are invalid.",
+                new Dictionary<string, string[]> { ["acknowledged"] = ["Tick the acknowledgement after reading the disclosure."] });
+        var disclosure = await DisclosureAsync(customerUserId, contractId, assetIds, cancellationToken);
+        if (!disclosure.Succeeded) return disclosure.As<PackageDisclosureAcknowledgementView>();
+        var view = disclosure.Value!;
+        if (!view.AcknowledgementRequired)
+            return OperationResult<PackageDisclosureAcknowledgementView>.Fail(AfterSalesErrorCodes.ValidationFailed, "One or more fields are invalid.",
+                new Dictionary<string, string[]> { ["assetIds"] = ["None of the selected panels is off site: nothing to acknowledge."] });
+        if (disclosureToken != view.DisclosureToken)
+            return OperationResult<PackageDisclosureAcknowledgementView>.Fail(PackageDisclosureErrorCodes.DisclosureChanged,
+                "The device state changed since the disclosure was shown: read it again and acknowledge.", view);
+        var now = time.GetUtcNow();
+        var acknowledgement = new PackageDisclosureAcknowledgement
+        {
+            Id = Guid.NewGuid(), ContractId = contractId, CustomerUserId = customerUserId, AcknowledgedByUserId = customerUserId, AcknowledgedAt = now,
+            DisclosureVersion = PackageDisclosures.Version, DisclosureHash = view.DisclosureToken!, DisclosureJson = PackageDisclosures.Snapshot(view.Devices),
+            AssetIds = PackageDisclosures.AssetKey(view.Devices.Select(d => d.AssetId)), Statement = PackageDisclosures.Statement,
+            Channel = DisclosureChannels.CustomerApp, ExpiresAt = now.AddHours(PackageDisclosures.ValidHours),
+        };
+        await data.ExecuteInTransactionAsync<bool>(async token =>
+        {
+            data.Add(acknowledgement);
+            await data.SaveChangesAsync(token);
+            return (true, true);
+        }, cancellationToken);
+        return OperationResult<PackageDisclosureAcknowledgementView>.Ok(PackageDisclosures.View(acknowledgement, calendar?.TimeZone ?? TimeZoneInfo.Utc));
+    }
+
+    /// <summary>The requested panels of the project (active panel rows only; null / empty = every operational panel).</summary>
+    private async Task<(List<InstalledAsset>? Selected, OperationResult<bool>? Problem)> SelectionAsync(Guid projectId, IReadOnlyList<Guid>? assetIds,
+        CancellationToken token)
+    {
+        var panels = PanelCoverageRules.SellablePanels(await data.ListAssetsAsync(projectId, false, token)).ToList();
+        if (assetIds is not { Count: > 0 }) return (panels, null);
+        if (assetIds.Count > 1000 || assetIds.Any(id => panels.All(p => p.Id != id)))
+            return (null, OperationResult<bool>.Fail(AfterSalesErrorCodes.PanelSelectionInvalid, "Only active, operational panels of this installation can be selected."));
+        return (panels.Where(p => assetIds.Contains(p.Id)).ToList(), null);
+    }
+
     /// <summary>Technician: the same per-panel capacity for an installation the technician serves (to order packages for its customer).</summary>
     public async Task<OperationResult<PanelEligibilityView>> TechnicianEligibilityAsync(Guid technicianUserId, Guid projectId, CancellationToken cancellationToken)
     {
@@ -366,11 +463,17 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
             return OperationResult<PanelEligibilityView>.Ok(new PanelEligibilityView(contractId, contract.ProjectId, paid, handedOver, false, reason, [], [], packages));
 
         var assets = await data.ListAssetsAsync(contract.ProjectId!.Value, false, cancellationToken);
-        var panels = PanelCoverageRules.SellablePanels(assets).ToList();
+        var operational = PanelCoverageRules.SellablePanels(assets).ToList();
+        // Temporarily off site stays eligible (with disclosure); a final unsuccessful outcome or an approved replacement does not.
+        var (disclosure, offSite) = await PackageDisclosures.ForSelectionAsync(data, contract, operational, calendar?.TimeZone ?? TimeZoneInfo.Utc, cancellationToken);
+        var panels = operational.Where(a => !(offSite.TryGetValue(a.Id, out var s) && s.Final)).ToList();
         var contracted = await data.GetContractedPanelUnitsAsync(contractId, cancellationToken);
         var excluded = assets.Where(a => a.AssetType == AssetTypes.Panel && panels.All(p => p.Id != a.Id))
             .Select(a => new ExcludedPanelView(a.Id, a.SerialNumber, a.Quantity, a.Status,
-                a.Status == InstalledAssetStatuses.Active ? "NON_OPERATIONAL" : a.Status)).ToList();
+                offSite.TryGetValue(a.Id, out var final) && final.Final
+                    ? final.Item.RepairOutcome == OffSiteRepairOutcomes.NotRepaired ? "NOT_REPAIRED" : "REPLACEMENT_APPROVED"
+                    : a.Status == InstalledAssetStatuses.Active ? "NON_OPERATIONAL" : a.Status)).ToList();
+        var disclosures = disclosure.Devices.ToDictionary(d => d.AssetId);
         var subscriptions = await data.ListSubscriptionsForContractAsync(contractId, false, cancellationToken);
         var commitments = await data.ListContractServicePackagesAsync(contractId, false, cancellationToken);
         var held = new Dictionary<string, Dictionary<Guid, int>>();
@@ -397,18 +500,32 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
                     a.Quantity,
                     held[kind].GetValueOrDefault(a.Id)));
 
+            var fullContract = kind == ServicePackageKinds.DisasterProtection;
             var blocker = wide is not null ? $"An installation-wide {kind} term ({wide.PackageName}) is in force."
                 : bundledPending ? $"The {kind} package of the contract is not provisioned yet (reconciliation pending)."
+                // Full-contract disaster protection (2026-12-13): never a partial order — a contract with more registered panels than contracted waits for
+                // staff reconciliation, and a contract partly covered by another disaster term waits for that term to end (or its renewal).
+                : fullContract && contracted is { } stated && units > stated
+                    ? $"{units} eligible panel unit(s) are registered but the contract states {stated}; staff must reconcile the installed equipment first."
+                : fullContract && heldUnits > 0 && heldUnits < units
+                    ? $"{heldUnits} of the {units} eligible panel unit(s) are already covered by another disaster term; disaster protection covers the whole contract "
+                      + "(renew that term for the whole contract, or buy when it ends)."
                 : null;
+            // A partly covered contract cannot be topped up, but its term can still be renewed for the whole contract.
+            var renewalsOffered = blocker is null || fullContract && heldUnits > 0 && heldUnits < units && wide is null && !bundledPending;
             var renewable = new List<Guid>();
             foreach (var s in subscriptions.Where(s => s.Kind == kind && s.CoverageScope == CoverageScopes.Panel && SubscriptionStatuses.HoldsTerm(s.Status)
                                                        && s.EndsAt is not null && s.EndsAt > now))
                 if (!subscriptions.Any(r => r.RenewsSubscriptionId == s.Id && r.Status is not (SubscriptionStatuses.Cancelled or SubscriptionStatuses.CheckoutExpired)))
-                    if (kind != ServicePackageKinds.WarrantyExtension)
+                    // A warranty-extension term is renewable while its one panel is still an active, renewable panel; a disaster renewal covers the whole
+                    // current contract (2026-12-13).
+                    if (kind != ServicePackageKinds.WarrantyExtension
+                        || (await data.ListCoverageAllocationsAsync([s.Id], cancellationToken)) is [{ UnitCount: 1 } only]
+                        && panels.FirstOrDefault(p => p.Id == only.InstalledAssetId) is { } panel && PanelCoverageRules.CanRenewWarrantyExtension(panel))
                         renewable.Add(s.Id);
             var available = blocker is null ? units - heldUnits : 0;
-            var selectionRequired = contracted is { } c && available > c;
-            kinds.Add(new KindCapacityView(kind, units, heldUnits, available, blocker, blocker is null ? renewable : [],
+            var selectionRequired = !fullContract && contracted is { } c && available > c;   // disaster protection: the backend covers every eligible panel
+            kinds.Add(new KindCapacityView(kind, units, heldUnits, available, blocker, renewalsOffered ? renewable : [],
                 selectionRequired ? 0 : available, selectionRequired));
         }
         var assetViews = panels.Select(a => new PanelAssetView(a.Id, a.Manufacturer, a.Model, a.SerialNumber, a.SerialNumber is null, a.Quantity, a.PositionCode,
@@ -430,7 +547,7 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
                         ? a.Quantity - taken
                         : 0);
 
-            }).ToList())).ToList();
+            }).ToList(), disclosures.GetValueOrDefault(a.Id))).ToList();
         return OperationResult<PanelEligibilityView>.Ok(new PanelEligibilityView(contractId, contract.ProjectId, paid, handedOver,
             kinds.Any(k => k.AvailableUnits > 0 || k.RenewableSubscriptionIds.Count > 0), panels.Count == 0 ? "No active, operational installed panel is registered." : null,
             assetViews, kinds, packages, contracted, excluded));

@@ -182,7 +182,7 @@ public static class AfterSalesWorkflow
     {
         foreach (var type in SalesTaskTypes.All)
         {
-            if (await data.FindOpenTaskAsync(requestId, null, type, true, token) is not { } task) continue;
+            if (await data.FindOpenTaskAsync(requestId, type, true, token) is not { } task) continue;
             task.Status = SalesTaskStatuses.Cancelled;
             task.CompletedAt = now;
             task.UpdatedAt = now;
@@ -191,13 +191,13 @@ public static class AfterSalesWorkflow
     }
 
     /// <summary>Creates a Sales queue task once (an open task of the same type for the same work is reused).</summary>
-    public static async Task<SalesTask> OpenTaskAsync(IAfterSalesUnitOfWork data, string taskType, Guid customerUserId, Guid? requestId, Guid? entitlementId,
+    public static async Task<SalesTask> OpenTaskAsync(IAfterSalesUnitOfWork data, string taskType, Guid customerUserId, Guid? requestId,
         string? note, DateTimeOffset now, CancellationToken token)
     {
-        if (await data.FindOpenTaskAsync(requestId, entitlementId, taskType, false, token) is { } existing) return existing;
+        if (await data.FindOpenTaskAsync(requestId, taskType, false, token) is { } existing) return existing;
         var task = new SalesTask
         {
-            Id = Guid.NewGuid(), TaskType = taskType, Status = SalesTaskStatuses.Open, RequestId = requestId, EntitlementId = entitlementId,
+            Id = Guid.NewGuid(), TaskType = taskType, Status = SalesTaskStatuses.Open, RequestId = requestId,
             CustomerUserId = customerUserId, Note = Text.Trim(note, 2000), CreatedAt = now, UpdatedAt = now,
         };
         data.Add(task);

@@ -20,6 +20,8 @@ public static class CustomerNotificationTypes
     /// <summary>The confirmed technician released the appointment; it keeps its time and waits for another technician (or staff).</summary>
     public const string SurveyTechnicianReleased = "SURVEY_TECHNICIAN_RELEASED";
     public const string SurveyAppointmentCancelled = "SURVEY_APPOINTMENT_CANCELLED";
+    /// <summary>The on-site survey concluded NOT_FEASIBLE (completion, or an amendment that turned it NOT_FEASIBLE): failed criteria and the technician's reason.</summary>
+    public const string SurveyNotFeasible = "SURVEY_NOT_FEASIBLE";
     /// <summary>The technician-agreed installation quotation was paid and its contract created (information only).</summary>
     public const string ContractCreatedAfterPayment = "CONTRACT_CREATED_AFTER_PAYMENT";
     public const string ContractAwaitingSignature = "CONTRACT_AWAITING_SIGNATURE";

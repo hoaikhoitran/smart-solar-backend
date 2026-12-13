@@ -20,6 +20,7 @@ namespace SmartSolar.Tests.Integration.InstallationWorkflow;
 public sealed class PostgresContractSigningAndCashV4Tests
 {
     private static readonly CancellationToken None = CancellationToken.None;
+    private const string BeforeFinalCleanup = "20261212192454_OverdueNotificationTracking";
     private const string V3Migration = "20261211072726_BusinessV3StructuredWarranty";
     private const string V4Migration = "20261211155912_ContractSignBeforeDepositAndDirectCash";
 
@@ -152,10 +153,11 @@ public sealed class PostgresContractSigningAndCashV4Tests
     public async Task The_v4_migration_moves_in_flight_data_deterministically_and_never_marks_anything_paid()
     {
         await using var database = await PostgresTestDatabase.CreateAsync();
-        Guid approvedContract, paidContract, receiptAttempt, legacyReceipt;
+        Guid approvedContract, paidContract;
         await using (var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext()))
         {
-            // (1) a V3-approved, unpaid draft; (2) a deposit-first contract whose deposit was paid; (3) a cash attempt with a receipt under review.
+            // (1) a V3-approved, unpaid draft; (2) a deposit-first contract whose deposit was paid. (A receipt still under review at the V4 upgrade is no
+            // longer representable: cash receipts were dropped on 2026-12-13, and FinalSchemaCleanup refuses to run while one is still SUBMITTED.)
             var approved = await PaymentPlanFlow.AgreedAsync(ctx, "Approved V3");
             await ContractSigningFlow.PrepareAsync(ctx, approved.ContractId, approved.Manager.Id);
             await ContractSigningFlow.FinalizeAsync(ctx, approved.TechnicianId, approved.ContractId);
@@ -164,10 +166,6 @@ public sealed class PostgresContractSigningAndCashV4Tests
             await PaymentPlanFlow.LegacyDepositFirstAsync(ctx, paid);
             await PaymentPlanFlow.PayCashAsync(ctx, paid, 1);
             paidContract = paid.ContractId;
-            var pending = await PaymentPlanFlow.AgreedAsync(ctx, "Receipt under review");
-            await PaymentPlanFlow.SignedAsync(ctx, pending);
-            receiptAttempt = await TechnicianCashConfirmationTests.CashChosenAsync(ctx, pending, 1);
-            legacyReceipt = (await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, pending, 1, receiptAttempt, "PT-PG-MIG")).Id;
         }
         // The later migration (simplified installation, 2026-12-12) refuses its Down once its data exists: rewind to the V4 schema first.
         await database.RewindToSchemaAsync(V4Migration);
@@ -198,9 +196,6 @@ public sealed class PostgresContractSigningAndCashV4Tests
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM customer_contract WHERE id = '{approvedContract}' AND technical_approved_fingerprint IS NOT NULL"));
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM customer_contract c JOIN contract_installment i ON i.contract_id = c.id AND i.kind = 'DEPOSIT' "
                                            + $"WHERE c.id = '{paidContract}' AND c.deposit_paid_at = i.paid_at"));
-        // A receipt still under review is left open (it protects the customer from paying twice), never accepted or paid by the migration.
-        Assert.Equal("SUBMITTED", await ScalarAsync($"SELECT status FROM cash_receipt_submission WHERE id = '{legacyReceipt}'"));
-        Assert.Equal("PENDING", await ScalarAsync($"SELECT status FROM payment_attempt WHERE id = '{receiptAttempt}'"));   // never auto-paid
         await using (var head = database.NewContext())
         {
             Assert.Empty(await head.Database.GetPendingMigrationsAsync());
@@ -214,51 +209,6 @@ public sealed class PostgresContractSigningAndCashV4Tests
             var customer = contract.CustomerUserId;
             Assert.Empty((await ctx.ContractSigning().CustomerPackageAsync(customer, approvedContract, None)).Value!.Blockers);
         }
-        // The open legacy receipt keeps blocking the customer's cancellation (no second payment); the technician's confirmation pays once and closes it.
-        await using (var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext()))
-        {
-            var installment = await ctx.Db.ContractInstallments.AsNoTracking().SingleAsync(i => i.CurrentPaymentAttemptId == receiptAttempt);
-            var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == installment.ContractId);
-            Assert.Equal(CashReceiptErrorCodes.UnderReview, (await ctx.InstallmentPayments().CancelAsync(InstallmentPayer.Customer, contract.CustomerUserId, contract.Id, 1, None)).ErrorCode);
-            var technician = (await ctx.Db.CashReceiptSubmissions.AsNoTracking().SingleAsync(r => r.Id == legacyReceipt)).CollectedByUserId;
-            var confirmed = await ctx.InstallmentPayments().ConfirmCashAsync(technician, contract.Id, 1, receiptAttempt,
-                new TechnicianCashConfirmation(installment.Amount, "PT-PG-MIG-OK", null), None);
-            Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
-        }
-        Assert.Equal("WITHDRAWN", await ScalarAsync($"SELECT status FROM cash_receipt_submission WHERE id = '{legacyReceipt}'"));
-        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM cash_receipt_submission WHERE id = '{legacyReceipt}' AND evidence_file_id IS NOT NULL AND reviewed_at IS NOT NULL"));
-        Assert.Equal("PAID", await ScalarAsync($"SELECT status FROM payment_attempt WHERE id = '{receiptAttempt}'"));
-    }
-
-    [PostgresFact]
-    public async Task The_database_still_refuses_inconsistent_legacy_receipt_rows()
-    {
-        await using var database = await PostgresTestDatabase.CreateAsync();
-        await using var ctx = InstallationWorkflowTestContext.CreateOn(database.NewContext());
-        var flow = await PaymentPlanFlow.AgreedAsync(ctx);
-        await PaymentPlanFlow.SignedAsync(ctx, flow);
-        var attemptId = await TechnicianCashConfirmationTests.CashChosenAsync(ctx, flow, 1);
-        var receipt = await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, flow, 1, attemptId, "PT-DB-1");
-        await using var connection = new NpgsqlConnection(database.ConnectionString);
-        await connection.OpenAsync();
-        async Task<string> FailsAsync(string sql)
-        {
-            await using var command = new NpgsqlCommand(sql, connection);
-            return (await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync())).SqlState;
-        }
-        string Copy(string status, string number, string extra = "NULL, NULL, NULL")
-            => "INSERT INTO cash_receipt_submission (id, payment_attempt_id, kind, contract_id, contract_installment_id, amount, receipt_number, collected_by_user_id, collected_at, "
-               + "evidence_file_id, note, status, submitted_at, reviewed_by_user_id, reviewed_at, review_reason, revision) "
-               + $"SELECT gen_random_uuid(), payment_attempt_id, kind, contract_id, contract_installment_id, amount, '{number}', collected_by_user_id, collected_at, evidence_file_id, NULL, "
-               + $"'{status}', submitted_at, {extra}, 1 FROM cash_receipt_submission WHERE id = '{receipt.Id}'";
-        Assert.Equal(PostgresErrorCodes.UniqueViolation, await FailsAsync(Copy(CashReceiptStatuses.Submitted, "PT-DB-2")));   // one open receipt per payment
-        Assert.Equal(PostgresErrorCodes.CheckViolation, await FailsAsync(Copy(CashReceiptStatuses.Rejected, "PT-DB-3", $"'{flow.Manager.Id}', now(), '  '")));
-        Assert.Equal(PostgresErrorCodes.CheckViolation, await FailsAsync(Copy("PAID", "PT-DB-5", $"'{flow.Manager.Id}', now(), NULL")));
-        // The direct confirmation withdraws it (allowed shape: reviewed time, no reason requirement for WITHDRAWN).
-        var amount = (await PaymentPlanFlow.InstallmentAsync(ctx, flow.ContractId, 1)).Amount;
-        Assert.True((await TechnicianCashConfirmationTests.ConfirmAsync(ctx, flow, 1, attemptId, amount, "PT-DB-OK")).Succeeded);
-        await using var check = database.NewContext();
-        Assert.Equal(CashReceiptStatuses.Withdrawn, (await check.CashReceiptSubmissions.AsNoTracking().SingleAsync(r => r.Id == receipt.Id)).Status);
     }
 
     /// <summary>
@@ -306,24 +256,6 @@ public sealed class PostgresContractSigningAndCashV4Tests
             await PaymentPlanFlow.AcceptAsync(ctx, paid, projectId);
             await PaymentPlanFlow.PayCashAsync(ctx, paid, 2);
             paidId = paid.ContractId;
-            // (4) Receipts of the V3 review: ACCEPTED (paid deposit of 3), REJECTED and SUBMITTED on an open cash choice of another contract.
-            var receiptFlow = await PaymentPlanFlow.AgreedAsync(ctx, "Receipts");
-            await PaymentPlanFlow.SignedAsync(ctx, receiptFlow);
-            var open = await TechnicianCashConfirmationTests.CashChosenAsync(ctx, receiptFlow, 1);
-            var rejected = await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, receiptFlow, 1, open, "PT-HIST-REJ");
-            var paidDeposit = await ctx.Db.ContractInstallments.AsNoTracking().SingleAsync(i => i.ContractId == paidId && i.Sequence == 1);
-            var accepted = await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, paid, 1, paidDeposit.SettledPaymentAttemptId!.Value, "PT-HIST-ACC");
-            foreach (var (id, status) in new[] { (rejected.Id, CashReceiptStatuses.Rejected), (accepted.Id, CashReceiptStatuses.Accepted) })
-            {
-                var r = await ctx.Db.CashReceiptSubmissions.SingleAsync(x => x.Id == id);
-                r.Status = status;
-                r.ReviewedAt = r.SubmittedAt;
-                r.ReviewedByUserId = manager;
-                r.ReviewReason = status == CashReceiptStatuses.Rejected ? "Blurred photo" : null;
-                await ctx.Db.SaveChangesAsync();
-            }
-            ctx.Db.ChangeTracker.Clear();
-            await TechnicianCashConfirmationTests.LegacyReceiptAsync(ctx, receiptFlow, 1, open, "PT-HIST-SUB");   // still under review at the upgrade
             // (5) An Admin account authorized as signatory under V3 (V4: Managers only).
             var admin = await ctx.Scheduling.SeedStaffAsync("V3 admin signatory", SmartSolar.Modules.Identity.Constants.RoleCodes.Admin);
             adminSignatory = Guid.NewGuid();
@@ -356,7 +288,6 @@ public sealed class PostgresContractSigningAndCashV4Tests
         }
         const string Snapshot = "SELECT id, status, coalesce(technical_review_status, '-'), coalesce(technical_approved_fingerprint, '-'), revision, signing_session FROM customer_contract ORDER BY id";
         const string Money = "SELECT id, status, coalesce(amount_paid, 0), coalesce(confirmed_by_user_id::text, '-') FROM payment_attempt ORDER BY id";
-        const string Receipts = "SELECT id, status, coalesce(review_reason, '-'), evidence_file_id FROM cash_receipt_submission ORDER BY id";
         const string Installments = "SELECT id, status, coalesce(paid_amount, 0) FROM contract_installment ORDER BY id";
         const string Terms = "SELECT id, status, starts_at, ends_at, coverage_starts_at FROM service_subscription ORDER BY id";
         const string Signatures = "SELECT id, status, document_hash FROM contract_in_app_signature ORDER BY id";
@@ -381,7 +312,7 @@ public sealed class PostgresContractSigningAndCashV4Tests
             return results;
         }
 
-        var before = new[] { Snapshot, Money, Receipts, Installments, Terms, Signatures, Signatories }.Select(q => RowAsync(q).Result).ToArray();
+        var before = new[] { Snapshot, Money, Installments, Terms, Signatures, Signatories }.Select(q => RowAsync(q).Result).ToArray();
         var approvedBefore = await RowAsync($"SELECT technical_review_status FROM customer_contract WHERE id = '{awaitingCompanyId}'");
 
         await using (var down = database.NewContext()) await down.GetService<IMigrator>().MigrateAsync(V3Migration);
@@ -392,16 +323,18 @@ public sealed class PostgresContractSigningAndCashV4Tests
         await using (var up = database.NewContext())
         {
             await up.GetService<IMigrator>().MigrateAsync(V4Migration);
-            await up.Database.MigrateAsync();   // and the later migrations: today's code continues the in-flight work below
+            // The V4 verification script reads cash_receipt_submission, which FinalSchemaCleanup (2026-12-12) drops: it runs on the schema just before it.
+            await up.GetService<IMigrator>().MigrateAsync(BeforeFinalCleanup);
         }
         var verify = await ScriptAsync("business-v4-postmigration-verify-readonly.sql");
-        Assert.Contains(PostgresTestDatabase.LatestMigration, verify.Values);   // check 1: the latest migration (V4 or later) is applied
+        Assert.Contains(BeforeFinalCleanup, verify.Values);   // check 1: the latest migration (V4 or later) is applied
+        await using (var up = database.NewContext()) await up.Database.MigrateAsync();   // and FinalSchemaCleanup: today's code continues the in-flight work below
         Assert.Equal("", verify["id,contract_number,paid_at"]);   // check 2: no paid deposit without deposit_paid_at
         Assert.Contains(verify, r => r.Key.StartsWith("draft_still_approved", StringComparison.Ordinal) && r.Value == "0");   // check 3
         Assert.Contains(verify, r => r.Key.Contains("guard_accepts_in_app_signatures", StringComparison.Ordinal) && r.Value == "True");   // check 4
 
-        // Nothing but the documented compatibility changes: money, installments, receipts, terms, signatures and authorizations are byte-for-byte unchanged.
-        var afterRows = new[] { Snapshot, Money, Receipts, Installments, Terms, Signatures, Signatories }.Select(q => RowAsync(q).Result).ToArray();
+        // Nothing but the documented compatibility changes: money, installments, terms, signatures and authorizations are byte-for-byte unchanged.
+        var afterRows = new[] { Snapshot, Money, Installments, Terms, Signatures, Signatories }.Select(q => RowAsync(q).Result).ToArray();
         for (var i = 1; i < before.Length; i++) Assert.Equal(before[i], afterRows[i]);
         Assert.Equal(before[0], afterRows[0]);   // no DRAFT + APPROVED contract in this dataset: the contract rows are unchanged too
         Assert.Equal(approvedBefore, await RowAsync($"SELECT technical_review_status FROM customer_contract WHERE id = '{awaitingCompanyId}'"));

@@ -39,7 +39,6 @@ public sealed class AdminOverviewQueries(AppDbContext db) : IAdminOverviewQuerie
             .CountAsync(s => db.CustomerContracts.Any(c => c.Id == s.ContractId && c.CustomerUserId != s.SubmittedByUserId), ct);
         var projects = await CountByAsync(db.InstallationProjects.AsNoTracking().Select(p => p.Status), ct);
         var schedules = await CountByAsync(db.InstallationScheduleProposals.AsNoTracking().Select(p => p.Status), ct);
-        var openOffers = await db.InstallationSlotOffers.AsNoTracking().CountAsync(o => o.Status == InstallationSlotOfferStatuses.Open, ct);
 
         // ---- after-sales (snapshot)
         var serviceRequests = Buckets((await db.ServiceRequests.AsNoTracking().GroupBy(r => new { r.Kind, r.Status })
@@ -89,7 +88,7 @@ public sealed class AdminOverviewQueries(AppDbContext db) : IAdminOverviewQuerie
         var serviceOffers = await db.ServiceQuotations.AsNoTracking().Where(q => q.IssuedAt >= fromUtc && q.IssuedAt < toUtc).Select(q => q.CustomerAmount).ToListAsync(ct);
 
         return new AdminOverviewView(from, to, nowUtc, accounts, surveyRequests, outstandingAppointments, quotations, contracts, withPdf, withScan, staffScans,
-            projects, schedules, openOffers, serviceRequests, serviceQuotations, byIssuer, claims, subscriptions, openTasks, openVisits,
+            projects, schedules, serviceRequests, serviceQuotations, byIssuer, claims, subscriptions, openTasks, openVisits,
             new OverviewBucket("CASH_PENDING", pendingCash.Count, pendingCash.Sum()), unappliedMoney, created, collected, combinedCheckouts, packageChannels,
             new OverviewBucket("INSTALLATION_QUOTATIONS_ISSUED", installationOffers.Count, installationOffers.Sum()),
             new OverviewBucket("SERVICE_QUOTATIONS_ISSUED", serviceOffers.Count, serviceOffers.Sum()));

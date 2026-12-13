@@ -77,7 +77,10 @@ public static class FilePurposes
     /// <summary>Photos / documents the customer attaches when requesting rework of an installation instead of accepting it.</summary>
     public const string AcceptanceEvidence = "ACCEPTANCE_EVIDENCE";
 
-    /// <summary>Evidence of a collection contact / agreement (call note screenshot, signed payment commitment) recorded by Sales/Manager/Admin.</summary>
+    /// <summary>
+    /// HISTORY ONLY (collection management retired 2026-12-13): evidence of a collection contact / agreement. Kept so stored files stay valid
+    /// (database check); there is no upload policy any more, so no new file can be registered with it.
+    /// </summary>
     public const string CollectionEvidence = "COLLECTION_EVIDENCE";
 
     public static readonly IReadOnlyList<string> All =

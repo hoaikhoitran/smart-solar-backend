@@ -31,5 +31,9 @@ public interface IAccessTokenRevocationCheck
 
 public interface IAccessTokenService
 {
-    AccessToken Generate(UserAccount userAccount, IReadOnlyCollection<string> roleCodes);
+    /// <summary>
+    /// Issues an access token. With <paramref name="sessionExpiresAt"/> the token ends no later than the login session (minus the validation clock skew), so
+    /// it is never accepted after the session's absolute expiry.
+    /// </summary>
+    AccessToken Generate(UserAccount userAccount, IReadOnlyCollection<string> roleCodes, DateTimeOffset? sessionExpiresAt = null);
 }

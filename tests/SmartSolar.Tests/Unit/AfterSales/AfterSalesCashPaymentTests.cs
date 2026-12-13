@@ -65,7 +65,6 @@ public sealed class AfterSalesCashPaymentTests
             (stored.ProviderReference, stored.Provider, stored.ConfirmedByUserId, stored.AmountPaid!.Value, stored.EvidenceFileId));
         Assert.Contains(await ctx.Db.PaymentEvents.AsNoTracking().Where(e => e.PaymentAttemptId == stored.Id).Select(e => e.EventType).ToListAsync(), t => t == "CASH_CONFIRMED");
         Assert.Contains(await ctx.Db.AfterSalesEvents.AsNoTracking().Select(e => e.EventType).ToListAsync(), t => t == "CASH_SELECTED");
-        Assert.Equal(0, await ctx.Db.CashReceiptSubmissions.CountAsync());
     }
 
     [Fact]
@@ -102,8 +101,6 @@ public sealed class AfterSalesCashPaymentTests
         Assert.Equal(QuotationStatuses.Accepted, (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(PaymentItemStatuses.ReviewRequired, (await ctx.Db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.PaymentAttemptId == attempt)).Status);
         Assert.Contains(await ctx.Db.PaymentEvents.AsNoTracking().Where(e => e.PaymentAttemptId == attempt).Select(e => e.EventType).ToListAsync(), e => e == "CASH_UNAPPLIED");
-        Assert.Equal(300_000m, (await ctx.Db.UnappliedPayments.AsNoTracking().SingleAsync(r => r.PaymentAttemptId == attempt)).Amount);   // recorded, never refunded
-        Assert.Equal(0, await ctx.Db.RefundRecords.CountAsync());
         Assert.NotEqual(ServiceRequestStatuses.ReadyForWork, (await ctx.Manager().GetAsync(requestId, None)).Value!.Status);
 
         // Never confirmed: the sweep withdraws the cash choice and expires the quotation; a later confirmation is refused.
@@ -169,32 +166,34 @@ public sealed class AfterSalesCashPaymentTests
     {
         await using var ctx = Create();
         var h = await ctx.HandedOverAsync();
-        var care = await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance, price: 2_000_000m);
-        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, care.Id, null, false, PaymentMethods.Cash), None);
+        // A per-panel disaster package for the whole contract (periodic maintenance is no longer sold, 2026-12-13).
+        var shield = await SmartSolar.Tests.Unit.InstallationWorkflow.PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
+        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false, PaymentMethods.Cash), None);
         Assert.True(bought.Succeeded, bought.Message);
-        Assert.Equal((PaymentMethods.Cash, (Guid?)null, 2_000_000m), (bought.Value!.Checkout.Method, bought.Value.Checkout.ContractId, bought.Value.Checkout.Amount));
-        // A second order of the same kind while the cash choice is pending is refused (also after the online checkout window).
+        var amount = bought.Value!.Checkout.Amount;
+        Assert.Equal((PaymentMethods.Cash, (Guid?)null, 0m), (bought.Value.Checkout.Method, bought.Value.Checkout.ContractId, amount % 700_000m));
+        // A second order of the same kind while the cash choice is pending is refused (also after the online checkout window): the pending order holds every panel.
         ctx.Clock.Now = ctx.Clock.Now.AddHours(2);
-        Assert.Equal(PaymentErrorCodes.CashSelected,
-            (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, care.Id, null, false, PaymentMethods.Cash), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.PanelSelectionInvalid,
+            (await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false, PaymentMethods.Cash), None)).ErrorCode);
         var attemptId = bought.Value.Checkout.PaymentAttemptId;
 
         // Sales / Manager have no confirmation path; a technician who does not serve this installation gets 404.
         var evidence = await ctx.Installation.VerifiedFileAsync(h.ManagerId, FilePurposes.PaymentEvidence);
         Assert.Equal(PaymentErrorCodes.CashConfirmedByTechnician, (await ctx.Payments().ConfirmCashAttemptAsync(h.ManagerId, attemptId,
-            new CashConfirmation(2_000_000m, "PT-PKG-STAFF", evidence, null), None)).ErrorCode);
+            new CashConfirmation(amount, "PT-PKG-STAFF", evidence, null), None)).ErrorCode);
         var stranger = await ctx.Installation.Scheduling.SeedTechnicianAsync("Stranger", SchedulingTestContext.BinhTan);
-        Assert.Equal(AfterSalesErrorCodes.ProjectNotFound, (await ctx.Packages().ConfirmPackageCashAsync(stranger.Id, h.ProjectId, attemptId, Cash(2_000_000m), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.ProjectNotFound, (await ctx.Packages().ConfirmPackageCashAsync(stranger.Id, h.ProjectId, attemptId, Cash(amount), None)).ErrorCode);
         Assert.Equal(PaymentErrorCodes.CashAmountMismatch,
-            (await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(1_000_000m), None)).ErrorCode);
+            (await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(amount - 1), None)).ErrorCode);
 
-        var paid = await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(2_000_000m, "PT-PKG-1"), None);
+        var paid = await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(amount, "PT-PKG-1"), None);
         Assert.True(paid.Succeeded, paid.ErrorCode + " " + paid.Message);
         Assert.Equal(PaymentStatuses.Paid, paid.Value!.Payment.Status);
         var order = await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync();
         Assert.True(order.Status is SubscriptionStatuses.Paid or SubscriptionStatuses.Active, order.Status);
         // A retry returns the same paid order: no second activation.
-        var retry = await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(2_000_000m, "PT-PKG-1"), None);
+        var retry = await ctx.Packages().ConfirmPackageCashAsync(h.TechnicianId, h.ProjectId, attemptId, Cash(amount, "PT-PKG-1"), None);
         Assert.True(retry.Succeeded, retry.ErrorCode + " " + retry.Message);
         Assert.Equal(1, await ctx.Db.ServiceSubscriptions.CountAsync());
         Assert.Equal(1, await ctx.Db.PaymentAttempts.CountAsync(a => a.Id == attemptId && a.Status == PaymentStatuses.Paid));

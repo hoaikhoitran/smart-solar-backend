@@ -105,9 +105,14 @@ public sealed class PostgresAfterSalesConcurrencyTests
         await using var _ = database;
         await using var __ = ctx;
         var h = await ctx.HandedOverAsync();
-        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.Maintenance));
+        // (A per-panel disaster package: periodic maintenance is no longer sold since FinalSchemaCleanup, 2026-12-12.)
+        var shield = await SmartSolar.Tests.Unit.InstallationWorkflow.PerPanelServicePackageTests.PerPanelPackageAsync(ctx, h.AdminId, ServicePackageKinds.DisasterProtection, 700_000m);
+        var bought = await ctx.Packages().PurchaseAsync(h.CustomerId, new PurchaseInput(h.ContractId, shield.Id, false), CancellationToken.None);
+        Assert.True(bought.Succeeded, bought.Message);
+        await ctx.PayAsync(bought.Value!.Checkout);
+        var termId = bought.Value.SubscriptionIds[0];
         await using var db = database.NewContext();
-        var settled = await db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.SubscriptionId == term.Id);
+        var settled = await db.PaymentAttemptItems.AsNoTracking().SingleAsync(i => i.SubscriptionId == termId);
         var attempt = await db.PaymentAttempts.AsNoTracking().SingleAsync(a => a.Id == settled.PaymentAttemptId);
         Assert.Equal(SmartSolar.Modules.Payments.PaymentItemStatuses.Settled, settled.Status);
 
@@ -118,7 +123,7 @@ public sealed class PostgresAfterSalesConcurrencyTests
         db.PaymentAttempts.Add(attempt);
         db.PaymentAttemptItems.Add(new SmartSolar.Modules.Payments.PaymentAttemptItem
         {
-            Id = Guid.NewGuid(), PaymentAttemptId = attempt.Id, ItemType = settled.ItemType, SubscriptionId = term.Id, Amount = settled.Amount,
+            Id = Guid.NewGuid(), PaymentAttemptId = attempt.Id, ItemType = settled.ItemType, SubscriptionId = termId, Amount = settled.Amount,
             Status = SmartSolar.Modules.Payments.PaymentItemStatuses.Settled,
         });
 

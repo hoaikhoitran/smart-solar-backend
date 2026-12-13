@@ -40,13 +40,8 @@ public sealed class FinanceOverviewQueries(AppDbContext db) : IFinanceOverviewQu
         var stages = plan.Select(r =>
         {
             var probe = new CustomerContract { Status = r.Status, PaymentPlan = r.PaymentPlan, TotalAmount = r.TotalAmount };
-            return (Stage: PaymentPlanViews.Build(probe, byContract[r.Id].ToList(), [], [], null, nowUtc)!.Stage, r.TotalAmount);
+            return (Stage: PaymentPlanViews.Build(probe, byContract[r.Id].ToList(), [], [], nowUtc)!.Stage, r.TotalAmount);
         }).GroupBy(x => x.Stage).Select(g => new MoneyBucket(g.Key, g.Count(), g.Sum(x => x.TotalAmount))).OrderBy(b => b.Key).ToList();
-
-        // ---- collection (open cases of the contracts in scope)
-        var cases = await db.ContractCollectionCases.AsNoTracking().Where(c => c.Status != CollectionCaseStatuses.Resolved && planIds.Contains(c.ContractId))
-            .Select(c => new { c.Status, c.AmountDue }).ToListAsync(ct);
-        var caseBuckets = cases.GroupBy(c => c.Status).Select(g => new MoneyBucket(g.Key, g.Count(), g.Sum(c => c.AmountDue))).OrderBy(b => b.Key).ToList();
 
         // ---- period: verified money (PayOS provider time, CASH confirmation time)
         var received = await db.PaymentAttempts.AsNoTracking()
@@ -169,9 +164,9 @@ foreach (var l in packageLines.Where(l =>
             Bucket("AWAITING_ACCEPTANCE", awaitingAcceptance.Select(r => byContract[r.Id].Where(i => i.Kind == InstallmentKinds.Balance).Sum(i => i.Amount))),
             Bucket("ACCEPTED_UNPAID", balances.Where(i => i.Status == InstallmentStatuses.Due).Select(i => i.Amount)),
             Bucket("FULLY_PAID", plan.Where(r => r.Status == ContractStatuses.Paid).Select(r => r.TotalAmount)),
-            stages, caseBuckets,
-            Bucket("NEGOTIATIONS", cases.Where(c => c.Status is CollectionCaseStatuses.NegotiationInProgress or CollectionCaseStatuses.AgreementRecorded).Select(c => c.AmountDue)),
-            Bucket("ESCALATIONS", cases.Where(c => c.Status is CollectionCaseStatuses.EscalatedToManager or CollectionCaseStatuses.LegalReviewRequired).Select(c => c.AmountDue)),
+            stages,
+            Bucket("OVERDUE_INSTALLMENTS", installments.Where(Overdue).Select(i => i.Amount)),
+            installments.Count(i => Overdue(i) && i.OverdueNotifiedAt != null),
             Bucket("DEPOSITS_COLLECTED", depositsCollected), Bucket("BALANCES_COLLECTED", balancesCollected),
             byMethod.Select(kv => Bucket(kv.Key, kv.Value)).ToList(),
             Bucket("LEGACY_CONTRACT_PAYMENTS_COLLECTED", legacyCollected), Bucket("UNAPPLIED", unapplied),

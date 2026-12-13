@@ -28,7 +28,7 @@ public sealed class InstallationScheduleWorker(IServiceScopeFactory scopes, Feat
             {
                 logger.LogWarning(ex, "Installation schedule sweep failed; retrying on the next tick.");
             }
-            // 30/70 plan (2026-11-19): overdue installments get a collection case for Sales (no automatic money or asset action).
+            // 30/70 plan: each overdue installment is notified to the customer once (overdue_notified_at; no automatic money or asset action).
             try
             {
                 using var scope = scopes.CreateScope();

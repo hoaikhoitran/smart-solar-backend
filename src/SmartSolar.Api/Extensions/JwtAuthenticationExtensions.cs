@@ -33,7 +33,7 @@ public static class JwtAuthenticationExtensions
                     IssuerSigningKey = new SymmetricSecurityKey(
                         Encoding.UTF8.GetBytes(jwtOptions.SigningKey)),
                     ValidateLifetime = true,
-                    ClockSkew = TimeSpan.FromSeconds(30)
+                    ClockSkew = TimeSpan.FromSeconds(JwtOptions.ClockSkewSeconds)
                 };
 
                 // A valid signature is not enough: the account must still be ACTIVE, not deleted,

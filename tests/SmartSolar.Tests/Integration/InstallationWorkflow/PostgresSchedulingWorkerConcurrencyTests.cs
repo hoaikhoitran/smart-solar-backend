@@ -212,7 +212,7 @@ public sealed class PostgresSchedulingWorkerConcurrencyTests
         await using var check = database.NewContext();
         Assert.Equal(InstallationStatuses.ReworkRequired, (await check.InstallationProjects.AsNoTracking().SingleAsync(p => p.Id == i.ProjectId)).Status);
         Assert.Equal(InstallmentStatuses.Pending, (await check.ContractInstallments.AsNoTracking().SingleAsync(x => x.ContractId == i.Flow.ContractId && x.Sequence == 2)).Status);
-        Assert.Equal(0, await check.ContractCollectionCases.CountAsync());
+        Assert.Equal(0, await check.ContractInstallments.CountAsync(x => x.OverdueNotifiedAt != null));
         var planAfter = await check.InstallationScheduleProposals.AsNoTracking().SingleAsync(p => p.ContractId == i.Flow.ContractId);
         Assert.Equal((planBefore.Status, planBefore.Revision), (planAfter.Status, planAfter.Revision));
         Assert.Equal(1, await check.InstallationEvents.CountAsync(e => e.ProjectId == i.ProjectId && e.EventType == InstallationEventTypes.ReworkRequested));

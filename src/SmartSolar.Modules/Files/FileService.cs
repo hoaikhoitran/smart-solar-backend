@@ -23,7 +23,7 @@ public sealed class FileService(IFileStore store, IStorageObjectVerifier verifie
     public async Task<OperationResult<FileView>> RegisterAsync(RegisterFileCommand command, CancellationToken cancellationToken)
     {
         if (!FilePolicies.ByPurpose.TryGetValue(command.Purpose?.Trim().ToUpperInvariant() ?? "", out var policy))
-            return OperationResult<FileView>.Fail(FileErrorCodes.InvalidPurpose, $"Purpose must be one of {string.Join(", ", FilePurposes.All)}.");
+            return OperationResult<FileView>.Fail(FileErrorCodes.InvalidPurpose, $"Purpose must be one of {string.Join(", ", FilePolicies.ByPurpose.Keys)}.");
 
         var bucket = string.IsNullOrWhiteSpace(command.Bucket) ? options.DefaultBucket : command.Bucket.Trim();
         if (string.IsNullOrWhiteSpace(bucket) || !options.Buckets().Contains(bucket))

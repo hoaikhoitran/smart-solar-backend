@@ -119,10 +119,12 @@ public sealed class EquipmentVisibilityEndpointsTests
         var view = started.GetProperty("items")[0];
         Assert.Equal((ReplacementBlockers.AwaitingReplacementDevice, "NOT_REPAIRED"),
             (view.GetProperty("replacementBlocker").GetString(), view.GetProperty("repairOutcome").GetString()));
-        // The customer sees the same receipt with the replacement under way, without any action to take.
+        // The customer sees the same receipt without any action to take. No replacement is started automatically (2026-12-12): the eligible free
+        // replacement waits for the Manager to record the actual device.
         var mine = await DataOf(await CatalogEndpointsTests.ClientFor(factory, RoleCodes.Customer, o.H.CustomerId)
             .GetAsync($"/api/customers/me/after-sales/pickup-receipts/{receipt.ReceiptId}"));
-        Assert.Equal(System.Text.Json.JsonValueKind.String, mine.GetProperty("items")[0].GetProperty("replacementRequiredAt").ValueKind);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, mine.GetProperty("items")[0].GetProperty("replacementRequiredAt").ValueKind);
+        Assert.Equal("NOT_REPAIRED", mine.GetProperty("items")[0].GetProperty("repairOutcome").GetString());
     }
 
     [Fact]

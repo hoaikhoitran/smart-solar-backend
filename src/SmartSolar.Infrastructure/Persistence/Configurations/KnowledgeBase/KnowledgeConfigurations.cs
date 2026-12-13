@@ -31,7 +31,7 @@ public sealed class KnowledgeDocumentConfiguration : IEntityTypeConfiguration<Kn
         // Every existing document becomes INTERNAL: nothing is exposed to customers by the migration.
         builder.Property(x => x.Audience).HasColumnName("audience").HasMaxLength(20).IsRequired().HasDefaultValue(KnowledgeAudiences.Internal);
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
-        builder.HasIndex(x => x.Status).HasDatabaseName("ix_knowledge_document_status");
+        // (status, audience) also serves every status-only lookup: the former single-column status index was a redundant prefix (dropped 2026-12-13).
         builder.HasIndex(x => new { x.Status, x.Audience }).HasDatabaseName("ix_knowledge_document_status_audience");
         builder.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         // The latest / published version must exist AND belong to this document: composite FKs onto the

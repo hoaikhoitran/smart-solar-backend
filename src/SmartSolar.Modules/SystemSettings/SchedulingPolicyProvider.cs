@@ -39,6 +39,13 @@ public sealed class SchedulingPolicySnapshot
 
     /// <summary>Booking horizon and minimum lead, as the calendar takes them.</summary>
     public Scheduling.Domain.BookingLimits Booking => new(BookingHorizonDays, MinimumBookingLeadMinutes);
+
+    /// <summary>
+    /// Limits for a start that opens a job to technicians (PENDING_ACCEPTANCE): the lead is also at least
+    /// <see cref="AcceptanceMinimumLeadMinutes"/>, so the acceptance deadline LEAST(now + window, start − acceptance lead) is always
+    /// after the booking. A slot exactly at now + acceptance lead would give a deadline equal to now and is not offered.
+    /// </summary>
+    public Scheduling.Domain.BookingLimits OpenJobBooking => new(BookingHorizonDays, Math.Max(MinimumBookingLeadMinutes, AcceptanceMinimumLeadMinutes));
 }
 
 /// <summary>

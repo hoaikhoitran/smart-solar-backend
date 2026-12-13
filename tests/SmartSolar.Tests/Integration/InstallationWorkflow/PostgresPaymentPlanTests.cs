@@ -65,7 +65,7 @@ public sealed class PostgresPaymentPlanTests
         var contract = await read.CustomerContracts.SingleAsync(c => c.Id == flow.ContractId);
         Assert.Equal((ContractStatuses.Paid, PaymentPlans.Deposit30Balance70), (contract.Status, contract.PaymentPlan));
         Assert.All(await read.ContractInstallments.Where(i => i.ContractId == flow.ContractId).ToListAsync(), i => Assert.Equal(InstallmentStatuses.Paid, i.Status));
-        Assert.Equal(CollectionCaseStatuses.Resolved, (await read.ContractCollectionCases.SingleAsync()).Status);
+        Assert.NotNull((await read.ContractInstallments.SingleAsync(i => i.ContractId == flow.ContractId && i.Sequence == 2)).OverdueNotifiedAt);
         Assert.Equal(contract.TotalAmount, await read.PaymentAttemptItems.Where(i => i.Status == PaymentItemStatuses.Settled).SumAsync(i => i.Amount));
     }
 
@@ -219,7 +219,8 @@ public sealed class PostgresPaymentPlanTests
         var opened = await RaceAsync(database, 5, (db, _) => ctx.Ledger(db).SweepOverdueAsync(10, None));
         Assert.Equal(1, opened.Sum());
         await using var check = database.NewContext();
-        Assert.Equal(1, await check.ContractCollectionCases.CountAsync());
+        Assert.Equal(1, await check.AfterSalesNotifications.CountAsync(n => n.Type == SmartSolar.Modules.Common.Notifications.CustomerNotificationTypes.ContractBalanceOverdue));
+        Assert.Equal(1, await check.ContractInstallments.CountAsync(i => i.OverdueNotifiedAt != null));
     }
 
     [PostgresFact]

@@ -121,23 +121,4 @@ public sealed class TechnicianScheduleOnSiteTests
         Assert.Equal(InstallationScheduleErrorCodes.ContractNotSigned, (await schedules.ProposeAsync(legacy.TechnicianId, false, legacyDraft.ContractId, Plan(), None)).ErrorCode);
         Assert.Equal(0, await ctx.Db.InstallationScheduleProposals.CountAsync());
     }
-
-    [Fact]
-    public async Task SCHEDULE_ONSITE_004_An_open_offer_of_the_retired_customer_selection_is_withdrawn_when_the_technician_records_the_date()
-    {
-        await using var ctx = InstallationWorkflowTestContext.Create();
-        var (cart, _, draft) = await PrepaidDraftAsync(ctx);
-        var now = ctx.Clock.GetUtcNow();
-        ctx.Db.InstallationSlotOffers.Add(new InstallationSlotOffer
-        {
-            Id = Guid.NewGuid(), ContractId = draft.ContractId, TechnicianUserId = cart.TechnicianId, StartsAt = At(8, 0, Day.AddDays(4)), EndsAt = At(12, 0, Day.AddDays(4)),
-            Status = InstallationSlotOfferStatuses.Open, CreatedByUserId = cart.TechnicianId, CreatedAt = now, UpdatedAt = now,
-        });
-        await ctx.Db.SaveChangesAsync();
-        ctx.Db.ChangeTracker.Clear();
-
-        Assert.True((await ctx.Schedules().ProposeAsync(cart.TechnicianId, false, draft.ContractId, Plan(), None)).Succeeded);
-        var offer = await ctx.Db.InstallationSlotOffers.AsNoTracking().SingleAsync();
-        Assert.Equal((InstallationSlotOfferStatuses.Withdrawn, "REPLACED_BY_TECHNICIAN_SCHEDULE"), (offer.Status, offer.WithdrawnReason));
-    }
 }

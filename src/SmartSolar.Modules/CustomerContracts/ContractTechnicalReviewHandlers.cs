@@ -130,6 +130,22 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             if (await EditableAsync(c, token) is { } problem) return problem;
             if (await InvalidateFinalizationAsync(c, technicianUserId, "finalized again", now, token) is { } blocked) return blocked;
             if (await SurveyProblemAsync(c, token) is { } survey) return survey;
+            // 2026-12-13: the customer is identified by the account's full name and the 12-digit personal identification number (never logged). The name is
+            // taken from the customer account at finalization (a client never supplies it); the signing content freezes it at the customer's signature.
+            if ((await contracts.GetUserNamesAsync([c.CustomerUserId], token)).GetValueOrDefault(c.CustomerUserId)?.Trim() is { Length: > 0 } accountName
+                && ContractCustomerIdentity.FullName(c.CustomerSnapshot) != accountName
+                && System.Text.Json.Nodes.JsonNode.Parse(c.CustomerSnapshot) is System.Text.Json.Nodes.JsonObject snapshot)
+            {
+                snapshot["customerName"] = accountName;
+                c.CustomerSnapshot = snapshot.ToJsonString();
+            }
+            var identityErrors = new Dictionary<string, string[]>();
+            if (ContractCustomerIdentity.FullName(c.CustomerSnapshot) is null)
+                identityErrors["customerName"] = ["The customer's full name is missing from the customer account; the customer updates the profile, then finalize again."];
+            if (c.PaymentPlan is not null && ContractCustomerIdentity.Normalize(ContractCustomerIdentity.IdentityNumber(c.SupplementJson)) is null)
+                identityErrors[ContractCustomerIdentity.IdentityNumberKey] = [$"{ContractCustomerIdentity.IdentityNumberLabel} (12 digits) is required before finalization."];
+            if (identityErrors.Count > 0)
+                return OperationResult<bool>.Fail(ContractErrorCodes.CustomerIdentityInvalid, "The customer's identity is incomplete.", identityErrors);
             var schedule = await ContractWarrantySchedule.RebuildAsync(warranty, c.Id, c.QuotationId, now, token);
             var missing = schedule.Where(i => i.Status == ContractWarrantyItemStatuses.PolicyMissing).Select(i => i.Name).ToList();
             if (schedule.Count == 0 || missing.Count > 0)
@@ -137,6 +153,13 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
                     "Every equipment line and the installation workmanship need an active warranty policy: an Admin configures it, a Manager activates it, then finalize again.",
                     new { missingPolicyLines = missing });
             if (schedule.FirstOrDefault(i => i.Category == WarrantyCategories.InstallationWorkmanship) is { DurationMonths: { } months }) c.WarrantyMonths = months;
+            // 2026-12-13: an unsigned draft created with the earlier clause wording is corrected before its content is hashed (deposit after both signatures,
+            // V4 cash confirmation, no technical version in the heading). Nobody signed it yet (EditableAsync); signed content is never changed.
+            if (c.PaymentPlan is not null && c.Terms is { } terms && PaymentPlanCalculator.ModernizeLegacyClauses(terms) is var corrected && corrected != terms)
+            {
+                c.Terms = corrected;
+                Event(c, "PAYMENT_CLAUSES_CORRECTED", c.Status, c.Status, technicianUserId, "legacy payment clause wording corrected before finalization", now);
+            }
             c.CanonicalHash = ContractHandlers.CanonicalHash(c);
             var from = c.TechnicalReviewStatus;
             c.TechnicalReviewStatus = ContractTechnicalReviewStatuses.PendingReview;
@@ -265,6 +288,17 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
         foreach (var property in supplement.Value.EnumerateObject())
         {
             if (!KeyPattern().IsMatch(property.Name)) return (null, $"Invalid key '{property.Name}' (letters, digits, '_', at most 50).");
+            // The customer's name comes from their account only; the identity number is the one particular typed by hand (12 digits, canonical key).
+            if (ContractCustomerIdentity.IsNameKey(property.Name))
+                return (null, $"'{property.Name}' cannot be supplemented: the customer's full name comes from the customer account.");
+            if (ContractCustomerIdentity.IsIdentityKey(property.Name))
+            {
+                var number = property.Value.ValueKind == JsonValueKind.String ? ContractCustomerIdentity.Normalize(property.Value.GetString()) : null;
+                if (number is null) return (null, $"'{property.Name}': {ContractCustomerIdentity.IdentityNumberLabel} must be exactly 12 digits.");
+                if (values.ContainsKey(ContractCustomerIdentity.IdentityNumberKey)) return (null, "Give the identity number once (identityNumber).");
+                values[ContractCustomerIdentity.IdentityNumberKey] = number;
+                continue;
+            }
             if (known.Contains(property.Name))
                 return (null, $"'{property.Name}' is already in the contract's customer / site data; only missing particulars are supplemented.");
             if (ForbiddenKeys.Contains(property.Name.Replace("_", "").ToLowerInvariant()))

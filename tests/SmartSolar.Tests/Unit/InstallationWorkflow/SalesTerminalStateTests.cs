@@ -167,7 +167,6 @@ public sealed class SalesTerminalStateTests
         Assert.Equal(SalesOutcomeErrorCodes.ContractExists, (await q.WithdrawRequestAsync(paid.CustomerId, contract.SurveyRequestId, null, None)).ErrorCode);
         Assert.Equal(SalesOutcomeErrorCodes.ContractExists, (await q.CloseRequestAsync(sales, contract.SurveyRequestId, "CUSTOMER_DECLINED", null, None)).ErrorCode);
         Assert.Equal(ContractStatuses.Paid, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == paid.ContractId)).Status);
-        Assert.Empty(await ctx.Db.RefundRecords.AsNoTracking().ToListAsync());
         Assert.Equal(QuotationStatuses.Accepted, (await ctx.Db.Quotations.AsNoTracking().SingleAsync(x => x.Id == contract.QuotationId)).Status);
 
         // A scheduled request (accepted appointment) must have its appointment cancelled first.

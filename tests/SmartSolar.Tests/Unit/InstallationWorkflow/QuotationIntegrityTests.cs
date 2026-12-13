@@ -67,14 +67,36 @@ public sealed class QuotationIntegrityTests
         Assert.Null(issued.Value.PricingReview);   // review state exists only for drafts
     }
 
+    /// <summary>
+    /// Conditional conclusions are refused on input since 2026-12-12, but drafts generated before that from a FEASIBLE_WITH_CONDITIONS survey can
+    /// still be waiting for Sales: their stored pricing basis carries CONDITIONS_REQUIRE_REVIEW, which only a review note resolves. Seeded here as
+    /// that historical draft (a draft waiting for a missing labor price, whose stored basis then gets the conditional issue it had).
+    /// </summary>
     [Fact]
     public async Task Conditions_to_review_need_a_review_note_which_is_recorded_on_the_issue()
     {
-        var (ctx, s, catalog) = await ReadyAsync();
+        var (ctx, s, catalog) = await ReadyAsync(laborPrice: 0m);
         await using var _ = ctx;
-        await AutomaticQuotationFixture.CompleteAsync(ctx, s, catalog.StandardBill(), feasibility: "FEASIBLE_WITH_CONDITIONS");
+        await AutomaticQuotationFixture.CompleteAsync(ctx, s, catalog.StandardBill());
         var q = ctx.Quotations();
+        var waiting = Assert.Single(await q.ListPendingReviewAsync(s.Sales.Id, false, None));
+        var stored = await ctx.Db.Quotations.SingleAsync(x => x.Id == waiting.QuotationId);
+        var basis = System.Text.Json.Nodes.JsonNode.Parse(stored.PricingBasisJson!)!.AsObject();
+        var issues = basis.First(p => p.Key.Equals("issues", StringComparison.OrdinalIgnoreCase)).Value!.AsArray();
+        var conditional = issues[0]!.DeepClone().AsObject();
+        foreach (var key in conditional.Select(p => p.Key).ToList())
+            conditional[key] = key.Equals("code", StringComparison.OrdinalIgnoreCase) ? PricingIssueCodes.ConditionsRequireReview
+                : key.Equals("message", StringComparison.OrdinalIgnoreCase) ? "The installation is feasible with conditions; Sales must review how they are priced."
+                : null;
+        issues.Add(conditional);
+        basis[basis.First(p => p.Key.Equals("installationFeasibility", StringComparison.OrdinalIgnoreCase)).Key] = "FEASIBLE_WITH_CONDITIONS";
+        stored.PricingBasisJson = basis.ToJsonString();
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
+        var priced = (await q.UpdateHeaderAsync(s.Sales.Id, waiting.QuotationId, waiting.Revision,
+            new QuotationHeaderInput(2_000_000m, waiting.TransportCost, 0m, 0m, 0m, waiting.ValidUntil, null, null), None)).Value!;
         var draft = Assert.Single(await q.ListPendingReviewAsync(s.Sales.Id, false, None));
+        Assert.Equal(PricingIssueCodes.ConditionsRequireReview, Assert.Single(priced.PricingReview!.Outstanding).Code);
         Assert.True(draft.PricingReview!.NoteRequired);
 
         Assert.Equal(QuotationErrorCodes.PricingReviewRequired, (await q.IssueAsync(s.Sales.Id, draft.QuotationId, draft.Revision, None)).ErrorCode);
