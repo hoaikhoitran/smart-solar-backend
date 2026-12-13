@@ -139,7 +139,7 @@ public sealed class EquipmentLifecycleTests
         => new("NOT_REPAIRED", null, "Manufacturer test bench: cells dead", await PhotoAsync(ctx, manager), "Retained by the manufacturer under RMA-881");
 
     [Fact]
-    public async Task Not_repaired_starts_the_replacement_at_once_without_a_customer_step_or_a_charge_and_only_once()
+    public async Task Not_repaired_waits_for_the_eligible_replacement_device_without_a_customer_step_or_a_charge_and_is_recorded_once()
     {
         await using var ctx = Create();
         var o = await OffSiteRepairTests.RepairVisitAsync(ctx);

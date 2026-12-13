@@ -10,8 +10,9 @@ namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
 /// <summary>
 /// Survey feasibility (2026-12-13): the three criteria are mandatory, the backend derives the result (any NOT_SUITABLE = NOT_FEASIBLE, never overridden), a
-/// NOT_FEASIBLE result needs the technician's explanation, the customer sees the result (label, failed criteria, explanation, completion time) on the survey
-/// request and receives one notification, and a failed survey never reaches a quotation.
+/// NOT_FEASIBLE result needs the technician's explanation (non-blank, at most 2000 characters), the customer sees the result (label, failed criteria,
+/// explanation, completion time) on the survey request and receives one notification, and a failed survey never reaches a quotation. The FEASIBLE customer
+/// view is asserted in OnSiteSurveyTests.Assigned_technician_completes_the_survey_and_the_request_becomes_completed.
 /// </summary>
 public sealed class SurveyFeasibilityResultTests
 {
@@ -42,32 +43,24 @@ public sealed class SurveyFeasibilityResultTests
             .Where(n => n.RecipientUserId == s.Request.Customer.Id && n.Type == CustomerNotificationTypes.SurveyNotFeasible).ToListAsync();
 
     [Fact]
-    public async Task All_criteria_suitable_is_FEASIBLE_and_the_customer_sees_it_without_a_notice()
-    {
-        var (ctx, s, revision) = await StartedAsync();
-        await using var _ = ctx;
-        var completed = await SaveAndCompleteAsync(ctx, s, revision, OnSiteSurveyTests.FullData() with { InstallationFeasibility = null });
-        Assert.True(completed.Succeeded, completed.Message);
-        Assert.Equal("FEASIBLE", completed.Value!.Data.InstallationFeasibility);
-
-        var detail = (await ctx.Scheduling.CustomerQueries().GetAsync(s.Request.Customer.Id, s.Request.Request.Id, None)).Value!;
-        Assert.Equal(("FEASIBLE", "Đủ điều kiện lắp đặt"), (detail.SurveyResult!.Result, detail.SurveyResult.ResultLabel));
-        Assert.Empty(detail.SurveyResult.FailedCriteria);
-        Assert.Null(detail.SurveyResult.Explanation);
-        Assert.Empty(await NoticesAsync(ctx, s));
-    }
-
-    [Fact]
     public async Task A_failed_criterion_makes_it_NOT_FEASIBLE_needs_a_real_reason_and_the_customer_sees_the_failed_criteria_and_explanation_once()
     {
         var (ctx, s, revision) = await StartedAsync();
         await using var _ = ctx;
         var failing = OnSiteSurveyTests.FullData() with { StructuralSuitability = "NOT_SUITABLE", ElectricalSuitability = "NOT_SUITABLE", InstallationFeasibility = null };
 
-        // A technician cannot conclude FEASIBLE against a failed criterion.
-        var overridden = await ctx.OnSite().SaveAsync(new SaveOnSiteSurveyCommand(s.Technician.Id, s.AppointmentId, revision,
-            failing with { InstallationFeasibility = "FEASIBLE", FeasibilityReasons = "x" }), None);
-        Assert.Equal("VALIDATION_FAILED", overridden.ErrorCode);
+        // A: a technician cannot conclude FEASIBLE against a failed criterion, nor send the retired conditional conclusion; B: a reason above 2000 characters.
+        foreach (var refusedData in new[]
+                 {
+                     failing with { InstallationFeasibility = "FEASIBLE", FeasibilityReasons = "x" },
+                     failing with { InstallationFeasibility = "FEASIBLE_WITH_CONDITIONS", FeasibilityReasons = "x" },
+                     failing with { FeasibilityReasons = new string('r', 2001) },
+                 })
+        {
+            var refused = await ctx.OnSite().SaveAsync(new SaveOnSiteSurveyCommand(s.Technician.Id, s.AppointmentId, revision, refusedData), None);
+            Assert.Equal("VALIDATION_FAILED", refused.ErrorCode);
+        }
+        Assert.Equal(revision, (await ctx.Db.OnSiteSurveyReports.AsNoTracking().SingleAsync()).Revision);   // nothing saved
         // Without a reason, or with only whitespace, the failed survey cannot be completed.
         foreach (var blank in new[] { null, "    " })
         {

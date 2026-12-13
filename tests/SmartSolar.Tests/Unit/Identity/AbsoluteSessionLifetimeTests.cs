@@ -10,8 +10,8 @@ namespace SmartSolar.Tests.Unit.Identity;
 
 /// <summary>
 /// Absolute login session (2026-12-13): 24 hours from the successful login for every role. Refresh keeps working inside the session, rotation never extends
-/// it, access tokens never validate after it (they end <see cref="JwtOptions.ClockSkewSeconds"/> before it, the skew the API tolerates), and logout /
-/// revocation still end it at once.
+/// it and access tokens never validate after it (they end <see cref="JwtOptions.ClockSkewSeconds"/> before it, the skew the API tolerates). Logout and
+/// revocation are covered by RefreshAndLogoutHandlerTests / RefreshTokenSecurityTests.
 /// </summary>
 public class AbsoluteSessionLifetimeTests
 {
@@ -96,17 +96,5 @@ public class AbsoluteSessionLifetimeTests
         Assert.InRange(first.RefreshTokenExpiresAt, DateTimeOffset.UtcNow.AddHours(24).AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(24));
         var second = await handler.HandleAsync(new RefreshTokenCommand(first.RefreshToken), CancellationToken.None);
         Assert.Equal(first.RefreshTokenExpiresAt, second.RefreshTokenExpiresAt);   // capped once, then absolute
-    }
-
-    [Fact]
-    public async Task Logout_and_revocation_still_end_the_session_at_once()
-    {
-        await using var ctx = new IdentityTestContext();
-        var (_, login) = await SignedInAsync(ctx);
-
-        await ctx.CreateLogoutHandler().HandleAsync(new LogoutCommand(login.RefreshToken), CancellationToken.None);
-
-        Assert.Equal(RefreshOutcome.Invalid,
-            (await ctx.CreateRefreshTokenHandler().HandleAsync(new RefreshTokenCommand(login.RefreshToken), CancellationToken.None)).Outcome);
     }
 }

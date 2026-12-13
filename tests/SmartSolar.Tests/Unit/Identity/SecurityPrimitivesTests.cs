@@ -111,25 +111,16 @@ public class JwtAccessTokenServiceTests
     private static JwtSecurityToken Read(string token) => new JwtSecurityTokenHandler().ReadJwtToken(token);
 
     [Fact]
-    public void Generates_a_token_carrying_subject_email_and_roles()
+    public void Generates_a_token_carrying_subject_email_and_every_role_the_user_holds()
     {
         var user = User();
 
-        var issued = new JwtAccessTokenService(Options()).Generate(user, new[] { "CUSTOMER" });
+        var issued = new JwtAccessTokenService(Options()).Generate(user, new[] { "CUSTOMER", "ADMIN" });
 
         var jwt = Read(issued.Token);
         Assert.Equal(user.Id.ToString(), jwt.Claims.Single(c => c.Type == JwtRegisteredClaimNames.Sub).Value);
         Assert.Equal(user.Email, jwt.Claims.Single(c => c.Type == JwtRegisteredClaimNames.Email).Value);
-        Assert.Equal("CUSTOMER", jwt.Claims.Single(c => c.Type == ClaimTypes.Role).Value);
-    }
-
-    [Fact]
-    public void Includes_every_role_the_user_holds()
-    {
-        var issued = new JwtAccessTokenService(Options()).Generate(User(), new[] { "CUSTOMER", "ADMIN" });
-
-        var roles = Read(issued.Token).Claims.Where(c => c.Type == ClaimTypes.Role).Select(c => c.Value).ToList();
-        Assert.Equal(new[] { "CUSTOMER", "ADMIN" }, roles);
+        Assert.Equal(new[] { "CUSTOMER", "ADMIN" }, jwt.Claims.Where(c => c.Type == ClaimTypes.Role).Select(c => c.Value));
     }
 
     [Fact]
@@ -194,9 +185,13 @@ public class JwtAccessTokenServiceTests
                     System.Text.Encoding.UTF8.GetBytes(options.SigningKey)),
                 ValidateIssuerSigningKey = true
             },
-            out _);
+            out var validated);
 
-        Assert.NotNull(principal);
+        // Valid for the configured issuer / audience / key, and the validated principal carries the account and its role.
+        Assert.Equal(options.Issuer, validated.Issuer);
+        Assert.Contains(options.Audience, ((JwtSecurityToken)validated).Audiences);
+        Assert.True(principal.IsInRole("CUSTOMER"));
+        Assert.Equal(User().Email, principal.FindFirst(ClaimTypes.Email)?.Value ?? principal.FindFirst(JwtRegisteredClaimNames.Email)?.Value);
     }
 
     [Fact]

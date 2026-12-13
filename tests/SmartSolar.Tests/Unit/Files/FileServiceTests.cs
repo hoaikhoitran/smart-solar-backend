@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using SmartSolar.Infrastructure.Persistence;
 using SmartSolar.Modules.Files;
@@ -56,7 +57,8 @@ public sealed class FileServiceTests
 
         var result = await service.RegisterAsync(Command(user.Id, FilePurposes.ContractDocument, key, "x.pdf", "application/pdf", 100), CancellationToken.None);
 
-        Assert.True(result.ErrorCode == FileErrorCodes.InvalidObjectKey, why);
+        Assert.True(result.ErrorCode == FileErrorCodes.InvalidObjectKey, $"{why}: got {result.ErrorCode}");
+        Assert.Equal(0, await ctx.Db.StoredFiles.CountAsync());   // nothing registered for a refused key
     }
 
     [Fact]

@@ -65,6 +65,11 @@ public sealed class OnSiteSurveyTests
         // Repeating completion is idempotent.
         var again = await ctx.OnSite().CompleteAsync(new CompleteOnSiteSurveyCommand(s.Technician.Id, s.AppointmentId, 0), CancellationToken.None);
         Assert.Equal(view.Revision, again.Value!.Revision);
+        // All three criteria SUITABLE → FEASIBLE (derived); the customer sees it on the request, without failed criteria, explanation or notice.
+        Assert.Equal("FEASIBLE", view.Data.InstallationFeasibility);
+        var result = (await ctx.Scheduling.CustomerQueries().GetAsync(s.Request.Customer.Id, s.Request.Request.Id, CancellationToken.None)).Value!.SurveyResult!;
+        Assert.Equal(("FEASIBLE", "Đủ điều kiện lắp đặt", 0, (string?)null), (result.Result, result.ResultLabel, result.FailedCriteria.Count, result.Explanation));
+        Assert.Equal(0, await ctx.Db.AfterSalesNotifications.CountAsync(n => n.Type == SmartSolar.Modules.Common.Notifications.CustomerNotificationTypes.SurveyNotFeasible));
     }
 
     [Fact]

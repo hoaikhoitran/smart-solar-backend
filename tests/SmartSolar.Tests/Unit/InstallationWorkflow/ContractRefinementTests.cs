@@ -9,9 +9,9 @@ namespace SmartSolar.Tests.Unit.InstallationWorkflow;
 
 /// <summary>
 /// Contract refinement (2026-12-13): customer identity (account name + 12-digit personal identification number) required at finalization and frozen at the
-/// customer's signature; the Manager's countersignature (optional review note) and rejection (mandatory reason, persisted, notified, customer-facing, no
-/// payment for the rejected revision, correction and re-signing); V4 payment clauses without internal notes; warranty and free replacement terms; and the
-/// generated PDF for three synthetic contracts (written to SMARTSOLAR_PDF_SAMPLES_DIR when that variable is set, for visual inspection).
+/// customer's signature; V4 payment clauses without internal notes; warranty and free replacement terms in the frozen content and the generated PDF (three
+/// synthetic contracts, written to SMARTSOLAR_PDF_SAMPLES_DIR when set). The Manager's countersignature and rejection rules are ContractSignBeforeDepositTests
+/// SIGN02 / SIGN03.
 /// </summary>
 public sealed class ContractRefinementTests
 {
@@ -31,24 +31,39 @@ public sealed class ContractRefinementTests
 
     // ================================================================== customer identity
 
-    [Fact]
-    public async Task The_identity_number_is_12_digits_kept_as_text_and_the_name_never_comes_from_the_technician()
+    /// <summary>
+    /// N/A/B of the one hand-typed identity particular: 12 digits (B: 11 and 13 refused), digits only, leading zeros kept as text, spaces removed; a name is
+    /// never accepted from the technician. A refused supplement changes nothing; the number never appears in the audit details.
+    /// </summary>
+    [Theory]
+    [InlineData("identityNumber", "001099012346", "001099012346")]      // N/B: exactly 12 digits, leading zeros kept
+    [InlineData("citizenId", "001 099 012 346", "001099012346")]        // N: an older key with spaces → canonical identityNumber
+    [InlineData("identityNumber", "00109901234", null)]                 // B: 11 digits
+    [InlineData("identityNumber", "0010990123456", null)]               // B: 13 digits
+    [InlineData("identityNumber", "0010990123AB", null)]                // A: not only digits
+    [InlineData("identityNumber", "   ", null)]                         // A: whitespace only
+    [InlineData("customerFullName", "Tên khác", null)]                  // A: a replacement name
+    public async Task The_identity_number_is_exactly_12_digits_kept_as_text_and_the_name_never_comes_from_the_technician(string key, string value, string? stored)
     {
         var (ctx, flow) = await PreparedAsync();
         await using var _ = ctx;
-        var reviews = ctx.ContractReviews();
-        async Task<string?> SupplementAsync(object value)
-            => (await reviews.SupplementAsync(flow.TechnicianId, flow.ContractId, await RevisionAsync(ctx, flow.ContractId), JsonSerializer.SerializeToElement(value), None)).ErrorCode;
+        var before = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).SupplementJson;
 
-        Assert.Equal("VALIDATION_FAILED", await SupplementAsync(new { identityNumber = "01234567890" }));      // 11 digits
-        Assert.Equal("VALIDATION_FAILED", await SupplementAsync(new { identityNumber = "0123456789AB" }));     // letters
-        Assert.Equal("VALIDATION_FAILED", await SupplementAsync(new { identityNumber = "   " }));
-        Assert.Equal("VALIDATION_FAILED", await SupplementAsync(new { customerFullName = "Tên khác" }));       // a replacement name is refused
-        Assert.Null(await SupplementAsync(new { citizenId = "001 099 012 346" }));                              // spaces removed, stored under identityNumber
-        var stored = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).SupplementJson!;
-        Assert.Equal("001099012346", JsonDocument.Parse(stored).RootElement.GetProperty("identityNumber").GetString());   // leading zeros kept
+        var result = await ctx.ContractReviews().SupplementAsync(flow.TechnicianId, flow.ContractId, await RevisionAsync(ctx, flow.ContractId),
+            JsonSerializer.SerializeToElement(new Dictionary<string, string> { [key] = value }), None);
+
+        var after = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).SupplementJson;
+        if (stored is null)
+        {
+            Assert.Equal("VALIDATION_FAILED", result.ErrorCode);
+            Assert.Contains("supplement", JsonSerializer.Serialize(result.Details));
+            Assert.Equal(before, after);   // nothing changed
+            return;
+        }
+        Assert.True(result.Succeeded, result.ErrorCode + " " + result.Message);
+        Assert.Equal(stored, JsonDocument.Parse(after!).RootElement.GetProperty("identityNumber").GetString());
         Assert.DoesNotContain(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId).Select(e => e.Detail).ToListAsync(),
-            d => d != null && d.Contains("001099012346"));   // never in the audit details
+            d => d != null && d.Contains(stored));
     }
 
     [Fact]
@@ -74,79 +89,6 @@ public sealed class ContractRefinementTests
         await ctx.Db.UserAccounts.Where(u => u.Id == flow.CustomerId).ExecuteUpdateAsync(s => s.SetProperty(u => u.FullName, "Tên đã đổi"));
         var again = SigningContentSerializer.Deserialize((await ctx.Db.ContractSigningSnapshots.AsNoTracking().SingleAsync(s => s.ContractId == flow.ContractId)).ContentJson);
         Assert.Equal("Trần Thị Bình", again.Customer.GetProperty("customerName").GetString());
-    }
-
-    // ================================================================== Manager review
-
-    [Fact]
-    public async Task The_Manager_countersigns_only_after_the_customer_with_an_authorization_and_records_the_decision_once()
-    {
-        var (ctx, flow) = await PreparedAsync();
-        await using var _ = ctx;
-        await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
-
-        // Before the customer's signature.
-        Assert.Equal(ContractSigningErrorCodes.CustomerSignatureRequired, (await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).ErrorCode);
-        Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
-        // A Manager without a signatory authorization.
-        var other = await ctx.Scheduling.SeedStaffAsync("Unauthorized manager", SmartSolar.Modules.Identity.Constants.RoleCodes.Manager);
-        Assert.Equal(ContractSigningErrorCodes.SignatoryNotAuthorized, (await ContractSigningFlow.TryManagerCountersignAsync(ctx, other.Id, flow.ContractId)).ErrorCode);
-        // A customer cannot add a review note; the Manager's note is recorded with the decision.
-        var package = (await ctx.ContractSigning().StaffPackageAsync(flow.Manager.Id, flow.ContractId, None)).Value!;
-        var image = await ctx.VerifiedFileAsync(flow.Manager.Id, SmartSolar.Modules.Files.FilePurposes.ContractSignature, "png");
-        var signed = await ctx.ContractSigning().SignAsCompanyAsync(flow.Manager.Id, flow.ContractId,
-            new SignContractInput(package.DocumentHash, package.ApprovedRevision, true, ContractSigningHandlers.StatementVersion, image, "  Đã kiểm tra cấu hình và bảo hành.  "), None);
-        Assert.True(signed.Succeeded, signed.ErrorCode + " " + signed.Message);
-        var approval = await ctx.Db.ContractEvents.AsNoTracking().SingleAsync(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_APPROVED_BY_MANAGER");
-        Assert.Equal(flow.Manager.Id, approval.ActorUserId);
-        Assert.Contains($"approved revision {package.ApprovedRevision}", approval.Detail);
-        Assert.Contains("note: Đã kiểm tra cấu hình và bảo hành.", approval.Detail);
-        // Duplicate approval and a rejection after it.
-        Assert.False((await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).Succeeded);
-        Assert.Equal(ContractErrorCodes.InvalidState, (await ctx.ContractSigning().RejectAsync(flow.Manager.Id, flow.ContractId, "late", null, None)).ErrorCode);
-        Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_APPROVED_BY_MANAGER").ToListAsync());
-    }
-
-    [Fact]
-    public async Task A_rejection_needs_a_reason_is_persisted_notified_and_shown_to_the_customer_and_blocks_payment_until_resigned()
-    {
-        var (ctx, flow) = await PreparedAsync();
-        await using var _ = ctx;
-        await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
-        Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
-        var signing = ctx.ContractSigning();
-
-        foreach (var blank in new[] { null, "", "   " })
-            Assert.Equal(ContractErrorCodes.ReasonRequired, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, blank, null, None)).ErrorCode);
-        Assert.Equal(ContractErrorCodes.StaleRevision, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "x", 1, None)).ErrorCode);
-        var technicianAsManager = await signing.RejectAsync(flow.TechnicianId, flow.ContractId, "not mine", null, None);
-        Assert.False(technicianAsManager.Succeeded);
-
-        var reason = "Công suất biến tần không khớp với biên bản khảo sát; cần cập nhật cấu hình. " + new string('x', 700);
-        Assert.True((await signing.RejectAsync(flow.Manager.Id, flow.ContractId, reason, await RevisionAsync(ctx, flow.ContractId), None)).Succeeded);
-        Assert.Equal(ContractErrorCodes.InvalidState, (await signing.RejectAsync(flow.Manager.Id, flow.ContractId, "again", null, None)).ErrorCode);   // duplicate
-
-        var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId);
-        Assert.Equal((ContractTechnicalReviewStatuses.Returned, reason, flow.Manager.Id), (contract.TechnicalReviewStatus, contract.TechnicalReviewReason, contract.TechnicalReviewedByUserId));
-        var customerNotice = await ctx.Db.AfterSalesNotifications.AsNoTracking().SingleAsync(n => n.RecipientUserId == flow.CustomerId && n.Type == "CONTRACT_RETURNED_FOR_CORRECTION");
-        Assert.StartsWith($"Hợp đồng {contract.ContractNumber} chưa được phê duyệt. Lý do: Công suất biến tần", customerNotice.Message);
-        Assert.True(customerNotice.Message.Length <= 500);
-        var technicianNotice = await ctx.Db.AfterSalesNotifications.AsNoTracking().SingleAsync(n => n.RecipientUserId == flow.TechnicianId && n.Type == "CONTRACT_REJECTED_BY_MANAGER");
-        Assert.Contains("Lý do: Công suất biến tần", technicianNotice.Message);
-        // Customer-facing reason in the contract detail.
-        var view = (await ctx.Contracts().GetForCustomerAsync(flow.CustomerId, flow.ContractId, None)).Value!;
-        Assert.Equal((ContractTechnicalReviewStatuses.Returned, reason), (view.ManagerReview!.Status, view.ManagerReview.RejectionReason));
-
-        // No deposit for the rejected revision.
-        Assert.False((await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Customer, flow.CustomerId, flow.ContractId, 1, "ONLINE", None)).Succeeded);
-        // Correction: finalized again; the customer signs again (the old signature is WITHDRAWN and never reused); the Manager countersigns.
-        await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
-        Assert.Equal(ContractSigningErrorCodes.CustomerSignatureRequired, (await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).ErrorCode);
-        Assert.True((await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId)).Succeeded);
-        Assert.True((await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId)).Succeeded);
-        Assert.Equal(2, await ctx.Db.ContractSigningSnapshots.CountAsync(s => s.ContractId == flow.ContractId));   // history kept, never mutated
-        Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_REJECTED_BY_MANAGER").ToListAsync());
-        Assert.True((await ctx.InstallmentPayments().StartAsync(InstallmentPayer.Customer, flow.CustomerId, flow.ContractId, 1, "ONLINE", None)).Succeeded);
     }
 
     // ================================================================== clauses
