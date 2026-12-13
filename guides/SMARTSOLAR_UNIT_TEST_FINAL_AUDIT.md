@@ -151,3 +151,32 @@ The weak-assertion candidates were reviewed. Most assert a boolean business pred
 3. **In-memory component tests:** most `InstallationWorkflow` / `AfterSales` "unit" tests drive real handlers on an in-memory SQLite context (the project's convention). They are component-level, not isolated unit tests. PostgreSQL-specific behaviour (row locks, races) is covered only by `Integration/*Postgres*` tests, which are not in this scope.
 4. **System clock:** `AbsoluteSessionLifetimeTests` uses the system clock (`RefreshTokenHandler` reads `DateTimeOffset.UtcNow`; injecting a clock would be a production change). Exactly-at-expiry is covered on the access token (end − 30 s) and with a token that expired 1 s ago, not with a frozen instant.
 5. **Classification limits:** N/A/B per module (§3) is approximate, method-level and automated. §5 is the hand-verified traceability for the priority rules.
+
+## 7. Addendum: warranty-extension renewal fix (after `deb4f30`)
+
+**Production fix (approved scope):**
+- `PurchaseAsync` refused any `warrantyExtensionPackageId` + `renewsSubscriptionId` request.
+- Renewal eligibility and the checkout / settlement re-check required a **running manufacturer warranty**, which an extension in force never has.
+- The eligibility view never listed extension terms as renewable.
+
+Changed:
+- `AfterSales/ServicePackageHandlers.cs`: guard, renewal eligibility, single-unit rule, checkout re-check, renewal link kept for extension.
+- `AfterSales/PanelCoverage.cs`: `CanRenewWarrantyExtension`, `ConflictAsync`, `renewableSubscriptionIds`.
+
+Disaster protection is unchanged.
+
+| Unit run | Discovered | Passed | Failed | Skipped |
+|---|---|---|---|---|
+| After the renewal fix | **1,680** (baseline 1,681) | 1,679 | 1 (TC24, unchanged, §2) | 0 |
+
+Per-test results: [`unit-test-results/unit-after-renewal-fix.csv`](unit-test-results/unit-after-renewal-fix.csv) (TRX `unit-renewal.trx`, local results directory).
+
+`WarrantyExtensionPurchaseTests` was restructured with the same number of tests (5 → 5), so the count is unchanged:
+
+| Test | N | A | B |
+|---|---|---|---|
+| `The_package_is_6_12_or_24_months_per_panel_and_is_bought_alone_never_with_the_contract_another_package_or_while_inactive` (merged two tests) | 6 / 12 / 24 accepted | 18 months, non per-panel, with contract, with disaster, inactive; no side effect | Month values |
+| `One_panel_per_order_is_priced_at_the_unit_price_and_the_assigned_technician_orders_it_under_the_same_rules` | Customer one panel (price, allocation, unit, no link); assigned technician one panel | Default all panels, two panels, quantity ≠ units, foreign panel, technician two panels, **unrelated technician** (`AFTER_SALES_PROJECT_NOT_FOUND`) | **1 unit vs 2 units** |
+| `Activation_starts_at_each_panels_own_warranty_end_and_an_expired_or_already_extended_panel_is_refused` (merged two tests) | Paid; start = warranty end; end = +12 months | Reserved while the checkout is open; already extended; expired manufacturer warranty | Each panel's own warranty end |
+| `A_renewal_continues_the_same_panel_from_the_previous_end_just_before_it_expires_and_keeps_the_link` | Renewable id listed; renewal paid; start = previous end; end = +12 months; same panel, 1 unit; link kept | A new order for the expired-warranty panel refused | **One minute before** the previous end |
+| `A_renewal_is_refused_for_another_panel_kind_or_term_twice_and_at_or_after_the_previous_end` | – | Another panel, 2 units, unknown term, disaster term, with contract, duplicate open renewal and after it was paid (`SERVICE_SUBSCRIPTION_OVERLAP`) | **Exactly at** and **after** the previous end (`AFTER_SALES_INVALID_STATE`) |

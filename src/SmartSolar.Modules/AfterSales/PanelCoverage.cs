@@ -149,7 +149,8 @@ public static async Task<string?> ConflictAsync(
                 asset.WarrantySource != EquipmentWarrantySources.CatalogProduct ||
                 asset.WarrantyStartsAt is null ||
                 asset.WarrantyEndsAt is not { } warrantyEnd ||
-                warrantyEnd <= now ||
+                // A new extension needs a running manufacturer warranty; a renewal continues the renewed extension term on the same panel.
+                warrantyEnd <= now && subscription.RenewsSubscriptionId is null ||
                 asset.ProjectId != subscription.ProjectId)
             {
                 return "The panel is no longer eligible for warranty extension.";
@@ -181,6 +182,14 @@ public static async Task<string?> ConflictAsync(
         => ActivePanels(assets).Where(a => a.NonOperationalSince is null);
 
     /// <summary>Warranty extension: a serialised single panel whose catalog manufacturer warranty is recorded and still running.</summary>
+    /// <summary>
+    /// Renewal of a warranty-extension term (2026-12-13): the same physical panel — serialised, one unit, a catalog manufacturer warranty with recorded
+    /// dates — whatever the date (the renewal continues the renewed extension term, not the manufacturer warranty, which has usually ended).
+    /// </summary>
+    public static bool CanRenewWarrantyExtension(InstalledAsset asset)
+        => asset.SerialNumber is not null && asset.Quantity == 1 && asset.WarrantySource == EquipmentWarrantySources.CatalogProduct
+           && asset.WarrantyStartsAt is not null && asset.WarrantyEndsAt is not null;
+
     public static bool CanExtendWarranty(InstalledAsset asset, DateTimeOffset now)
         => asset.SerialNumber is not null && asset.Quantity == 1 && asset.WarrantySource == EquipmentWarrantySources.CatalogProduct
            && asset.WarrantyStartsAt is not null && asset.WarrantyEndsAt is { } end && end > now;
@@ -482,7 +491,10 @@ public sealed class PanelCoverageService(IAfterSalesUnitOfWork data, Subscriptio
             foreach (var s in subscriptions.Where(s => s.Kind == kind && s.CoverageScope == CoverageScopes.Panel && SubscriptionStatuses.HoldsTerm(s.Status)
                                                        && s.EndsAt is not null && s.EndsAt > now))
                 if (!subscriptions.Any(r => r.RenewsSubscriptionId == s.Id && r.Status is not (SubscriptionStatuses.Cancelled or SubscriptionStatuses.CheckoutExpired)))
-                    if (kind != ServicePackageKinds.WarrantyExtension)
+                    // A warranty-extension term is renewable while its one panel is still an active, renewable panel (2026-12-13).
+                    if (kind != ServicePackageKinds.WarrantyExtension
+                        || (await data.ListCoverageAllocationsAsync([s.Id], cancellationToken)) is [{ UnitCount: 1 } only]
+                        && panels.FirstOrDefault(p => p.Id == only.InstalledAssetId) is { } panel && PanelCoverageRules.CanRenewWarrantyExtension(panel))
                         renewable.Add(s.Id);
             var available = blocker is null ? units - heldUnits : 0;
             var selectionRequired = contracted is { } c && available > c;

@@ -63,3 +63,5 @@ Regenerate only the touched types from the new Swagger (443 operations, was 501)
 - **Warranty extension term:** it starts when the panel's manufacturer warranty ends (status PAID until then). A renewal continues the renewed term. It never starts before it was paid.
 - **Survey amendment:** an amendment that changes nothing now returns 400 `VALIDATION_FAILED` ("The amendment changes nothing") instead of creating an empty version.
 - No other request or response shape changed after this document was first written.
+
+- **Warranty-extension renewal** (`renewsSubscriptionId`) is supported since the release after `deb4f30`: see [`SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_WEB_HANDOFF.md) §9.

@@ -99,3 +99,54 @@ Unchanged routes: `GET/POST/PUT /api/admin/warranty/policies…` and `POST /api/
 - **Cash:** PayOS QR, or cash confirmed on SmartSolar by the assigned technician.
 - **Installation:** starts after the deposit is confirmed and the survey is FEASIBLE.
 - **Balance (70 %):** due within 72 h after the customer's acceptance; a later payment is recorded as late.
+
+## 9. Warranty extension: single panel and renewal (backend 2026-12-13, after `deb4f30`)
+
+**Restore the renewal action only on a backend that includes this change.** Before it, every request with `warrantyExtensionPackageId` + `renewsSubscriptionId` was refused.
+
+**Eligibility:** `GET /api/customers/me/after-sales/contracts/{contractId}/panel-coverage` (Customer).
+- In `kinds[]`, the `WARRANTY_EXTENSION` entry's `renewableSubscriptionIds` now lists the extension terms that can be renewed: in force (PAID / ACTIVE), not ended, not already renewed, and their one panel still an active serialised panel.
+- Show "Gia hạn" only for these ids.
+
+**Order:** `POST /api/customers/me/after-sales/purchases` (Customer). Same endpoint as a new purchase.
+
+```json
+{ "contractId": "…", "warrantyExtensionPackageId": "…", "renewsSubscriptionId": "<the extension term to renew>",
+  "includeContract": false, "paymentMethod": "ONLINE" }
+```
+
+Rules:
+- `targetAssets` may be omitted: the panel is the renewed term's panel. If sent, it must be exactly that panel with `units: 1`.
+- `quantity` must be 1 if sent.
+- No `includeContract`, no `disasterPackageId`.
+
+**Never** drop `renewsSubscriptionId` to turn a refused renewal into a new purchase. A new order for a panel whose manufacturer warranty has ended is refused anyway (`AFTER_SALES_INVALID_STATE`).
+
+**Single panel (new order or renewal):**
+- exactly one panel and one unit (`targetAssets: [{ assetId, units: 1 }]`);
+- several panels, `units: 2`, a lot row, or the default "every eligible panel" → 400 `SERVICE_PANEL_SELECTION_VALIDATION_FAILED`;
+- one order per panel.
+
+**Dates:**
+
+| Order | Starts | Ends |
+|---|---|---|
+| New order | When the panel's manufacturer warranty ends | Start + 6 / 12 / 24 months |
+| Renewal | Exactly at the renewed term's end (continuous, no overlap, no new waiting rule) | That end + package months |
+
+- The renewal keeps `renewsSubscriptionId` (the link to the renewed term).
+- A renewal paid only after the renewed term already ended starts when it is paid: there is never retroactive cover.
+- The response is `{ checkout, subscriptionIds }`; the subscription is AWAITING_PAYMENT until paid, then PAID (and ACTIVE from its start).
+
+| Error code | Status | When |
+|---|---|---|
+| `SERVICE_SUBSCRIPTION_NOT_FOUND` | 404 | Unknown term, or a term of another contract / customer |
+| `AFTER_SALES_INVALID_STATE` | 409 | Term of another kind or scope, term not in force, **exactly at or after its end**; a paid 30/70 contract sent with `includeContract` |
+| `SERVICE_PANEL_SELECTION_VALIDATION_FAILED` | 400 | Another panel than the renewed one, more than one panel or unit |
+| `SERVICE_SUBSCRIPTION_OVERLAP` | 409 | The term is already renewed (open checkout or paid renewal) |
+| `AFTER_SALES_VALIDATION_FAILED` | 400 | Combined with a disaster package |
+
+**UI:**
+- On each extension term with a renewable id, show "Gia hạn bảo hành mở rộng", with the panel (serial), the new period (from the current end) and the price.
+- Do not offer it after the end date.
+- Never offer a multi-panel extension.

@@ -117,7 +117,10 @@ public sealed class SubscriptionTerms(IAfterSalesUnitOfWork data, ISchedulingPol
     subscription.StartsAt = start;
 
         subscription.EndsAt = AfterSalesRules.AddMonths(start, subscription.DurationMonths, calendar.TimeZone);
-        subscription.RenewsSubscriptionId = continuous ? previous!.Id : null;
+        // A warranty-extension renewal keeps its link to the renewed term even when it starts later (paid after that term ended: no retroactive cover,
+        // the term starts when it is paid); other kinds keep the previous behaviour (linked only when continuous).
+        subscription.RenewsSubscriptionId = continuous ? previous!.Id
+            : subscription.Kind == ServicePackageKinds.WarrantyExtension ? subscription.RenewsSubscriptionId : null;
         if (subscription.Kind == ServicePackageKinds.DisasterProtection)
         {
             var waitingDays = (await policies.GetAsync(token)).Get(AfterSalesSettingKeys.DisasterWaitingDays);
@@ -409,9 +412,10 @@ public sealed class ServicePackageHandlers(
     /// until the payment is verified. A second term of a kind may be bought only as the next (non-overlapping) renewal, one at a time.
     /// </summary>
     /// <summary>
-    /// Technician (2026-12-12): orders per-panel disaster protection or warranty extension for the customer of an installation the technician serves, with the
-    /// default quantity (every eligible panel of the contract) or fewer selected panels. Same rules, server-side pricing and payment as the customer's purchase
-    /// (PayOS link for the customer, or CASH confirmed by the technician on <c>…/package-payments/{attemptId}/cash/confirm</c>).
+    /// Technician (2026-12-12): orders per-panel disaster protection (the contract's panels, as for the customer) or warranty extension (exactly ONE panel
+    /// per order, a new term or a renewal of an extension term) for the customer of an installation the technician serves. Same rules, server-side pricing
+    /// and payment as the customer's purchase (PayOS link for the customer, or CASH confirmed by the technician on
+    /// <c>…/package-payments/{attemptId}/cash/confirm</c>).
     /// </summary>
     public async Task<OperationResult<PurchaseView>> PurchaseForCustomerAsync(Guid technicianUserId, Guid projectId, PurchaseInput input, CancellationToken cancellationToken)
     {
@@ -444,15 +448,15 @@ public sealed class ServicePackageHandlers(
             return OperationResult<PurchaseView>.Fail(AfterSalesErrorCodes.InvalidState, "The installation was cancelled.");
 
 
-    // Warranty extension (2026-12-12): per panel for one or more eligible panels, bought on its own (no contract line, other package or renewal).
+    // Warranty extension (2026-12-12): one panel per order, bought on its own (no contract line, no other package). A renewal of an extension term
+    // (renewsSubscriptionId) is the same purchase continuing that term for the same panel (2026-12-13).
     if (input.WarrantyExtensionPackageId is not null &&
         (input.IncludeContract ||
-        input.DisasterPackageId is not null ||
-        input.RenewsSubscriptionId is not null))
+        input.DisasterPackageId is not null))
     {
         return OperationResult<PurchaseView>.Fail(
             AfterSalesErrorCodes.ValidationFailed,
-            "Buy warranty extension separately (no contract payment, other package or renewal in the same purchase).");
+            "Buy warranty extension separately (no contract payment or other package in the same purchase).");
     }
 
 var packages = new List<ServicePackage>();
@@ -624,9 +628,10 @@ if (packages.Count == 0)
                 // Eligibility is revalidated under the lock before the payment attempt exists: a panel replaced, pending acceptance or confirmed broken
                 // meanwhile is never charged.
                 var sellable = await SellablePanelsAsync(contract.ProjectId!.Value, token);
-                foreach (var allocation in panelPlan.Values.SelectMany(p => p.Allocations))
+                foreach (var (allocation, renewal) in panelPlan.Values.SelectMany(p => p.Allocations.Select(a => (a, p.Renews is not null))))
                     if (!sellable.TryGetValue(allocation.InstalledAssetId, out var still) || still.Quantity < allocation.UnitCount
-                        || allocation.Kind == ServicePackageKinds.WarrantyExtension && !PanelCoverageRules.CanExtendWarranty(still, now))
+                        || allocation.Kind == ServicePackageKinds.WarrantyExtension
+                        && !(renewal ? PanelCoverageRules.CanRenewWarrantyExtension(still) : PanelCoverageRules.CanExtendWarranty(still, now)))
                     {
                         panelRefused = true;
                         return $"Panel {allocation.InstalledAssetId} is no longer eligible for {allocation.Kind}; reload the eligible panels and try again.";
@@ -769,9 +774,12 @@ if (packages.Count == 0)
                 return Fail(AfterSalesErrorCodes.InvalidState,
                     "The contracted panel quantity cannot be determined for this contract; staff must record it before disaster protection can be sold.",
                     new { contractedUnits = (int?)null });
-            // Panels this kind can cover: warranty extension also needs a serialised panel with a running catalog manufacturer warranty.
+            // Panels this kind can cover: warranty extension also needs a serialised panel with a running catalog manufacturer warranty; its renewal continues
+            // the renewed term on the same panel, whose manufacturer warranty has usually ended by then (the extension is what is in force).
+            var extensionRenewal = package.Kind == ServicePackageKinds.WarrantyExtension && input.RenewsSubscriptionId is not null;
             var eligible = package.Kind == ServicePackageKinds.WarrantyExtension
-                ? panels.Values.Where(a => PanelCoverageRules.CanExtendWarranty(a, now)).ToDictionary(a => a.Id)
+                ? panels.Values.Where(a => extensionRenewal ? PanelCoverageRules.CanRenewWarrantyExtension(a) : PanelCoverageRules.CanExtendWarranty(a, now))
+                    .ToDictionary(a => a.Id)
                 : panels;
             var eligibleUnits = eligible.Values.Sum(a => a.Quantity);
             var targets = input.TargetAssets?.ToList();
@@ -843,10 +851,11 @@ if (packages.Count == 0)
             var units = allocations.Sum(a => a.UnitCount);
             // One warranty-extension order covers one panel (its term starts when that panel's manufacturer warranty ends; the checkout and the cash
             // confirmation re-check the same rule, PanelCoverageRules.ConflictAsync). Refused here, before any checkout, instead of failing at payment.
-            if (package.Kind == ServicePackageKinds.WarrantyExtension && allocations.Count != 1)
+            // One physical panel: one allocation of exactly one unit (a lot row or several units never qualify, new purchase or renewal).
+            if (package.Kind == ServicePackageKinds.WarrantyExtension && (allocations.Count != 1 || units != 1))
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid,
                     "Warranty extension is bought for one panel per order: name the panel (targetAssets).",
-                    new { eligibleUnits, requestedPanels = allocations.Count });
+                    new { eligibleUnits, requestedPanels = allocations.Count, requestedUnits = units });
             if (input.Quantity is { } quantity && quantity != units)
                 return Fail(AfterSalesErrorCodes.PanelSelectionInvalid, $"quantity ({quantity}) must equal the units of targetAssets ({units}).");
             if (contracted is { } c && units > c)

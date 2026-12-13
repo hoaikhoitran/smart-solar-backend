@@ -45,3 +45,5 @@ The cash confirmation itself is unchanged: `POST …/installments/{seq}/payment/
 - **Warranty extension (technician order and customer cart): one panel per order.** Send `targetAssets` with exactly one panel. Several panels, or the default "every eligible panel", return 400 `SERVICE_PANEL_SELECTION_VALIDATION_FAILED`, with `details.requestedPanels`. The term starts when that panel's manufacturer warranty ends.
 - **Survey amendment** (technician): an amendment that changes nothing returns 400 `VALIDATION_FAILED` instead of creating an empty version.
 - No other route or field used by Mobile changed after this document was first written.
+
+- **Warranty-extension renewal** (`renewsSubscriptionId`) is supported since the release after `deb4f30`: see [`SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md`](SMARTSOLAR_CONTRACT_REFINEMENT_MOBILE_HANDOFF.md) §9.

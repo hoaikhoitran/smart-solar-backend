@@ -88,3 +88,29 @@ Remove any copy about paper contracts before payment, cash receipts reviewed by 
 - **Refresh:** `POST /api/auth/refresh` rotates the refresh token but keeps the same `refreshTokenExpiresAt`. After the session end it returns 401 `AUTH_REFRESH_TOKEN_INVALID`: clear the secure storage and open the login screen.
 - **Background refresh:** do not attempt a refresh after `refreshTokenExpiresAt`. Access tokens never outlive the session.
 - **Existing sessions:** after the deploy, an existing session ends at most 24 h after its first refresh.
+
+## 9. Warranty extension: single panel and renewal (backend 2026-12-13, after `deb4f30`)
+
+**Customer:** same endpoint and rules as Web (`POST /api/customers/me/after-sales/purchases`, eligibility from `…/contracts/{contractId}/panel-coverage`).
+- A renewal sends `renewsSubscriptionId`.
+- Never drop `renewsSubscriptionId` to retry as a new purchase.
+
+**Technician on behalf** (role Technician; only a technician of that installation, otherwise 404 `AFTER_SALES_PROJECT_NOT_FOUND`):
+- **Eligibility:** `GET /api/technicians/me/after-sales/projects/{projectId}/panel-coverage`.
+- **Order:** `POST /api/technicians/me/after-sales/projects/{projectId}/package-orders` (cash collected for it is confirmed under `…/package-payments/{attemptId}/cash/confirm`, unchanged):
+
+```json
+{ "warrantyExtensionPackageId": "…", "targetAssets": [ { "assetId": "<one eligible panel>", "units": 1 } ], "paymentMethod": "CASH" }
+```
+
+  Renewal body: `{ "warrantyExtensionPackageId": "…", "renewsSubscriptionId": "<extension term>", "paymentMethod": "ONLINE" }`.
+
+- **Single panel:** the technician **selects exactly one eligible panel** for warranty extension.
+  - It never covers "all eligible panels".
+  - Several panels, `units ≠ 1` or the default selection → 400 `SERVICE_PANEL_SELECTION_VALIDATION_FAILED`.
+  - Multiple panels need separate orders.
+- **Disaster protection:** unchanged (the contract's panels as today).
+- **Off-site acknowledgement:** the customer acknowledgement rules are unchanged; when the response is 409 with a disclosure, the customer acknowledges first.
+- **Dates and errors:** as in the Web handoff §9.
+  - New term: starts at the panel's manufacturer-warranty end.
+  - Renewal: starts exactly at the renewed term's end; refused exactly at or after that end (`AFTER_SALES_INVALID_STATE`) and when already renewed (`SERVICE_SUBSCRIPTION_OVERLAP`).
