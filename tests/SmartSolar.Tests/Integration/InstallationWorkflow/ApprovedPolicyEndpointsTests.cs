@@ -75,6 +75,21 @@ public sealed class ApprovedPolicyEndpointsTests
             HttpStatusCode.NotFound, "RESOURCE_NOT_FOUND");
     }
 
+    /// <summary>2026-12-14: the Manager's disaster-claim decision and the pre-2025 legacy address lookup were removed; neither is served to anyone.</summary>
+    [Fact]
+    public async Task Disaster_claim_decision_and_legacy_address_lookup_are_removed()
+    {
+        using var factory = Enabled(new FakeStorageObjectVerifier(), new FakeRagServiceClient());
+        var id = Guid.NewGuid();
+        var claimDecision = $"/api/manager/after-sales/requests/{id}/claim-decision";
+        Gone(await factory.CreateClient().PostAsJsonAsync(claimDecision, new { approve = true, reason = "ok" }));
+        foreach (var role in new[] { RoleCodes.Admin, RoleCodes.Manager, RoleCodes.Sales, RoleCodes.Technician, RoleCodes.Customer })
+            Gone(await CatalogEndpointsTests.ClientFor(factory, role).PostAsJsonAsync(claimDecision, new { approve = true, reason = "ok" }));
+        Gone(await factory.CreateClient().GetAsync("/api/administrative-units/legacy-lookup?q=quan%201&provinceCode=79"));
+        // The current catalog reads stay public.
+        Assert.Equal(HttpStatusCode.OK, (await factory.CreateClient().GetAsync("/api/administrative-units/provinces")).StatusCode);
+    }
+
     [Fact]
     public async Task Terminal_outcomes_and_audience_changes_are_limited_to_their_actor()
     {

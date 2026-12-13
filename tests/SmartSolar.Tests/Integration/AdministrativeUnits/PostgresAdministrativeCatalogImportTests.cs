@@ -33,7 +33,6 @@ public sealed class PostgresAdministrativeCatalogImportTests
         await using (var db = database.NewContext())
         {
             Assert.Equal(0, await db.AdministrativeCommunes.CountAsync());
-            Assert.Equal(0, await db.AdministrativeCatalogImports.CountAsync());
         }
 
         var apply = AdministrativeCatalogCli.Parse(["admin-catalog", "import", "--dataset", dataset, .. confirm, "--apply", "--operator", "ops"]).Options!;
@@ -44,20 +43,18 @@ public sealed class PostgresAdministrativeCatalogImportTests
         {
             Assert.Equal(1, await db.AdministrativeProvinces.CountAsync());
             Assert.Equal(168, await db.AdministrativeCommunes.CountAsync());
-            Assert.Equal(493, await db.AdministrativeLegacyCommuneMaps.CountAsync());
-            var record = await db.AdministrativeCatalogImports.SingleAsync();
-            Assert.Equal((CatalogImportStatuses.Applied, "ops", AdministrativeCatalogTestData.DatasetKey), (record.Status, record.AppliedBy, record.DatasetKey));
+            Assert.All(await db.AdministrativeCommunes.ToListAsync(), c => Assert.Equal(AdministrativeCatalogTestData.DatasetKey, c.DatasetKey));
             Assert.Equal("dac khu con dao", (await db.AdministrativeCommunes.SingleAsync(c => c.Code == "26732")).SearchName);
         }
 
         var again = new StringWriter();
         Assert.Equal(0, await AdministrativeCatalogCli.RunAsync(apply, database.ConnectionString, again, TimeProvider.System, None));
-        Assert.Contains("already applied with the same checksums", again.ToString());
+        Assert.Contains("already holds exactly this dataset", again.ToString());
         Assert.Contains("communes: 0 new, 0 changed, 0 closed", again.ToString());
         await using (var db = database.NewContext())
         {
             Assert.Equal(168, await db.AdministrativeCommunes.CountAsync());
-            Assert.Single(await db.AdministrativeCatalogImports.ToListAsync());
+            Assert.False(await db.Database.SqlQueryRaw<bool>("SELECT to_regclass('public.administrative_catalog_import') IS NOT NULL AS \"Value\"").SingleAsync());
         }
 
         // Wrong host: refused before touching the database.
@@ -90,9 +87,9 @@ public sealed class PostgresAdministrativeCatalogImportTests
 
         Assert.Equal("ck_administrative_commune_code", await FailureOf(
             "INSERT INTO administrative_commune (code, province_code, name, search_name, unit_type, valid_from, dataset_key) VALUES ('2674A', '79', 'x', 'x', 'WARD', '2025-07-01', 'k')"));
-        Assert.Equal("ck_administrative_legacy_commune_map_match_key", await FailureOf(
-            "INSERT INTO administrative_legacy_commune_map (id, commune_code, legacy_district_code, legacy_district_name, legacy_district_search_name, legacy_province_code, legacy_province_name, merge_type, match_key, dataset_key) "
-            + "VALUES (gen_random_uuid(), '26740', '760', 'Quận 1', 'quan 1', '79', 'HCM', 'WHOLE', 'wrong', 'k')"));
+        // 2026-12-14: the legacy conversion map and the import history were dropped (FinalBusinessAndSchemaConsolidation): 42P01 undefined_table.
+        Assert.Equal("42P01", await FailureOf("SELECT 1 FROM administrative_legacy_commune_map"));
+        Assert.Equal("42P01", await FailureOf("SELECT 1 FROM administrative_catalog_import"));
 
         // A site referencing a commune of another province is refused by the composite FK; a NULL commune is not checked.
         await using var ctx = SchedulingTestContext.CreateOn(database.NewContext());

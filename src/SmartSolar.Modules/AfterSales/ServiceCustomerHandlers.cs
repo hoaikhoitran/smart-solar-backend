@@ -481,7 +481,10 @@ public sealed class ServiceCustomerHandlers(
 
     // ================================================================== disaster reconsideration and appointments
 
-    /// <summary>Asks once for reconsideration of a rejected disaster claim, with additional evidence.</summary>
+    /// <summary>
+    /// Asks once for reconsideration of a claim a Manager rejected before 2026-12-14 (historical), with additional evidence: re-evaluated at once by the
+    /// automatic rules (no Manager step); without visit evidence of the damage it stays pending until the next evaluation.
+    /// </summary>
     public async Task<OperationResult<ServiceRequestView>> RequestReconsiderationAsync(Guid customerUserId, Guid requestId, string? note,
         IReadOnlyList<Guid>? evidenceFileIds, CancellationToken cancellationToken)
     {
@@ -504,8 +507,9 @@ public sealed class ServiceCustomerHandlers(
             foreach (var fileId in evidence.Value!)
                 data.Add(new ServiceEvidence { Id = Guid.NewGuid(), RequestId = requestId, FileId = fileId, Caption = "reconsideration", AddedByUserId = customerUserId, AddedAt = now });
             AfterSalesHistory.Record(data, EventSubjects.Claim, claim.Id, "RECONSIDERATION_REQUESTED", customerUserId, text, now);
-            AfterSalesHistory.NotifyAll(data, await data.ListActiveUserIdsWithRoleAsync(RoleCodes.Manager, token), "RECONSIDERATION_REQUESTED",
-                "A customer asked to reconsider a disaster-protection decision.", now, requestId);
+            await data.SaveChangesAsync(token);
+            var request = (await data.FindRequestAsync(requestId, false, token))!;
+            await DisasterClaimEvaluation.ApplyAsync(data, request, claim, null, now, token);
             await data.SaveChangesAsync(token);
             return (OperationResult<bool>.Ok(true), true);
         }, cancellationToken);

@@ -140,13 +140,68 @@ public sealed class ManufacturerWarrantyTests
         Assert.Equal(AfterSalesErrorCodes.WarrantySourceUnverified, (await manager.RecordWarrantyActivationAsync(h.ManagerId, panel.Id, activatedAt, document, "invoice", None)).ErrorCode);
     }
 
+    // ================================================================== automatic warranty eligibility: WarrantyEligibilityEngine, pure
+
+    /// <summary>
+    /// Automatic manufacturer-warranty eligibility from the signed snapshot (2026-12-14): the classified fault against the snapshot's fault list, the incident
+    /// date inside the warranty period and the objectively available evidence decide; no CONDITIONS / EXCLUSIONS / EVIDENCE confirmation is awaited (the
+    /// snapshot states conditions, exclusions and required evidence in every row). Only a recorded NEGATIVE fact is applied; nothing is assumed confirmed.
+    /// </summary>
+    [Theory]
+    [InlineData("covered", "ELIGIBLE", "FAULT_COVERED")]
+    [InlineData("excluded", "NOT_ELIGIBLE", "FAULT_EXCLUDED")]
+    [InlineData("not_listed", "NOT_ELIGIBLE", "FAULT_NOT_COVERED")]
+    [InlineData("expired", "NOT_ELIGIBLE", "WARRANTY_EXPIRED")]
+    [InlineData("start_unknown", "REQUIRES_REVIEW", "WARRANTY_START_NOT_DETERMINED")]
+    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]
+    [InlineData("exclusion_recorded", "NOT_ELIGIBLE", "EXCLUSION_ESTABLISHED")]
+    [InlineData("conditions_not_met_recorded", "NOT_ELIGIBLE", "CONDITIONS_NOT_MET")]
+    public void Manufacturer_warranty_eligibility_is_automatic_from_the_snapshot_fault_period_and_evidence(string scenario, string expected, string reason)
+    {
+        var contractId = Guid.NewGuid();
+        var start = new DateTimeOffset(2026, 1, 10, 3, 0, 0, TimeSpan.Zero);
+        var fault = new SmartSolar.Modules.Warranty.DiagnosticFault { Id = Guid.NewGuid(), Code = "PNL-HOTSPOT", Name = "Hot spot", AppliesTo = "PANEL", IsActive = true };
+        var listed = scenario == "not_listed" ? Guid.NewGuid() : fault.Id;
+        var snapshot = new SmartSolar.Modules.Warranty.ContractWarrantyItem
+        {
+            Id = Guid.NewGuid(), ContractId = contractId, LineKey = "LINE:1", Name = "Panel", Category = SmartSolar.Modules.Warranty.WarrantyCategories.Manufacturer,
+            Status = SmartSolar.Modules.Warranty.ContractWarrantyItemStatuses.Snapshotted, DurationMonths = 120, RemedyScope = "REPAIR,REPLACEMENT",
+            Conditions = "Tem bảo hành nguyên vẹn", Exclusions = "Va đập, thiên tai", RequiredEvidence = "Ảnh thiết bị và tem serial",
+            FaultsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new SmartSolar.Modules.Warranty.SnapshotFault(listed, fault.Code, fault.Name, null,
+                scenario == "excluded" ? SmartSolar.Modules.Warranty.FaultTreatments.Excluded : SmartSolar.Modules.Warranty.FaultTreatments.Covered) },
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)),
+        };
+        var asset = new SmartSolar.Modules.Warranty.EligibilityAsset(Guid.NewGuid(), AssetTypes.Panel, InstalledAssetStatuses.Active, "SN-1",
+            scenario == "start_unknown" ? null : start, scenario == "start_unknown" ? null : start.AddYears(10), snapshot.Id);
+        var incident = scenario == "expired" ? start.AddYears(10) : start.AddYears(2);   // the exact end is already outside [start, end)
+        var negative = scenario switch
+        {
+            "exclusion_recorded" => new SmartSolar.Modules.Warranty.PolicyFactConfirmation(SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer, snapshot.Id,
+                SmartSolar.Modules.Warranty.PolicyFacts.Exclusions, SmartSolar.Modules.Warranty.PolicyFacts.Applies),
+            "conditions_not_met_recorded" => new SmartSolar.Modules.Warranty.PolicyFactConfirmation(SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer,
+                snapshot.Id, SmartSolar.Modules.Warranty.PolicyFacts.Conditions, SmartSolar.Modules.Warranty.PolicyFacts.NotSatisfied),
+            _ => null,
+        };
+
+        var evaluation = SmartSolar.Modules.Warranty.WarrantyEligibilityEngine.Evaluate(new SmartSolar.Modules.Warranty.EligibilityInput(fault, asset, incident,
+            scenario != "no_visit_evidence", snapshot, null, null, null, false, [], [], null, negative is null ? [] : [negative]), start.AddYears(3));
+
+        var manufacturer = Assert.Single(evaluation.Candidates, c => c.WarrantyType == SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer);
+        Assert.Equal(expected, manufacturer.Result);
+        Assert.Contains(reason, manufacturer.ReasonCodes);
+        Assert.DoesNotContain(manufacturer.ReasonCodes, r => r.EndsWith("_UNCONFIRMED", StringComparison.Ordinal));   // never a confirmation gate
+        Assert.Null(manufacturer.ConditionsSatisfied is true ? "fabricated" : null);                              // nothing is assumed confirmed
+        if (expected == "ELIGIBLE") Assert.Empty(manufacturer.MissingConditions);
+    }
+
     // ================================================================== free replacement (INDEPENDENT model): ReplacementEligibilityEngine, pure
 
     /// <summary>
-    /// The contractual free-replacement decision (2026-12-12), evaluated purely from the frozen snapshot: N = inside the agreed period with a
-    /// replacement-eligible fault and the facts confirmed; B = the period is [warranty start, start + months), so the exact end is already expired and the
-    /// minute before the start is not started; A = no agreed period (null duration), a covered but not replacement-eligible fault, unconfirmed facts (a
-    /// Manager must confirm them), and a legacy device without snapshot (previous remedy-scope rule, never an invented period).
+    /// The contractual free-replacement decision, evaluated purely and automatically from the frozen snapshot (2026-12-14: no confirmation is awaited):
+    /// N = inside the agreed period with a replacement-eligible fault and visit evidence, without any recorded fact; B = the period is [warranty start,
+    /// start + months), so the exact end is already expired and the minute before the start is not started; A = no agreed period (null duration), a covered
+    /// but not replacement-eligible fault, a recorded NOT_PRODUCT_DEFECT (a negative fact is applied), no visit evidence at all (genuinely missing data),
+    /// and a legacy device without snapshot (previous remedy-scope rule, never an invented period).
     /// </summary>
     [Theory]
     [InlineData("within", "ELIGIBLE", "WITHIN_REPLACEMENT_PERIOD")]
@@ -154,9 +209,10 @@ public sealed class ManufacturerWarrantyTests
     [InlineData("before_start", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_NOT_STARTED")]
     [InlineData("no_duration", "NOT_ELIGIBLE", "NO_REPLACEMENT_ENTITLEMENT")]
     [InlineData("fault_not_eligible", "NOT_ELIGIBLE", "FAULT_NOT_REPLACEMENT_ELIGIBLE")]
-    [InlineData("facts_unconfirmed", "REQUIRES_REVIEW", "DEFECT_CAUSE_UNCONFIRMED")]
+    [InlineData("not_product_defect", "NOT_ELIGIBLE", "NOT_PRODUCT_DEFECT")]
+    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]
     [InlineData("legacy_no_snapshot", "REQUIRES_REVIEW", "LEGACY_DEVICE_WITHOUT_SNAPSHOT")]
-    public void Free_replacement_is_decided_only_by_the_agreed_period_fault_and_confirmed_facts(string scenario, string expected, string reason)
+    public void Free_replacement_is_decided_automatically_by_the_agreed_period_fault_and_evidence(string scenario, string expected, string reason)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
         var contractId = Guid.NewGuid();
@@ -180,14 +236,15 @@ public sealed class ManufacturerWarrantyTests
             "before_start" => start.AddMinutes(-1),
             _ => (end ?? start.AddMonths(24)).AddDays(-1),
         };
-        var confirmations = scenario == "facts_unconfirmed" ? Array.Empty<SmartSolar.Modules.Warranty.PolicyFactConfirmation>() : new[]
+        // Nothing is confirmed by anyone; only a recorded negative fact (here NOT_PRODUCT_DEFECT) is applied.
+        var confirmations = scenario != "not_product_defect" ? Array.Empty<SmartSolar.Modules.Warranty.PolicyFactConfirmation>() : new[]
         {
             new SmartSolar.Modules.Warranty.PolicyFactConfirmation(SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer, snapshot.Id,
-                SmartSolar.Modules.Warranty.PolicyFacts.DefectCause, SmartSolar.Modules.Warranty.PolicyFacts.ProductDefect),
+                SmartSolar.Modules.Warranty.PolicyFacts.DefectCause, SmartSolar.Modules.Warranty.PolicyFacts.NotProductDefect),
         };
 
         var result = SmartSolar.Modules.Warranty.ReplacementEligibilityEngine.Evaluate(new SmartSolar.Modules.Warranty.ReplacementEvaluationInput(fault, true, contractId, asset,
-            legacy ? null : snapshot, end, incident, true, confirmations), start.AddMonths(30));
+            legacy ? null : snapshot, end, incident, scenario != "no_visit_evidence", confirmations), start.AddMonths(30));
 
         Assert.Equal(expected, result.Result);
         Assert.Contains(reason, result.ReasonCodes);

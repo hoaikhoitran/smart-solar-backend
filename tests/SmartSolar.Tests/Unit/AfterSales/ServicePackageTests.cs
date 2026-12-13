@@ -150,7 +150,7 @@ public sealed class ServicePackageTests
     }
 
     [Fact]
-    public async Task Disaster_claims_respect_the_waiting_period_and_one_reconsideration()
+    public async Task Disaster_claims_respect_the_waiting_period_are_evaluated_automatically_and_a_historical_rejection_is_reconsidered_once()
     {
         await using var ctx = Create();
         var h = await ctx.HandedOverAsync();
@@ -163,14 +163,74 @@ public sealed class ServicePackageTests
 
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(2).ToUniversalTime();
         var storm = await ctx.FaultAsync(h, "Storm broke two panels", disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddDays(-1));
-        Assert.Equal(ClaimStatuses.Submitted, storm.Claim!.Status);
-        var manager = ctx.Manager();
-        Assert.Equal(AfterSalesErrorCodes.ReasonRequired, (await manager.DecideClaimAsync(h.ManagerId, storm.RequestId, false, null, None)).ErrorCode);
-        Assert.True((await manager.DecideClaimAsync(h.ManagerId, storm.RequestId, false, "No storm damage visible", None)).Succeeded);
-        Assert.True((await ctx.Customer().RequestReconsiderationAsync(h.CustomerId, storm.RequestId, "Photos of the debris", null, None)).Succeeded);
-        var approved = (await manager.DecideClaimAsync(h.ManagerId, storm.RequestId, true, "Debris confirms the storm", None)).Value!;
-        Assert.Equal(ClaimStatuses.Approved, approved.Claim!.Status);
+        Assert.Equal(ClaimStatuses.Submitted, storm.Claim!.Status);   // recorded at the report; evaluated once the technician's visit evidence exists
+
+        // 2026-12-14: no Manager approval. A rule-satisfying claim without visit evidence of the damage stays pending (never approved blindly)...
+        var request = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == storm.RequestId);
+        var pending = await ctx.Db.DisasterClaims.SingleAsync(c => c.RequestId == storm.RequestId);
+        Assert.Equal(((string?)null, "visit evidence (photos) of the damage"), await DisasterClaimEvaluation.ResultAsync(ctx.Data(), request, pending, null, None));
+        // ...and is approved by the backend (no decider) when the inspection adds the evidence and the coverage is decided.
+        var items = await ctx.InspectedAsync(h, storm.RequestId, ctx.Clock.GetUtcNow().AddDays(2), new DiagnosedItemInput(null, "Panels R1", "cracked", null));
+        await ctx.DecideAsync(h, storm.RequestId, (items[0], ItemCoverages.DisasterProtection));
+        var decided = await ctx.Db.DisasterClaims.AsNoTracking().SingleAsync(c => c.RequestId == storm.RequestId);
+        Assert.Equal((ClaimStatuses.Approved, (Guid?)null), (decided.Status, decided.DecidedByUserId));
+        Assert.Single(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.SubjectId == decided.Id && e.EventType == "CLAIM_ELIGIBLE").ToListAsync());
         Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Customer().RequestReconsiderationAsync(h.CustomerId, storm.RequestId, "again", null, None)).ErrorCode);
+
+        // A claim a Manager rejected before the change (historical) may be reconsidered once: re-evaluated at once by the same rules, the first reason kept.
+        var historical = await ctx.Db.DisasterClaims.SingleAsync(c => c.RequestId == storm.RequestId);
+        (historical.Status, historical.DecisionReason, historical.DecidedByUserId) = (ClaimStatuses.Rejected, "No storm damage visible", h.ManagerId);
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
+        var reconsidered = (await ctx.Customer().RequestReconsiderationAsync(h.CustomerId, storm.RequestId, "Photos of the debris", null, None)).Value!;
+        Assert.Equal(ClaimStatuses.Approved, reconsidered.Claim!.Status);
+        Assert.Equal("No storm damage visible", (await ctx.Db.DisasterClaims.AsNoTracking().SingleAsync(c => c.RequestId == storm.RequestId)).FirstDecisionReason);
+        Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Customer().RequestReconsiderationAsync(h.CustomerId, storm.RequestId, "again", null, None)).ErrorCode);
+    }
+
+    /// <summary>
+    /// Automatic disaster-protection eligibility (2026-12-14, no Manager approval): the paid term in force at the incident, the covered disaster type, the
+    /// waiting period and the technician's visit evidence decide. Covered → APPROVED by the backend (no decider) and applied to the item; an uncovered type
+    /// or an incident after the term ended → NOT_ELIGIBLE with the rule's reason and the item continues as chargeable; without visit evidence the claim stays
+    /// SUBMITTED (genuinely missing data, never approved blindly).
+    /// </summary>
+    [Theory]
+    [InlineData("covered", ClaimStatuses.Approved, ItemCoverages.DisasterProtection)]
+    [InlineData("uncovered_type", ClaimStatuses.NotEligible, ItemCoverages.Chargeable)]
+    [InlineData("after_term", ClaimStatuses.NotEligible, ItemCoverages.Chargeable)]
+    [InlineData("no_visit_evidence", ClaimStatuses.Submitted, null)]
+    public async Task Disaster_claims_are_evaluated_automatically_by_the_term_rules_and_the_visit_evidence(string scenario, string expectedStatus, string? coverage)
+    {
+        await using var ctx = Create();
+        var h = await ctx.HandedOverAsync();
+        var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));   // STORM, FLOOD
+        ctx.Clock.Now = (scenario == "after_term" ? term.EndsAt!.Value.AddDays(-1) : term.CoverageStartsAt!.Value.AddDays(1)).ToUniversalTime();
+        var incident = scenario == "after_term" ? term.EndsAt!.Value.AddHours(-1) : ctx.Clock.GetUtcNow().AddHours(-2);
+        if (scenario == "after_term") ctx.Clock.Now = term.EndsAt!.Value.AddDays(1).ToUniversalTime();   // reported after the term ended
+        var fault = await ctx.FaultAsync(h, "Storm damage", disasterType: scenario == "uncovered_type" ? DisasterTypes.Lightning : DisasterTypes.Storm, incidentAt: incident);
+
+        if (scenario == "no_visit_evidence")
+        {
+            var request = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == fault.RequestId);
+            var claim = await ctx.Db.DisasterClaims.SingleAsync(c => c.RequestId == fault.RequestId);
+            await DisasterClaimEvaluation.ApplyAsync(ctx.Data(), request, claim, null, ctx.Clock.GetUtcNow(), None);
+            await ctx.Db.SaveChangesAsync();
+            ctx.Db.ChangeTracker.Clear();
+        }
+        else
+        {
+            var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), new DiagnosedItemInput(null, "Panels R1", "cracked", null));
+            var decided = await ctx.Manager().DecideCoverageAsync(h.ManagerId, fault.RequestId,
+                [new CoverageDecision(items[0], expectedStatus == ClaimStatuses.Approved ? ItemCoverages.DisasterProtection : ItemCoverages.Chargeable, "historical contract")], None);
+            Assert.True(decided.Succeeded, decided.Message);
+            Assert.Equal(coverage, (await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.Id == items[0])).Coverage);
+            if (expectedStatus == ClaimStatuses.NotEligible)
+                Assert.Equal(AfterSalesErrorCodes.InvalidState, (await ctx.Manager().DecideCoverageAsync(h.ManagerId, fault.RequestId,
+                    [new CoverageDecision(items[0], ItemCoverages.DisasterProtection, "try")], None)).ErrorCode);   // never decided around the rules
+        }
+        var stored = await ctx.Db.DisasterClaims.AsNoTracking().SingleAsync(c => c.RequestId == fault.RequestId);
+        Assert.Equal((expectedStatus, (Guid?)null), (stored.Status, stored.DecidedByUserId));
+        if (expectedStatus == ClaimStatuses.NotEligible) Assert.False(string.IsNullOrWhiteSpace(stored.DecisionReason));
     }
 
     [Fact]
@@ -182,7 +242,7 @@ public sealed class ServicePackageTests
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var storm = await ctx.FaultAsync(h, "Storm broke panels", disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await ctx.Manager().DecideClaimAsync(h.ManagerId, storm.RequestId, true, "confirmed", None)).Succeeded);
+        // 2026-12-14: no Manager claim approval — the claim is evaluated automatically when the inspected item's coverage is decided.
         var items = await ctx.InspectedAsync(h, storm.RequestId, ctx.Clock.GetUtcNow().AddDays(2), new DiagnosedItemInput(null, "Panels R1", "cracked", null));
         await ctx.DecideAsync(h, storm.RequestId, (items[0], ItemCoverages.DisasterProtection));
         await ctx.ClaimQuotationTaskAsync(h, storm.RequestId);

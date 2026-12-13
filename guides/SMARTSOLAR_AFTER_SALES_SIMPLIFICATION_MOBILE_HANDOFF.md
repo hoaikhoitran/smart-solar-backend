@@ -285,3 +285,32 @@ SmartSolar serves individual customers only.
 - Manual scenarios: Web handoff §13 (44 scenarios, not executed). Mobile-relevant ones are 1–4, 6–14, 17, 23, 25–28, 31–38 and 41–43.
 - Backend test project: it does not compile until the Unit Test phase updates the B2C test files and the substitution tests (full list in Web handoff §17). The production projects build.
 
+
+## 15. Final business consolidation (delta, backend 2026-12-14, after `2beb9d4`)
+
+Audited against Mobile `iNguyenQuocDoan/Smart-Solar-Mobile@40398f8` (2026-12-13). Nothing here is applied to the app.
+
+### 15.1 Disaster protection — no Manager approval
+
+- The customer reports the damage as before (`disasterType`, `incidentOccurredAt`). The technician inspects, records the diagnosis and adds visit photos; the backend then decides the claim automatically:
+  - `claim.status` `APPROVED` (eligible; support applied to the repair quotation) or `NOT_ELIGIBLE` (+ `decisionReason`; the repair continues under another warranty or as chargeable work);
+  - without visit photos the claim stays `SUBMITTED` and the item is `INSUFFICIENT_INFORMATION` with `missingInformation: ["DISASTER_PROTECTION: visit evidence (photos) of the damage"]`.
+- `AWAITING_CLAIM_DECISION` is no longer returned (keep the label only for history). `POST /api/manager/after-sales/requests/{id}/claim-decision` was removed (404).
+- Customer: notification `CLAIM_DECIDED` comes from the backend. `POST /api/customers/me/after-sales/requests/{id}/reconsideration` remains only for a claim rejected before this release.
+
+**Files:** `src/lib/diagnosis.ts` (line 119 `DISASTER_CLAIM_PENDING` → "Chờ ảnh hiện trạng thiệt hại"; lines 107–109 `*_UNCONFIRMED` are history labels), `src/lib/notifications.ts` (`CLAIM_DECIDED` → "Đã có kết quả xét hỗ trợ thiên tai tự động").
+
+### 15.2 Technician diagnosis — no approval step
+
+`src/components/visit/DiagnosisForm.tsx` lines 239–243: remove "Quản lý duyệt cách này rồi mới mang thiết bị đi hoặc thay thiết bị." The backend decides the warranty automatically from the submitted diagnosis (equipment, fault code, method, photos); the method is accepted with that decision. Recording facts (`…/items/{itemId}/facts`) stays optional (§2.3).
+
+### 15.3 Free replacement, packages, maintenance
+
+- Free replacement: same catalog product as the original, new serial, original warranty dates, same contract; no payment and no customer choice. Buying new equipment uses the existing `POST …/visits/{visitId}/pickup-items/{pickupItemId}/replacement-purchase` (Flow 2).
+- Disaster coverage is CONTRACT-SCOPED (owner decision 2026-12-14): a free replacement takes over the original's coverage at the customer's acceptance (same contract, same term, no duplicate). A panel bought through Flow 2 belongs to its new contract and may buy its own disaster protection there; the original's paid coverage stays recorded on the original (history) and never moves across contracts. No transfer, refund or compensation is offered.
+- Packages (unchanged): disaster protection for every eligible panel of the contract (`src/lib/packages/rules.ts` already sends no `quantity` / `targetAssets`), warranty extension exactly one serialised panel, renewal with `renewsSubscriptionId`. `MAINTENANCE` package kinds are history only (`RETIRED_BUNDLED_KIND`).
+- One-time maintenance (unchanged): inspection items are decided automatically; chargeable items are quoted with the existing technician quotation; a fault found during maintenance stays on the same request.
+
+### 15.4 Removed
+
+`GET /api/administrative-units/legacy-lookup` (no Mobile usage found).

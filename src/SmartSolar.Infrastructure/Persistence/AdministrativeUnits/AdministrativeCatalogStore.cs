@@ -37,19 +37,4 @@ public sealed class AdministrativeCatalogStore(AppDbContext db) : IAdministrativ
         var list = codes.Distinct().ToList();
         return await ActiveCommunes(asOf).Where(c => list.Contains(c.Code)).ToListAsync(cancellationToken);
     }
-
-    public async Task<IReadOnlyList<LegacyMapRow>> FindLegacyRowsAsync(string searchKey, string? code, string? provinceCode, DateOnly asOf, int limit,
-        CancellationToken cancellationToken)
-    {
-        var rows = await db.AdministrativeLegacyCommuneMaps.AsNoTracking()
-            .Where(l => (l.LegacyCommuneSearchName != null && l.LegacyCommuneSearchName.Contains(searchKey))
-                        || l.LegacyDistrictSearchName.Contains(searchKey)
-                        || (code != null && (l.LegacyCommuneCode == code || l.LegacyDistrictCode == code)))
-            .Join(ActiveCommunes(asOf).Where(c => provinceCode == null || c.ProvinceCode == provinceCode),
-                l => l.CommuneCode, c => c.Code, (l, c) => new { Legacy = l, Commune = c })
-            .OrderBy(x => x.Legacy.LegacyDistrictCode).ThenBy(x => x.Legacy.LegacyCommuneCode).ThenBy(x => x.Commune.Code)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
-        return rows.Select(r => new LegacyMapRow(r.Legacy, r.Commune)).ToList();
-    }
 }

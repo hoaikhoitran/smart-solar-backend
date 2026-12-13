@@ -8,8 +8,8 @@ using SmartSolar.Modules.AdministrativeUnits;
 namespace SmartSolar.Api.Controllers;
 
 /// <summary>
-/// Public (anonymous) reads of the official administrative catalog for address dropdowns: provinces, communes of a province, and the
-/// legacy lookup (pre-2025 commune / district names) that suggests current communes but never selects one. Reference data that only
+/// Public (anonymous) reads of the official administrative catalog for address dropdowns: provinces and communes of a province (current
+/// catalog only). Reference data that only
 /// the controlled CLI import changes, so responses may be cached for an hour.
 /// </summary>
 [ApiController]
@@ -34,14 +34,5 @@ public sealed class AdministrativeUnitsController(AdministrativeUnitQueries quer
     public async Task<IActionResult> Communes([FromQuery] string? provinceCode, [FromQuery] string? q, [FromQuery] string? unitType, CancellationToken cancellationToken)
         => Respond(await queries.CommunesAsync(provinceCode, q, unitType, cancellationToken));
 
-    /// <summary>
-    /// GET /api/administrative-units/legacy-lookup?q=phuong 9&amp;provinceCode=79 — legacy (pre-2025) commune or district names/codes,
-    /// accent-insensitive, at least 2 characters, at most 50 matches; every match lists all candidate current communes and
-    /// requiresConfirmation is always true.
-    /// </summary>
-    [ProducesResponseType(typeof(SmartSolar.Api.Contracts.ApiResponse<SmartSolar.Modules.AdministrativeUnits.LegacyLookupView>), StatusCodes.Status200OK)]
-    [HttpGet("legacy-lookup")]
-    [ResponseCache(Duration = CacheSeconds, Location = ResponseCacheLocation.Any)]
-    public async Task<IActionResult> LegacyLookup([FromQuery] string? q, [FromQuery] string? provinceCode, CancellationToken cancellationToken)
-        => Respond(await queries.LegacyLookupAsync(q, provinceCode, cancellationToken));
+    // 2026-12-14: GET /api/administrative-units/legacy-lookup was removed (current administrative catalog only).
 }

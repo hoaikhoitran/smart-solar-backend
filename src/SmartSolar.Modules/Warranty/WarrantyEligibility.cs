@@ -13,7 +13,7 @@ public sealed record PriorRepair(Guid RequestId, Guid ItemId, Guid? AssetId, str
 /// <summary>A paid warranty-extension term that held this panel (term dates; the covered faults are the manufacturer snapshot's).</summary>
 public sealed record ExtensionFact(Guid SubscriptionId, DateTimeOffset StartsAt, DateTimeOffset EndsAt);
 
-/// <summary>The request's disaster-protection claim (decided by a Manager; support limits are applied by the quotation, not here).</summary>
+/// <summary>The request's disaster-protection claim with its automatic status (2026-12-14: no Manager decision; support limits are applied by the quotation).</summary>
 public sealed record DisasterFact(Guid ClaimId, string Status, string DisasterType);
 
 public sealed record EligibilityInput(
@@ -319,7 +319,8 @@ public static class WarrantyEligibilityEngine
                 [EligibilityReasons.DisasterClaimApproved], $"The {claim.DisasterType} claim is approved: the repair cost is partly supported within the term's incident and term limits.",
                 [], ["coverage of this equipment by the claim's term (checked when the coverage is applied)"], null, null, claim.ClaimId),
             "SUBMITTED" or "RECONSIDERATION_REQUESTED" => new WarrantyCandidate(type, EligibilityResults.RequiresReview, null, null, null, null, null, null, null, null, null,
-                [EligibilityReasons.DisasterClaimPending], "The disaster-protection claim waits for the Manager's decision.", [], ["Manager claim decision"], null, null, claim.ClaimId),
+                [EligibilityReasons.DisasterClaimPending], "The disaster-protection claim is evaluated automatically once the visit evidence (photos) of the damage is added.", [],
+                ["visit evidence (photos) of the damage"], null, null, claim.ClaimId),
             _ => new WarrantyCandidate(type, EligibilityResults.NotEligible, null, null, null, null, null, null, null, null, null,
                 [EligibilityReasons.DisasterClaimNotApproved], $"The disaster-protection claim is {claim.Status}.", [], [], null, null, claim.ClaimId),
         };

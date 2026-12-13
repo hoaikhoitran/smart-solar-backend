@@ -1,8 +1,5 @@
 namespace SmartSolar.Modules.AdministrativeUnits;
 
-/// <summary>A legacy (pre-2025) predecessor row joined with the current commune it maps to.</summary>
-public sealed record LegacyMapRow(AdministrativeLegacyCommuneMap Legacy, AdministrativeCommune Commune);
-
 /// <summary>
 /// Read side of the official administrative catalog. "Active on <c>asOf</c>" = valid_from &lt;= asOf and
 /// (valid_to is null or valid_to &gt; asOf).
@@ -22,13 +19,6 @@ public interface IAdministrativeCatalogReader
     /// <summary>Active communes with these codes (unknown or inactive codes are left out).</summary>
     Task<IReadOnlyList<AdministrativeCommune>> GetActiveCommunesAsync(IReadOnlyCollection<string> codes, DateOnly asOf, CancellationToken cancellationToken);
 
-    /// <summary>
-    /// Legacy rows whose legacy commune or legacy district search name contains <paramref name="searchKey"/>, or whose legacy
-    /// commune/district code equals <paramref name="code"/>; only rows mapping to an ACTIVE current commune (of
-    /// <paramref name="provinceCode"/> when given). At most <paramref name="limit"/> rows.
-    /// </summary>
-    Task<IReadOnlyList<LegacyMapRow>> FindLegacyRowsAsync(string searchKey, string? code, string? provinceCode, DateOnly asOf, int limit,
-        CancellationToken cancellationToken);
 }
 
 /// <summary>Business date of the catalog: the calendar date in Vietnam (UTC+07:00, no daylight saving).</summary>
@@ -90,7 +80,7 @@ public static class AdministrativeLocationRules
                 $"Commune code '{communeCode}' is not an official commune of province '{provinceCode}'.");
         if (!AdministrativeCatalogClock.IsActive(commune.ValidFrom, commune.ValidTo, asOf))
             return new("communeCode", AdministrativeUnitErrorCodes.LocationSuperseded,
-                $"Commune code '{communeCode}' is no longer in force. Choose a current commune (the legacy lookup helps to find it).");
+                $"Commune code '{communeCode}' is no longer in force. Choose a current commune.");
         return null;
     }
 }

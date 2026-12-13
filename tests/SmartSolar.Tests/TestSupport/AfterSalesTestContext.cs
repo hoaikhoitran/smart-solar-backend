@@ -78,6 +78,20 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
 
     public TechnicianServiceHandlers Technician(AppDbContext? db = null) => new(Data(db), Installation.Files(db), Installation.Scheduling.Calendar, Clock);
 
+    /// <summary>The warranty diagnosis service as production wires it (structured facts, automatic entitlement, re-evaluation).</summary>
+    public WarrantyDiagnosisService Diagnosis(AppDbContext? db = null)
+        => new(Data(db), new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db), Installation.Scheduling.Calendar, Clock);
+
+    /// <summary>The Manager handlers as production wires them (DI always provides the diagnosis service): the legacy coverage decision is gated by it.</summary>
+    public ServiceManagerHandlers ManagerAsInProduction(AppDbContext? db = null)
+    {
+        var data = Data(db);
+        var scheduling = Installation.SchedulingWithInstallations(db);
+        var planner = new InstallationSchedulePlanner(Installation.Scheduling.Eligibility(scheduling), Installation.Scheduling.Calendar,
+            Installation.InstallationOptions, Installation.Scheduling.Assignments(scheduling));
+        return new(data, scheduling, planner, Installation.Scheduling.Policies, Views(data), Installation.Scheduling.Calendar, Installation.Files(db), Clock, Diagnosis(db));
+    }
+
     public EquipmentLookupHandlers Equipment(AppDbContext? db = null) => new(Data(db), Installation.Scheduling.Calendar);
 
     /// <summary>Off-site warranty and repair: pickup receipts, return verification and manufacturer replacements (2026-12-08).</summary>

@@ -121,11 +121,14 @@ public sealed class PostgresOffSiteRepairTests
         var o = await OffSiteRepairTests.RepairVisitAsync(ctx, deviceCount: 2);
         var receipt = await OffSiteRepairTests.PickedUpAsync(ctx, o, count: 2);
         ctx.Clock.Now = Later(15).ToUniversalTime();
+        // 2026-12-14: both repairs failed first (the backend decides the free replacement there); then the Manager registers the devices.
+        await OffSiteRepairTests.NotRepairedAsync(ctx, o.H.ManagerId, receipt.Items[0].PickupItemId);
+        await OffSiteRepairTests.NotRepairedAsync(ctx, o.H.ManagerId, receipt.Items[1].PickupItemId);
         var evidence = new[] { await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence),
             await ctx.Installation.VerifiedFileAsync(o.H.ManagerId, FilePurposes.ServiceEvidence) };
         // Two different requests would also race on the serial; here the two devices are on one receipt (the request row serialises them too).
         var results = await RaceAsync(database, 2, (db, i) => ctx.Pickups(db).ApproveReplacementAsync(o.H.ManagerId, receipt.Items[i].PickupItemId,
-            new ReplacementApprovalInput("Jinko", "T", "PG-R-1", "550 W", "RMA", evidence[i]), None));
+            new ReplacementApprovalInput("Jinko", "Tiger Neo", "PG-R-1", "550 W", "RMA", evidence[i]), None));
 
         Assert.Single(results, r => r.Succeeded);
         Assert.All(results.Where(r => !r.Succeeded), r => Assert.Contains(r.ErrorCode, new[] { AfterSalesErrorCodes.DuplicateSerial, AfterSalesErrorCodes.StaleRevision }));

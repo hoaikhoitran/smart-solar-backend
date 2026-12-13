@@ -167,7 +167,7 @@ public sealed class SchedulingTestContext : IAsyncDisposable
     }
 
     /// <summary>Seeds the official catalog (province 79 + its 168 communes; optionally the legacy map) once.</summary>
-    public Task EnsureCatalogAsync(bool withLegacyMap = false) => AdministrativeCatalogTestData.SeedCatalogAsync(Db, withLegacyMap);
+    public Task EnsureCatalogAsync() => AdministrativeCatalogTestData.SeedCatalogAsync(Db);
 
     private Guid? _zoneAdminId;
 

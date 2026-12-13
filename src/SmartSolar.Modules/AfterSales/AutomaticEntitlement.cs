@@ -22,7 +22,7 @@ public static class CoverageApplication
                 => "No installation warranty duration is recorded for this contract (signed before warranty options existed); decide the item as chargeable or follow the legacy-contract policy.",
             ItemCoverages.InstallationWarranty when !request.WithinInstallationWarranty => "The installation warranty had ended when the fault was reported.",
             ItemCoverages.RepairWarranty when !request.WithinRepairWarranty => "No paid-repair warranty covered this installation when the fault was reported.",
-            ItemCoverages.DisasterProtection when claim?.Status != ClaimStatuses.Approved => "Approve the disaster-protection claim first.",
+            ItemCoverages.DisasterProtection when claim?.Status != ClaimStatuses.Approved => "The disaster-protection claim is not eligible (evaluated automatically).",
             ItemCoverages.ManufacturerWarranty => null,
             ItemCoverages.WarrantyExtension => null,
             ItemCoverages.Chargeable or ItemCoverages.InstallationWarranty or ItemCoverages.RepairWarranty or ItemCoverages.DisasterProtection => null,
@@ -151,7 +151,7 @@ public static class EntitlementOutcomes
     public const string InsufficientInformation = "INSUFFICIENT_INFORMATION";
     /// <summary>The fault is not classified with a registered code (unresolved / correction requested).</summary>
     public const string DiagnosisUnresolved = "DIAGNOSIS_UNRESOLVED";
-    /// <summary>Disaster protection may apply: the claim assessment (Manager, existing rule) is pending.</summary>
+    /// <summary>History only (not produced since 2026-12-14: disaster claims are evaluated automatically; missing evidence is INSUFFICIENT_INFORMATION).</summary>
     public const string AwaitingClaimDecision = "AWAITING_CLAIM_DECISION";
     /// <summary>A historical contract without any warranty schedule (structured or unstructured item): decided by a Manager under the legacy rules with a recorded reason. Never a new contract.</summary>
     public const string LegacyDecisionRequired = "LEGACY_DECISION_REQUIRED";
@@ -175,7 +175,9 @@ public static class AutomaticCoverage
         IReadOnlyList<ServiceItem> items, DateTimeOffset now, CancellationToken token)
     {
         var outcomes = new List<ItemEntitlementOutcome>();
-        var claim = await data.FindClaimForRequestAsync(request.Id, false, token);
+        var claim = await data.FindClaimForRequestAsync(request.Id, true, token);
+        // 2026-12-14: a pending disaster claim is evaluated by the contractual rules first (no Manager approval), so its items are decided on its result.
+        if (claim is not null) await DisasterClaimEvaluation.ApplyAsync(data, request, claim, null, now, token);
         foreach (var item in items.Where(i => i.Status == ItemStatuses.Open && i.Coverage == ItemCoverages.Pending))
             outcomes.Add(await DecideItemAsync(data, diagnosis, request, item, claim, now, token));
         return outcomes;
@@ -235,7 +237,7 @@ public static class AutomaticCoverage
             // an unverified manufacturer warranty source): the technician corrects the method or facts. Never charged meanwhile.
             return Outcome(EntitlementOutcomes.InsufficientInformation, string.Join(" ", problems), reasons, problems);
 
-        // 2. Disaster protection of an approved claim; a pending claim waits for its assessment.
+        // 2. Disaster protection of a claim the backend found eligible; a claim still missing the visit evidence of the damage waits for it.
         var disaster = evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection);
         if (disaster?.Result == EligibilityResults.Eligible)
         {
@@ -246,7 +248,7 @@ public static class AutomaticCoverage
                 : Outcome(EntitlementOutcomes.InsufficientInformation, applied.Message!, reasons, [applied.Message!]);
         }
         if (disaster?.ReasonCodes.Contains(EligibilityReasons.DisasterClaimPending) == true)
-            return Outcome(EntitlementOutcomes.AwaitingClaimDecision, disaster.Explanation, reasons);
+            return Outcome(EntitlementOutcomes.InsufficientInformation, disaster.Explanation, reasons, disaster.MissingConditions.Select(m => $"{disaster.WarrantyType}: {m}").ToList());
 
         // 3. Data genuinely missing (warranty start, required evidence, an unlinked device…): supplied, then re-evaluated (never charged meanwhile).
         var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
@@ -310,6 +312,59 @@ public static class AutomaticCoverage
         var outcomes = await DecideAsync(data, diagnosis, request, items, now, token);
         await FinishAsync(data, request, items, outcomes, actorUserId, now, token);
         return outcomes;
+    }
+}
+
+/// <summary>
+/// Automatic disaster-protection claim evaluation (2026-12-14): no Manager approval or rejection. A pending claim (SUBMITTED, or a historical
+/// RECONSIDERATION_REQUESTED) is evaluated by the existing contractual rules — this customer's paid term recorded at submission, in force at the incident,
+/// the disaster type covered, the waiting period passed, submitted before the term ended — and needs the technician's visit evidence of the damage.
+/// APPROVED (no decider) or NOT_ELIGIBLE with the rule's reason; without visit evidence it stays pending. Equipment allocation, support limits and
+/// reservation / consumption are applied per item by the existing rules (<see cref="CoverageApplication"/>, quotation issue, acceptance). A decided claim
+/// (APPROVED / REJECTED / NOT_ELIGIBLE, historical Manager decisions included) is never changed.
+/// </summary>
+public static class DisasterClaimEvaluation
+{
+    public static bool IsPending(DisasterClaim claim) => claim.Status is ClaimStatuses.Submitted or ClaimStatuses.ReconsiderationRequested;
+
+    /// <summary>The status the claim has under the rules now (APPROVED / NOT_ELIGIBLE), or null while the visit evidence is missing; a decided claim keeps its own.</summary>
+    public static async Task<(string? Status, string? Reason)> ResultAsync(IAfterSalesUnitOfWork data, ServiceRequest request, DisasterClaim claim, bool? hasVisitEvidence,
+        CancellationToken token)
+    {
+        if (!IsPending(claim)) return (claim.Status, claim.DecisionReason);
+        var term = claim.SubscriptionId is { } termId ? await data.FindSubscriptionAsync(termId, false, token) : null;
+        var problem = term is null || term.Kind != ServicePackageKinds.DisasterProtection || term.CustomerUserId != request.CustomerUserId
+            ? "No disaster-protection term of this customer covered the incident."
+            : term.StartsAt is null || term.Status is not (SubscriptionStatuses.Active or SubscriptionStatuses.Expired)
+                ? "The disaster-protection term is not a paid term that has started."
+                : AfterSalesRules.DisasterIneligibility(term, claim.DisasterType, claim.IncidentOccurredAt, request.CreatedAt);
+        if (problem is not null) return (ClaimStatuses.NotEligible, problem);
+        var evidence = hasVisitEvidence ?? (await data.ListEvidenceAsync(request.Id, token)).Any(e => e.VisitId is not null);
+        if (!evidence) return (null, "visit evidence (photos) of the damage");
+        return (ClaimStatuses.Approved,
+            $"Eligible automatically: {term!.PackageName} term in force at the incident, {claim.DisasterType} covered, waiting period passed.");
+    }
+
+    /// <summary>Evaluates a pending, tracked claim and stores the result (actor null = the backend), with history and the customer's notification.</summary>
+    public static async Task ApplyAsync(IAfterSalesUnitOfWork data, ServiceRequest request, DisasterClaim claim, bool? hasVisitEvidence, DateTimeOffset now,
+        CancellationToken token)
+    {
+        if (!IsPending(claim)) return;
+        var (status, reason) = await ResultAsync(data, request, claim, hasVisitEvidence, token);
+        if (status is null) return;
+        if (claim.Status == ClaimStatuses.ReconsiderationRequested) claim.FirstDecisionReason ??= claim.DecisionReason;
+        claim.Status = status;
+        claim.DecisionReason = reason;
+        claim.DecidedByUserId = null;
+        claim.DecidedAt = now;
+        claim.UpdatedAt = now;
+        claim.Revision++;
+        var eventType = status == ClaimStatuses.Approved ? "CLAIM_ELIGIBLE" : "CLAIM_NOT_ELIGIBLE";
+        AfterSalesHistory.Record(data, EventSubjects.Claim, claim.Id, eventType, null, reason, now);
+        AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, eventType, null, reason, now);
+        AfterSalesHistory.Notify(data, request.CustomerUserId, "CLAIM_DECIDED", status == ClaimStatuses.Approved
+            ? $"{request.RequestNumber}: yêu cầu bảo vệ thiên tai đủ điều kiện theo gói đã mua; phần hỗ trợ được áp dụng vào chi phí sửa chữa."
+            : $"{request.RequestNumber}: yêu cầu bảo vệ thiên tai không đủ điều kiện: {reason}", now, request.Id);
     }
 }
 

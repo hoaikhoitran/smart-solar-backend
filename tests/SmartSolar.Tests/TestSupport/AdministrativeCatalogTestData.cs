@@ -7,7 +7,7 @@ namespace SmartSolar.Tests.TestSupport;
 
 /// <summary>
 /// The REAL official dataset packaged under src/SmartSolar.Infrastructure/Persistence/ReferenceData/AdministrativeCatalog
-/// (vn-2025-07-01-hcm-79: province 79, 168 communes, 493 legacy rows), read once per test run. Tests seed the catalog from it
+/// (vn-2025-07-01-hcm-79: province 79, 168 communes; current catalog only since 2026-12-14), read once per test run. Tests seed the catalog from it
 /// instead of inventing codes.
 /// </summary>
 public static class AdministrativeCatalogTestData
@@ -32,7 +32,6 @@ public static class AdministrativeCatalogTestData
         new Dictionary<string, byte[]>
         {
             [CatalogDatasetFiles.CommunesFileName] = File.ReadAllBytes(Path.Combine(Directory.Value, CatalogDatasetFiles.CommunesFileName)),
-            [CatalogDatasetFiles.LegacyMapFileName] = File.ReadAllBytes(Path.Combine(Directory.Value, CatalogDatasetFiles.LegacyMapFileName)),
         }));
 
     private static readonly Lazy<CatalogValidationReport> LazyReport = new(() =>
@@ -51,12 +50,10 @@ public static class AdministrativeCatalogTestData
 
     public static IReadOnlyList<CatalogCommuneRow> Communes => Report.Communes;
 
-    public static IReadOnlyList<CatalogLegacyRow> Legacy => Report.Legacy;
-
     public static string NameOf(string communeCode) => Communes.Single(c => c.Code == communeCode).Name;
 
     /// <summary>Province 79 and every commune of the dataset (active from 2025-07-01), unless already present.</summary>
-    public static async Task SeedCatalogAsync(AppDbContext db, bool withLegacyMap = false)
+    public static async Task SeedCatalogAsync(AppDbContext db)
     {
         if (!await db.AdministrativeProvinces.AnyAsync(p => p.Code == ProvinceCode))
         {
@@ -69,18 +66,6 @@ public static class AdministrativeCatalogTestData
             {
                 Code = c.Code, ProvinceCode = c.ProvinceCode, Name = c.Name, SearchName = VietnameseText.Normalize(c.Name), UnitType = c.UnitType,
                 ValidFrom = EffectiveFrom, DatasetKey = DatasetKey,
-            }));
-            await db.SaveChangesAsync();
-        }
-        if (withLegacyMap && !await db.AdministrativeLegacyCommuneMaps.AnyAsync())
-        {
-            db.AdministrativeLegacyCommuneMaps.AddRange(Legacy.Select(l => new AdministrativeLegacyCommuneMap
-            {
-                Id = Guid.NewGuid(), CommuneCode = l.CommuneCode, LegacyCommuneCode = l.LegacyCommuneCode, LegacyCommuneName = l.LegacyCommuneName,
-                LegacyCommuneSearchName = l.LegacyCommuneName is null ? null : VietnameseText.Normalize(l.LegacyCommuneName),
-                LegacyDistrictCode = l.LegacyDistrictCode, LegacyDistrictName = l.LegacyDistrictName, LegacyDistrictSearchName = VietnameseText.Normalize(l.LegacyDistrictName),
-                LegacyProvinceCode = l.LegacyProvinceCode, LegacyProvinceName = l.LegacyProvinceName, MergeType = l.MergeType, SourceNote = l.SourceNote,
-                MatchKey = l.MatchKey, DatasetKey = DatasetKey,
             }));
             await db.SaveChangesAsync();
         }

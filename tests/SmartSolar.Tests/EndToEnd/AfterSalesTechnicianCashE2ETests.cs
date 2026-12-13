@@ -60,7 +60,7 @@ public sealed class AfterSalesTechnicianCashE2ETests
         var term = await ctx.ActiveTermAsync(h, await ctx.PackageAsync(h.AdminId, ServicePackageKinds.DisasterProtection));
         ctx.Clock.Now = term.CoverageStartsAt!.Value.AddDays(1).ToUniversalTime();
         var fault = await ctx.FaultAsync(h, "Storm broke panels", disasterType: DisasterTypes.Storm, incidentAt: ctx.Clock.GetUtcNow().AddHours(-2));
-        Assert.True((await ctx.Manager().DecideClaimAsync(h.ManagerId, fault.RequestId, true, "confirmed", None)).Succeeded);
+        // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), new DiagnosedItemInput(null, "Panels", "cracked", null));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
         var panel = await CatalogAsync(ctx, "PNL-E2E", ProductTypes.SolarPanel, 2_000_000m);

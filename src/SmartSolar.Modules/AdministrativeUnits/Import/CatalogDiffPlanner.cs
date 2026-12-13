@@ -14,23 +14,17 @@ public sealed record CatalogDiff(
     IReadOnlyList<CommuneChange> ChangedCommunes,
     IReadOnlyList<string> ClosedCommunes,
     IReadOnlyList<string> ReopenedCommunes,
-    int NewLegacyRows,
-    int ChangedLegacyRows,
-    int UnchangedLegacyRows,
-    int RetainedLegacyRows,
     IReadOnlyList<string> Refusals)
 {
     public bool HasChanges => ProvinceIsNew || ProvinceChanges.Count > 0 || NewCommunes.Count > 0 || ChangedCommunes.Count > 0
-                              || ClosedCommunes.Count > 0 || ReopenedCommunes.Count > 0 || NewLegacyRows > 0 || ChangedLegacyRows > 0;
+                              || ClosedCommunes.Count > 0 || ReopenedCommunes.Count > 0;
 }
 
 public static class CatalogDiffPlanner
 {
     /// <param name="province">The stored province of the dataset, or null.</param>
     /// <param name="communes">Every stored commune of that province (any validity).</param>
-    /// <param name="legacy">Every stored legacy row whose current commune belongs to that province.</param>
-    public static CatalogDiff Compute(CatalogValidationReport dataset, AdministrativeProvince? province, IReadOnlyList<AdministrativeCommune> communes,
-        IReadOnlyList<AdministrativeLegacyCommuneMap> legacy)
+    public static CatalogDiff Compute(CatalogValidationReport dataset, AdministrativeProvince? province, IReadOnlyList<AdministrativeCommune> communes)
     {
         if (!dataset.IsValid || dataset.Manifest is not { EffectiveFrom: { } effective } manifest)
             throw new InvalidOperationException("Only a valid dataset can be compared with the database.");
@@ -74,22 +68,7 @@ public static class CatalogDiffPlanner
         }
         var closed = communes.Where(c => c.ValidTo is null && !incoming.ContainsKey(c.Code)).Select(c => c.Code).OrderBy(c => c, StringComparer.Ordinal).ToList();
 
-        var storedLegacy = legacy.ToDictionary(l => (l.CommuneCode, l.MatchKey));
-        int newLegacy = 0, changedLegacy = 0, unchangedLegacy = 0;
-        foreach (var row in dataset.Legacy)
-        {
-            if (!storedLegacy.TryGetValue((row.CommuneCode, row.MatchKey), out var existing)) newLegacy++;
-            else if (LegacyDiffers(existing, row)) changedLegacy++;
-            else unchangedLegacy++;
-        }
-        var datasetKeys = dataset.Legacy.Select(l => (l.CommuneCode, l.MatchKey)).ToHashSet();
-        var retained = legacy.Count(l => !datasetKeys.Contains((l.CommuneCode, l.MatchKey)));
-
-        return new CatalogDiff(province is null, provinceChanges, added, changed, closed, reopened, newLegacy, changedLegacy, unchangedLegacy, retained, refusals);
+        return new CatalogDiff(province is null, provinceChanges, added, changed, closed, reopened, refusals);
     }
 
-    public static bool LegacyDiffers(AdministrativeLegacyCommuneMap existing, CatalogLegacyRow row)
-        => existing.LegacyCommuneName != row.LegacyCommuneName || existing.LegacyDistrictName != row.LegacyDistrictName
-           || existing.LegacyProvinceCode != row.LegacyProvinceCode || existing.LegacyProvinceName != row.LegacyProvinceName
-           || existing.MergeType != row.MergeType || existing.SourceNote != row.SourceNote;
 }
