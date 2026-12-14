@@ -495,3 +495,10 @@ docs/
 # Temporary migration scripts
 /unified_cash_receipts.sql
 /technician_cash_receipts.sql
+
+# Build and package artifacts
+**/bin/
+**/obj/
+**/TestResults/
+*.nupkg
+*.snupkg
