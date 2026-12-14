@@ -17,11 +17,11 @@ public sealed class AfterSalesRulesTests
     }
 
     [Theory]
-    [InlineData(10_000_000, 70, 9_000_000, 9_000_000, 7_000_000)]   // the percentage decides
-    [InlineData(10_000_000, 70, 5_000_000, 9_000_000, 5_000_000)]   // the per-incident limit decides
-    [InlineData(10_000_000, 70, 9_000_000, 2_500_000, 2_500_000)]   // the remaining term limit decides
-    [InlineData(999_999, 33.3, 9_000_000, 9_000_000, 332_999)]       // rounded DOWN to whole VND (332,999.667)
-    [InlineData(1_000_000, 50, 0, 9_000_000, 0)]                     // nothing left
+    [InlineData(10_000_000, 70, 9_000_000, 9_000_000, 7_000_000)]   // N: the percentage decides
+    [InlineData(10_000_000, 70, 5_000_000, 9_000_000, 5_000_000)]   // B: the per-incident limit decides
+    [InlineData(10_000_000, 70, 9_000_000, 2_500_000, 2_500_000)]   // B: the remaining term limit decides
+    [InlineData(999_999, 33.3, 9_000_000, 9_000_000, 332_999)]       // B: rounded DOWN to whole VND (332,999.667)
+    [InlineData(1_000_000, 50, 0, 9_000_000, 0)]                     // B: nothing left
     public void Disaster_support_is_the_minimum_of_share_incident_limit_and_term_limit(double eligible, double percent, double incident, double term, double expected)
         => Assert.Equal((decimal)expected, AfterSalesRules.DisasterSupport((decimal)eligible, (decimal)percent, (decimal)incident, (decimal)term));
 

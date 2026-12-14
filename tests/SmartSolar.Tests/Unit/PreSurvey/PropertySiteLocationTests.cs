@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using SmartSolar.Modules.AdministrativeUnits;
 using SmartSolar.Modules.PreSurvey.CreatePropertySite;
 using SmartSolar.Modules.PreSurvey.Enums;
@@ -65,7 +67,14 @@ public sealed class PropertySiteLocationTests
     [Fact]
     public async Task The_site_endpoint_answers_422_for_codes_outside_the_active_catalog()
     {
-        using var factory = new AuthApiFactory();
+        // Deterministic regardless of wall-clock time (2026-12-14): access tokens are issued with the real clock and expire after 15 minutes, so a machine that
+        // slept between login and the requests made this test fail with 401. It asserts location validation, not token lifetime (covered by the Identity
+        // tests): ONLY this test host skips the lifetime check; signature, issuer, audience and account checks stay on. Production authentication is unchanged.
+        using var factory = new AuthApiFactory
+        {
+            ConfigureTestServices = services => services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme,
+                options => options.TokenValidationParameters.ValidateLifetime = false),
+        };
         _ = factory.Services;
         await using (var db = factory.CreateDbContext()) await AdministrativeCatalogTestData.SeedCatalogAsync(db);
         var customer = await factory.SeedCustomerWithSiteAsync();

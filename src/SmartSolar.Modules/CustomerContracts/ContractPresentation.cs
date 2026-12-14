@@ -33,12 +33,15 @@ public static class ContractPresentation
 
     /// <summary>
     /// A period stated from its start rule, e.g. "02 tháng kể từ ngày nghiệm thu công trình". The free-replacement period runs from the device's warranty start
-    /// (<c>ContractWarrantySchedule.ReplacementEndsAt</c>), so it uses the warranty start rule; an unknown rule says so plainly.
+    /// (<c>ContractWarrantySchedule.ReplacementEndsAt</c>), so it uses the warranty start rule; an unknown or missing rule (a snapshot without start rule) says so
+    /// plainly — no start date is invented.
     /// </summary>
     public static string PeriodFrom(int months, string? startRule)
     {
         var start = StartRule(startRule);
-        var from = start == UnknownCode ? "kể từ thời điểm bắt đầu bảo hành của thiết bị" : char.ToLowerInvariant(start[0]) + start[1..];
+        var from = string.IsNullOrWhiteSpace(startRule) || start == UnknownCode
+            ? "kể từ thời điểm bắt đầu bảo hành của thiết bị"
+            : char.ToLowerInvariant(start[0]) + start[1..];
         return $"{months:00} tháng {from}";
     }
 
