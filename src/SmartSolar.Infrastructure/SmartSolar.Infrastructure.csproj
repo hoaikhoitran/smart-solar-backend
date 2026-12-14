@@ -34,8 +34,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Business V3 contract PDF: Noto Sans (SIL Open Font License 1.1, see Documents/Fonts/OFL.txt) embedded for Vietnamese text. -->
-    <EmbeddedResource Include="Documents/Fonts/NotoSans-Regular.ttf" LogicalName="SmartSolar.Fonts.NotoSans-Regular.ttf" />
-    <EmbeddedResource Include="Documents/Fonts/NotoSans-Bold.ttf" LogicalName="SmartSolar.Fonts.NotoSans-Bold.ttf" />
+    <!-- Contract PDF (2026-12-14): Tinos (SIL Open Font License 1.1, see Documents/Fonts/OFL.txt), metric-compatible with Times New Roman, embedded for
+         Vietnamese text in all four faces. Genuine Times New Roman cannot be redistributed in the repository or the Docker image. -->
+    <EmbeddedResource Include="Documents/Fonts/Tinos-Regular.ttf" LogicalName="SmartSolar.Fonts.Tinos-Regular.ttf" />
+    <EmbeddedResource Include="Documents/Fonts/Tinos-Bold.ttf" LogicalName="SmartSolar.Fonts.Tinos-Bold.ttf" />
+    <EmbeddedResource Include="Documents/Fonts/Tinos-Italic.ttf" LogicalName="SmartSolar.Fonts.Tinos-Italic.ttf" />
+    <EmbeddedResource Include="Documents/Fonts/Tinos-BoldItalic.ttf" LogicalName="SmartSolar.Fonts.Tinos-BoldItalic.ttf" />
   </ItemGroup>
 </Project>

@@ -102,7 +102,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
         Id = Guid.NewGuid(), ContractNumber = NewNumber(now), Version = 1, QuotationId = quotation.QuotationId, QuotationVersion = quotation.QuotationVersion,
         SurveyRequestId = quotation.SurveyRequestId, CustomerUserId = quotation.CustomerUserId, SalesUserId = null, Status = ContractStatuses.Draft,
         Currency = quotation.Currency, TotalAmount = quotation.TotalAmount, PricingSnapshot = quotation.PricingSnapshotJson,
-        CustomerSnapshot = quotation.CustomerSnapshotJson ?? "{}", Terms = Trim(terms, 8000) ?? quotation.Terms, WarrantyMonths = warrantyMonths,
+        CustomerSnapshot = quotation.CustomerSnapshotJson ?? "{}", Terms = Text(terms) ?? quotation.Terms, WarrantyMonths = warrantyMonths,
         CreatedAt = now, UpdatedAt = now,
     };
 
@@ -226,7 +226,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
                 if (!warranty.Succeeded) return warranty.As<bool>();
                 c.WarrantyMonths = warranty.Value;
             }
-            c.Terms = Trim(terms, 8000);
+            c.Terms = Text(terms);
             Event(c, "UPDATED", null, null, staffUserId, null, now);
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
@@ -396,7 +396,7 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
             QuotationId = current.QuotationId, QuotationVersion = current.QuotationVersion, SurveyRequestId = current.SurveyRequestId,
             CustomerUserId = current.CustomerUserId, SalesUserId = null, Status = ContractStatuses.Draft, Currency = current.Currency,
             TotalAmount = current.TotalAmount, PricingSnapshot = current.PricingSnapshot, CustomerSnapshot = current.CustomerSnapshot,
-            Terms = Trim(terms, 8000) ?? current.Terms, WarrantyMonths = warranty.Value, CreatedAt = now, UpdatedAt = now,
+            Terms = Text(terms) ?? current.Terms, WarrantyMonths = warranty.Value, CreatedAt = now, UpdatedAt = now,
         };
         return await AddNewAsync(amendment, staffUserId, "AMENDMENT_CREATED", $"amends version {current.Version}", cancellationToken);
     }
@@ -650,5 +650,9 @@ public sealed class ContractHandlers(IContractUnitOfWork unitOfWork, FileService
     private static OperationResult<bool> LegacyOnly() => Fail(PaymentPlanErrorCodes.NotApplicable,
         "This contract follows the 30/70 flow (created at the on-site agreement, signed on paper after the deposit); this step of the previous flow does not apply.");
     private static OperationResult<ContractView> NotFound() => OperationResult<ContractView>.Fail(ContractErrorCodes.NotFound, "Contract was not found.");
+    /// <summary>Contract terms as entered, surrounding whitespace removed (null when blank). Never truncated: the contract text has no length limit
+    /// (2026-12-14); the request body limit of the endpoints bounds it.</summary>
+    private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     private static string? Trim(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().Length > max ? value.Trim()[..max] : value.Trim();
 }

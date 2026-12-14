@@ -1,7 +1,12 @@
 namespace SmartSolar.Api.Contracts.InstallationWorkflow;
 
-/// <summary><paramref name="WarrantyMonths"/>: installation warranty chosen from the Admin options (omitted = the default option).</summary>
-public sealed record ContractTermsRequest(int? Revision, string? Terms, int? WarrantyMonths = null);
+/// <summary><paramref name="WarrantyMonths"/>: installation warranty chosen from the Admin options (omitted = the default option). The terms have no
+/// character limit (stored as PostgreSQL text, never truncated); the request body is bounded by <see cref="MaxBodyBytes"/>.</summary>
+public sealed record ContractTermsRequest(int? Revision, string? Terms, int? WarrantyMonths = null)
+{
+    /// <summary>Request body limit of the endpoints that take contract terms (1 MiB: far above any contract text, far below the server default).</summary>
+    public const int MaxBodyBytes = 1024 * 1024;
+}
 
 /// <summary>canonicalHash must equal the contract's current canonicalHash (proves the PDF was rendered from this version).</summary>
 public sealed record OfficialDocumentRequest(int Revision, Guid FileId, string? CanonicalHash);

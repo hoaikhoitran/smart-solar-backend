@@ -27,6 +27,7 @@ public sealed class SalesContractsController(ContractHandlers handlers, Contract
     [HttpPost("quotations/{quotationId:guid}/contracts")]
     [Authorize(Roles = StaffRoles)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
+    [RequestSizeLimit(ContractTermsRequest.MaxBodyBytes)]
     public async Task<IActionResult> Create(Guid quotationId, [FromBody] ContractTermsRequest request, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await handlers.CreateAsync(user, quotationId, request.Terms, cancellationToken, request.WarrantyMonths), StatusCodes.Status201Created) : UnauthorizedFailure();
 
@@ -48,6 +49,7 @@ public sealed class SalesContractsController(ContractHandlers handlers, Contract
     [HttpPut("contracts/{contractId:guid}")]
     [Authorize(Roles = StaffRoles)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
+    [RequestSizeLimit(ContractTermsRequest.MaxBodyBytes)]
     public async Task<IActionResult> UpdateTerms(Guid contractId, [FromBody] ContractTermsRequest request, CancellationToken cancellationToken)
     {
         if (CurrentUserId() is not { } user) return UnauthorizedFailure();
@@ -146,6 +148,7 @@ public sealed class SalesContractsController(ContractHandlers handlers, Contract
     [HttpPost("contracts/{contractId:guid}/amendments")]
     [Authorize(Roles = StaffRoles)]
     [EnableRateLimiting(RateLimitingExtensions.ContractWritePolicy)]
+    [RequestSizeLimit(ContractTermsRequest.MaxBodyBytes)]
     public async Task<IActionResult> Amend(Guid contractId, [FromBody] ContractTermsRequest request, CancellationToken cancellationToken)
         => CurrentUserId() is { } user ? Respond(await handlers.CreateAmendmentAsync(user, contractId, request.Terms, cancellationToken, request.WarrantyMonths), StatusCodes.Status201Created) : UnauthorizedFailure();
 

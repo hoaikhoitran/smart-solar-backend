@@ -124,7 +124,7 @@ public static class ContractPresentation
         ["PCS"] = "cái", ["PC"] = "cái", ["PIECE"] = "cái", ["UNIT"] = "cái",
         ["PANEL"] = "tấm", ["PER_PANEL"] = "tấm pin",
         ["SET"] = "bộ", ["KIT"] = "bộ",
-        ["SYSTEM"] = "hệ thống", ["LOT"] = "lô", ["ROLL"] = "cuộn",
+        ["SYSTEM"] = "hệ thống", ["LOT"] = "lô", ["ROLL"] = "cuộn", ["JOB"] = "trọn gói", ["TRIP"] = "chuyến", ["HOUR"] = "giờ", ["DAY"] = "ngày",
         ["M"] = "m", ["METER"] = "m", ["METRE"] = "m", ["KWP"] = "kWp", ["KW"] = "kW", ["KWH"] = "kWh",
     }, keepUnknown: true);
 

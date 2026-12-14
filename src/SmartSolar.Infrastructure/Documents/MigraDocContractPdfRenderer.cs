@@ -10,25 +10,43 @@ using SmartSolar.Modules.CustomerContracts;
 namespace SmartSolar.Infrastructure.Documents;
 
 /// <summary>
-/// Server-side PDF of a finalized (in-app signed) contract, rendered with PDFsharp / MigraDoc (MIT) and the embedded Noto Sans fonts (SIL OFL 1.1) so Vietnamese
-/// text renders correctly on any host. Uses only the frozen <see cref="FinalContractModel"/> and the verified signature images — never the catalog or current
-/// records. States that the handwritten signatures are images bound to authenticated accounts, not certified digital signatures.
+/// Server-side PDF of a finalized (in-app signed) contract, rendered with PDFsharp / MigraDoc (MIT) and the embedded Tinos fonts (SIL OFL 1.1; metric-compatible
+/// with Times New Roman, regular / bold / italic / bold-italic, full Vietnamese) so the document renders identically on any host, including Linux containers.
+/// Uses only the frozen <see cref="FinalContractModel"/> and the verified signature images — never the catalog or current records.
+/// <para>Content frozen with the current template (<see cref="ContractTemplate"/>) is laid out as a formal Vietnamese contract: national motto, parties,
+/// ĐIỀU 1–10 with the structured survey, price, payment and warranty tables placed in their articles, and both signatures. Earlier content keeps its own
+/// structure (its signed clauses are printed verbatim under "Điều khoản hợp đồng"); nothing is reworded or added to it.</para>
 /// </summary>
 public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
 {
-    private const string Font = "NotoSans";
+    private const string Font = "Tinos";
     private static readonly CultureInfo Vi = CultureInfo.GetCultureInfo("vi-VN");
     private static readonly object FontLock = new();
 
-    /// <summary>v3 (2026-12-13): customer identity in the parties section (account name + personal identification number), warranty and free replacement
-    /// as separate policies per equipment item, no internal policy version / source / template identifiers. Integrity data (document / signature SHA-256,
-    /// approval revision, signing session) and the policy references stay in the stored package, the signing content and the PDF metadata, not on pages.</summary>
-    public string Version => "contract-pdf-v3 (PDFsharp-MigraDoc 6.2.4, Noto Sans)";
+    /// <summary>
+    /// v4 (2026-12-14): Tinos (Times New Roman metrics), A4 portrait, body 12 pt, title 16 pt, articles 13 pt, tables 11 pt, footer 10 pt, black-and-white;
+    /// formal Vietnamese article layout for the current template; VNĐ; Vietnamese device labels. v3 (2026-12-13): customer identity, per-item warranty and free
+    /// replacement, no internal identifiers. Integrity data stays in the stored package, the signing content and the PDF metadata.
+    /// </summary>
+    public string Version => "contract-pdf-v4 (PDFsharp-MigraDoc 6.2.4, Tinos)";
+
+    private const double ContentWidthCm = 16.0;   // A4 21 cm − left 3 cm − right 2 cm
 
     public MigraDocContractPdfRenderer() => EnsureFonts();
 
     public byte[] Render(FinalContractModel m, IReadOnlyDictionary<Guid, byte[]> signatureImages)
     {
+        var renderer = new PdfDocumentRenderer { Document = Compose(m, signatureImages) };
+        renderer.RenderDocument();
+        using var stream = new MemoryStream();
+        renderer.PdfDocument.Save(stream, false);
+        return stream.ToArray();
+    }
+
+    /// <summary>The MigraDoc document of the contract (what <see cref="Render"/> prints); exposed so its text can be verified without parsing the PDF.</summary>
+    public static Document Compose(FinalContractModel m, IReadOnlyDictionary<Guid, byte[]> signatureImages)
+    {
+        EnsureFonts();
         var c = m.Content;
         var document = new Document();
         document.Info.Title = $"Hợp đồng {c.ContractNumber}";
@@ -37,35 +55,109 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         document.Info.Author = c.Company.LegalName;
         var normal = document.Styles[StyleNames.Normal]!;
         normal.Font.Name = Font;
-        normal.Font.Size = 9.5;
-        normal.ParagraphFormat.SpaceAfter = Unit.FromPoint(2);
+        normal.Font.Size = 12;
+        normal.Font.Color = Colors.Black;
+        normal.ParagraphFormat.SpaceAfter = Unit.FromPoint(3);
         normal.ParagraphFormat.LineSpacingRule = LineSpacingRule.Multiple;
-        normal.ParagraphFormat.LineSpacing = 1.05;
+        normal.ParagraphFormat.LineSpacing = 1.1;
+        normal.ParagraphFormat.WidowControl = true;
 
         var section = document.AddSection();
         section.PageSetup.PageFormat = PageFormat.A4;
-        section.PageSetup.LeftMargin = section.PageSetup.RightMargin = Unit.FromCentimeter(2.0);
-        section.PageSetup.TopMargin = Unit.FromCentimeter(1.8);
+        section.PageSetup.Orientation = Orientation.Portrait;
+        section.PageSetup.LeftMargin = Unit.FromCentimeter(3.0);
+        section.PageSetup.RightMargin = Unit.FromCentimeter(2.0);
+        section.PageSetup.TopMargin = Unit.FromCentimeter(2.0);
         section.PageSetup.BottomMargin = Unit.FromCentimeter(2.2);
         section.PageSetup.FooterDistance = Unit.FromCentimeter(1.0);
         var footer = section.Footers.Primary.AddParagraph();
-        footer.Format.Font.Size = 8;
+        footer.Format.Font.Size = 10;
         footer.Format.Alignment = ParagraphAlignment.Center;
-        footer.AddText($"Hợp đồng {c.ContractNumber} | Trang ");
+        footer.AddText($"Hợp đồng số {c.ContractNumber} – Trang ");
         footer.AddPageField();
         footer.AddText("/");
         footer.AddNumPagesField();
 
-        Title(section, "HỢP ĐỒNG CUNG CẤP VÀ LẮP ĐẶT HỆ THỐNG ĐIỆN MẶT TRỜI");
-        var sub = section.AddParagraph();
-        sub.Format.Alignment = ParagraphAlignment.Center;
-        sub.Format.SpaceAfter = Unit.FromPoint(8);
-        sub.AddText($"Số hợp đồng: {c.ContractNumber}{(c.Version > 1 ? $" (sửa đổi lần {c.Version - 1})" : "")} · Ngày hoàn tất ký: {m.FinalizedAtLocal:dd/MM/yyyy}");
-        if (c.References is { } r)
-            Line(section, $"Hợp đồng được lập theo báo giá lần {r.QuotationVersion}" + (r.SurveyVersion is { } sv ? $" và biên bản khảo sát kỹ thuật lần {sv}." : "."));
+        if (ContractTemplate.IsCurrent(c.Terms)) RenderArticles(section, m);
+        else RenderHistorical(section, m);
+        Signatures(section, m, signatureImages, ContractTemplate.IsCurrent(c.Terms));
+        return document;
+    }
 
-        Heading(section, "1. Các bên tham gia hợp đồng");
-        var parties = Grid(section, 5.4, 11.6);
+    // ================================================================== current template: formal article layout
+
+    private static void RenderArticles(Section section, FinalContractModel m)
+    {
+        var c = m.Content;
+        Centered(section, "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", 13, bold: true, after: 0);
+        Centered(section, "Độc lập – Tự do – Hạnh phúc", 13, bold: true, after: 2);
+        Centered(section, "———————————", 12, bold: false, after: 12);
+        Centered(section, "HỢP ĐỒNG CUNG CẤP VÀ LẮP ĐẶT HỆ THỐNG ĐIỆN MẶT TRỜI", 16, bold: true, after: 4);
+        Centered(section, $"Số hợp đồng: {c.ContractNumber}{(c.Version > 1 ? $" (sửa đổi lần {c.Version - 1})" : "")}", 12, bold: false, after: 2);
+        if (c.References is { } r)
+            Centered(section, $"Lập theo báo giá lần {r.QuotationVersion}" + (r.SurveyVersion is { } sv ? $" và biên bản khảo sát kỹ thuật lần {sv}" : ""), 12,
+                bold: false, after: 8, italic: true);
+
+        var (preamble, articles) = ContractTemplate.Parse(c.Terms!);
+        foreach (var line in preamble)
+        {
+            if (line == "CĂN CỨ PHÁP LÝ") { SubHeading(section, "Căn cứ pháp lý"); continue; }
+            var p = Body(section, line);
+            p.Format.Font.Italic = true;
+        }
+
+        ArticleHeading(section, "THÔNG TIN CÁC BÊN");
+        SubHeading(section, "BÊN A – BÊN CUNG CẤP VÀ LẮP ĐẶT");
+        var a = Grid(section, 5.0);
+        Row(a, "Tên doanh nghiệp", c.Company.LegalName);
+        Row(a, "Địa chỉ", c.Company.Address);
+        if (!string.IsNullOrWhiteSpace(c.Company.TaxCode)) Row(a, "Mã số thuế", c.Company.TaxCode!);
+        if (!string.IsNullOrWhiteSpace(c.Company.Phone)) Row(a, "Điện thoại", c.Company.Phone!);
+        if (!string.IsNullOrWhiteSpace(c.Company.Email)) Row(a, "Email", c.Company.Email!);
+        // The representative is the authorized signatory who countersigned (from the signature record; never invented).
+        if (m.Signatures.FirstOrDefault(x => x.Party == "COMPANY") is { } company)
+        {
+            Row(a, "Người đại diện", company.SignerName);
+            Row(a, "Chức vụ", ContractPresentation.SignatoryTitle(company.SignatoryTitle));
+        }
+        KeepAll(a);
+
+        SubHeading(section, "BÊN B – KHÁCH HÀNG");
+        var b = Grid(section, 5.0);
+        Row(b, "Họ và tên", Str(c.Customer, "customerName") ?? "-");
+        if (ContractCustomerIdentity.IdentityNumber(c.Supplement) is { } identity) Row(b, "Số định danh cá nhân", identity);
+        if (Str(c.Customer, "customerPhone") is { } phone) Row(b, "Số điện thoại", phone);
+        if (Str(c.Customer, "customerEmail") is { } email) Row(b, "Email", email);
+        Row(b, "Địa chỉ lắp đặt", Address(c.Customer));
+        KeepAll(b);
+
+        foreach (var article in articles)
+        {
+            ArticleHeading(section, $"ĐIỀU {article.Number}. {article.Title}");
+            switch (article.Number)
+            {
+                case 2: SurveyTable(section, c); break;
+                case 3: PricingTable(section, c); break;
+                case 4: PaymentTable(section, c, current: true); break;
+            }
+            Clauses(section, article.Lines, afterTable: article.Number is 2 or 3 or 4);
+            if (article.Number == 6) WarrantySchedule(section, c, currentWording: true);
+        }
+    }
+
+    // ================================================================== earlier content: its own structure, signed clauses verbatim
+
+    private static void RenderHistorical(Section section, FinalContractModel m)
+    {
+        var c = m.Content;
+        Centered(section, "HỢP ĐỒNG CUNG CẤP VÀ LẮP ĐẶT HỆ THỐNG ĐIỆN MẶT TRỜI", 16, bold: true, after: 4);
+        Centered(section, $"Số hợp đồng: {c.ContractNumber}{(c.Version > 1 ? $" (sửa đổi lần {c.Version - 1})" : "")} · Ngày hoàn tất ký: {m.FinalizedAtLocal:dd/MM/yyyy}",
+            12, bold: false, after: 8);
+        if (c.References is { } r)
+            Body(section, $"Hợp đồng được lập theo báo giá lần {r.QuotationVersion}" + (r.SurveyVersion is { } sv ? $" và biên bản khảo sát kỹ thuật lần {sv}." : "."));
+
+        ArticleHeading(section, "1. Các bên tham gia hợp đồng");
+        var parties = Grid(section, 5.4);
         Row(parties, "Bên A (bên bán)", c.Company.LegalName);
         Row(parties, "Địa chỉ", c.Company.Address);
         if (!string.IsNullOrWhiteSpace(c.Company.TaxCode)) Row(parties, "Mã số thuế", c.Company.TaxCode!);
@@ -74,13 +166,35 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         Row(parties, "Bên B", "Khách hàng (bên mua)");
         Row(parties, ContractCustomerIdentity.FullNameLabel, Str(c.Customer, "customerName") ?? "-");
         if (ContractCustomerIdentity.IdentityNumber(c.Supplement) is { } identity) Row(parties, ContractCustomerIdentity.IdentityNumberLabel, identity);
-        var customerContact = string.Join(" · ", new[] { Str(c.Customer, "customerPhone"), Str(c.Customer, "customerEmail") }.Where(x => x is not null));
-        if (customerContact.Length > 0) Row(parties, "Liên hệ", customerContact);
-        Row(parties, "Địa chỉ lắp đặt", string.Join(", ", new[] { Str(c.Customer, "propertyName"), Str(c.Customer, "streetLine"), Str(c.Customer, "district"),
-            Str(c.Customer, "province") }.Where(x => x is not null)));
+        var contact = string.Join(" · ", new[] { Str(c.Customer, "customerPhone"), Str(c.Customer, "customerEmail") }.Where(x => x is not null));
+        if (contact.Length > 0) Row(parties, "Liên hệ", contact);
+        Row(parties, "Địa chỉ lắp đặt", Address(c.Customer));
 
-        Heading(section, "2. Khảo sát kỹ thuật và cấu hình hệ thống");
-        var tech = Grid(section, 5.2, 11.8);
+        ArticleHeading(section, "2. Khảo sát kỹ thuật và cấu hình hệ thống");
+        SurveyTable(section, c);
+        ArticleHeading(section, "3. Thiết bị, dịch vụ và giá trị hợp đồng");
+        PricingTable(section, c);
+        ArticleHeading(section, "4. Điều khoản thanh toán");
+        PaymentTable(section, c, current: false);
+        ArticleHeading(section, "5. Bảo hành và đổi mới miễn phí");
+        if (c.InstallationWarrantyMonths is { } months) Body(section, $"Bảo hành thi công lắp đặt: {months} tháng.");
+        WarrantySchedule(section, c, currentWording: false);
+        ArticleHeading(section, "6. Điều khoản hợp đồng");
+        foreach (var paragraph in (c.Terms ?? "").Replace("\r\n", "\n").Split('\n'))
+            if (!string.IsNullOrWhiteSpace(paragraph))
+            {
+                var text = paragraph.TrimEnd();
+                var clause = Body(section, text);
+                // Clause titles (upper-case lines) are kept with the clause that follows.
+                if (text == text.ToUpper(Vi) && text.Any(char.IsLetter)) { clause.Format.Font.Bold = true; clause.Format.SpaceBefore = Unit.FromPoint(4); clause.Format.KeepWithNext = true; }
+            }
+    }
+
+    // ================================================================== structured blocks (frozen snapshot values only)
+
+    private static void SurveyTable(Section section, ContractSigningContent c)
+    {
+        var tech = Grid(section, 5.0);
         if (c.TechnicalSurvey is { } s)
         {
             Row(tech, "Kết luận khảo sát", $"{ContractPresentation.Feasibility(s.Feasibility)}{(s.FeasibilityReasons is { } why ? $" — {why}" : "")}");
@@ -103,51 +217,71 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         if (c.EstimatedProduction is { } e)
             Row(tech, "Sản lượng ước tính (mô phỏng)",
                 $"{(e.EstimatedAnnualEnergyKwh is { } kwh ? $"{kwh.ToString("N0", Vi)} kWh/năm" : "không có")} cho {e.EstimatedCapacityKwp.ToString("0.###", Vi)} kWp — {e.Disclaimer}");
+        if (tech.Rows.Count == 0) Row(tech, "Kết quả khảo sát", "Không có dữ liệu trong nội dung đã ký");
+        KeepHead(tech);
+    }
 
-        Heading(section, "3. Thiết bị, dịch vụ và giá trị hợp đồng");
+    private static void PricingTable(Section section, ContractSigningContent c)
+    {
+        var currency = Currency(c.Currency);
         var lines = section.AddTable();
         Style(lines);
-        foreach (var w in new[] { 0.8, 7.0, 1.5, 1.3, 3.0, 3.4 }) lines.AddColumn(Unit.FromCentimeter(w));
-        Header(lines, "STT", "Hạng mục", "Đơn vị", "SL", "Đơn giá (VND)", "Thành tiền (VND)");
+        foreach (var w in new[] { 1.0, 5.6, 1.6, 1.6, 2.9, 3.3 }) lines.AddColumn(Unit.FromCentimeter(w));
+        Header(lines, "STT", "Hạng mục", "Đơn vị", "Số lượng", $"Đơn giá ({currency})", $"Thành tiền ({currency})");
         if (c.Pricing.TryGetProperty("lines", out var items) && items.ValueKind == JsonValueKind.Array)
             foreach (var l in items.EnumerateArray())
             {
                 var row = Cells(lines, Str(l, "lineNumber") ?? "", $"{Str(l, "name")}{Brand(l)}", ContractPresentation.Unit(Str(l, "unit")), Num(l, "quantity", "0.##"),
                     Money(l, "unitPrice"), Money(l, "lineTotal"));
+                row.Cells[0].Format.Alignment = ParagraphAlignment.Center;
                 foreach (var i in new[] { 3, 4, 5 }) row.Cells[i].Format.Alignment = ParagraphAlignment.Right;
             }
-        var totals = Grid(section, 12.5, 4.5);
-        foreach (var (key, label) in new[] { ("subtotal", "Tạm tính"), ("discountAmount", "Chiết khấu"), ("taxAmount", "Thuế"), ("totalAmount", "Giá trị lắp đặt"),
+        KeepTogether(lines);
+        var totals = section.AddTable();
+        Style(totals);
+        totals.AddColumn(Unit.FromCentimeter(ContentWidthCm - 4.5));
+        totals.AddColumn(Unit.FromCentimeter(4.5));
+        foreach (var (key, label) in new[] { ("subtotal", "Tạm tính"), ("discountAmount", "Chiết khấu"), ("taxAmount", "Thuế"), ("totalAmount", "Giá trị cung cấp và lắp đặt"),
                      ("servicePackagesTotal", "Gói dịch vụ kèm theo") })
-            if (c.Pricing.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number) Row(totals, label, $"{v.GetDecimal().ToString("N0", Vi)} {c.Currency}", right: true);
-        Row(totals, "TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{c.TotalAmount.ToString("N0", Vi)} {c.Currency}", bold: true, right: true);
+            if (c.Pricing.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number) Row(totals, label, $"{v.GetDecimal().ToString("N0", Vi)} {currency}", right: true);
+        Row(totals, "TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{c.TotalAmount.ToString("N0", Vi)} {currency}", bold: true, right: true);
+        KeepAll(totals);
+    }
 
-        Heading(section, "4. Điều khoản thanh toán");
+    private static void PaymentTable(Section section, ContractSigningContent c, bool current)
+    {
         var pay = section.AddTable();
         Style(pay);
-        foreach (var w in new[] { 1.2, 4.8, 3.6, 7.4 }) pay.AddColumn(Unit.FromCentimeter(w));
-        Header(pay, "Đợt", "Loại", "Số tiền", "Thời điểm thanh toán");
-        // Amounts and (for content frozen since 2026-12-13) the timing stated in the signed content; earlier content defers to its own clauses (section 6).
+        foreach (var w in new[] { 1.2, 4.6, 3.4, 6.8 }) pay.AddColumn(Unit.FromCentimeter(w));
+        Header(pay, "Đợt", "Nội dung", "Số tiền", "Thời điểm thanh toán");
+        // Amounts and timing exactly as frozen in the signing content (earlier content defers to its own signed clauses).
         foreach (var i in c.PaymentObligations)
         {
             var percent = c.TotalAmount > 0 ? Math.Round(i.Amount * 100m / c.TotalAmount, 0, MidpointRounding.AwayFromZero) : 0m;
-            var kind = i.Kind == "DEPOSIT" ? $"Đặt cọc {percent:0}%" : i.Kind == "BALANCE" ? $"Thanh toán {percent:0}% còn lại" : ContractPresentation.InstallmentKind(i.Kind);
-            var row = Cells(pay, i.Sequence.ToString(CultureInfo.InvariantCulture), kind, $"{i.Amount.ToString("N0", Vi)} {c.Currency}", ContractPresentation.PaymentTiming(i));
+            // The current template words both installments as payments of the contract value (article 4.1); earlier documents keep their own labels.
+            var kind = i.Kind == "DEPOSIT" ? (current ? $"Thanh toán {percent:0}% giá trị hợp đồng" : $"Đặt cọc {percent:0}%")
+                : i.Kind == "BALANCE" ? (current ? $"Thanh toán {percent:0}% giá trị hợp đồng còn lại" : $"Thanh toán {percent:0}% còn lại")
+                : ContractPresentation.InstallmentKind(i.Kind);
+            var row = Cells(pay, i.Sequence.ToString(CultureInfo.InvariantCulture), kind, $"{i.Amount.ToString("N0", Vi)} {Currency(c.Currency)}",
+                ContractPresentation.PaymentTiming(i));
+            row.Cells[0].Format.Alignment = ParagraphAlignment.Center;
             row.Cells[2].Format.Alignment = ParagraphAlignment.Right;
         }
         KeepTogether(pay);
+    }
 
-        Heading(section, "5. Bảo hành và đổi mới miễn phí");
-        if (c.InstallationWarrantyMonths is { } months) Line(section, $"Bảo hành thi công lắp đặt: {months} tháng.");
+    private static void WarrantySchedule(Section section, ContractSigningContent c, bool currentWording)
+    {
         foreach (var w in c.WarrantySchedule)
         {
             var workmanship = w.Category == "INSTALLATION_WORKMANSHIP";
-            var p = section.AddParagraph();
-            p.Format.SpaceBefore = Unit.FromPoint(6);
-            p.Format.KeepWithNext = true;
-            p.AddFormattedText(workmanship ? "Bảo hành thi công lắp đặt" : w.Name, TextFormat.Bold);
+            var title = section.AddParagraph();
+            title.Format.SpaceBefore = Unit.FromPoint(8);
+            title.Format.KeepWithNext = true;
+            title.AddFormattedText(workmanship ? "Bảo hành thi công lắp đặt" : w.Name, TextFormat.Bold);
+            if (!workmanship) title.AddFormattedText($" – {ContractPresentation.WarrantyCategory(w.Category)}", TextFormat.Italic);
             SubHeading(section, "Chính sách bảo hành");
-            var g = Grid(section, 4.6, 12.4);
+            var g = Grid(section, 4.6);
             Row(g, "Thiết bị được bảo hành", workmanship ? "Công việc thi công, lắp đặt hệ thống" : Device(w));
             Row(g, "Đơn vị bảo hành", w.ProviderName ?? ContractPresentation.WarrantyProvider(w.Provider));
             if (w.Status == "POLICY_MISSING")
@@ -156,13 +290,12 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 KeepHead(g);
                 continue;
             }
-            // Owner layout 2026-12-13: duration, start, items, conditions, exclusions — fault names only (never codes, IDs or source references).
             Row(g, "Thời hạn bảo hành", w.DurationMonths is { } d ? $"{d:00} tháng" : "-");
             Row(g, "Thời điểm bắt đầu", ContractPresentation.StartRule(w.StartRule));
             var scope = new List<string>();
             if (w.CoveredFaults.Count > 0) scope.Add(string.Join("; ", w.CoveredFaults.Select(f => f.Name)));
             if (w.RemedyScope.Count > 0) scope.Add("Phương thức khắc phục: " + string.Join(", ", w.RemedyScope.Select(ContractPresentation.Remedy)));
-            Row(g, "Hạng mục bảo hành", scope.Count == 0 ? "-" : string.Join("\n", scope));
+            Row(g, "Phạm vi bảo hành", scope.Count == 0 ? "-" : string.Join("\n", scope));
             var conditions = new List<string>();
             if (w.Conditions is { } cond) conditions.Add(cond);
             if (w.RequiredEvidence is { } ev) conditions.Add("Hồ sơ cần có: " + ev);
@@ -176,13 +309,15 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
 
             // Free replacement: only as agreed in the frozen snapshot (never inferred from the warranty period, a failed repair or the catalog).
             SubHeading(section, "Chính sách đổi mới miễn phí");
-            var free = Grid(section, 4.6, 12.4);
+            var free = Grid(section, 4.6);
             if (w.ReplacementTermsModel == "INDEPENDENT" && w.ReplacementDurationMonths is { } replacement)
             {
-                // Every value from the frozen snapshot: the period and its start rule, the eligible fault names, the policy's conditions and exclusions.
                 Row(free, "Thời hạn đổi mới", ContractPresentation.PeriodFrom(replacement, w.StartRule));
-                Row(free, "Hạng mục đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
-                Row(free, "Điều kiện đổi mới", w.ReplacementConditions ?? "Lỗi do nhà sản xuất được xác nhận, có đủ bằng chứng và được SmartSolar phê duyệt.");
+                Row(free, "Lỗi được đổi mới", w.ReplacementEligibleFaults is { Count: > 0 } rf ? string.Join("; ", rf.Select(f => f.Name)) : "-");
+                // The policy's own conditions when it states them; otherwise the rule of the agreed policy (current template) or the wording of the earlier template.
+                Row(free, "Điều kiện đổi mới", w.ReplacementConditions ?? (currentWording
+                    ? "Thiết bị có lỗi thuộc danh mục đổi mới, phát sinh trong thời hạn đổi mới, có bằng chứng kiểm tra thực tế và không sửa chữa được; quyền đổi mới được xác định theo chính sách đã thỏa thuận."
+                    : "Lỗi do nhà sản xuất được xác nhận, có đủ bằng chứng và được SmartSolar phê duyệt."));
                 Row(free, "Trường hợp loại trừ", w.ReplacementExclusions ?? "-");
             }
             else if (w.ReplacementTermsModel == "INDEPENDENT")
@@ -193,53 +328,37 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                     : "Không áp dụng: chính sách bảo hành của thiết bị không có phương thức thay thế.");
             KeepHead(free);
         }
-
-        Heading(section, "6. Điều khoản hợp đồng");
-        foreach (var paragraph in (c.Terms ?? "").Split('\n'))
-            if (!string.IsNullOrWhiteSpace(paragraph))
-            {
-                var text = paragraph.TrimEnd();
-                var clause = section.AddParagraph(text);
-                // Clause titles (upper case lines) are kept with the clause that follows.
-                if (text == text.ToUpper(Vi) && text.Any(char.IsLetter)) { clause.Format.Font.Bold = true; clause.Format.SpaceBefore = Unit.FromPoint(4); clause.Format.KeepWithNext = true; }
-            }
-        // 2026-12-13 (owner): no "Thông tin bổ sung" section. The supplement stays in the signed content; the identity number is printed with the parties
-        // (section 1) and the authorized signatory with the signatures (section 7), so a separate representative table would only repeat them.
-
-        Signatures(section, m, signatureImages);
-
-        var renderer = new PdfDocumentRenderer { Document = document };
-        renderer.RenderDocument();
-        using var stream = new MemoryStream();
-        renderer.PdfDocument.Save(stream, false);
-        return stream.ToArray();
     }
 
     /// <summary>
-    /// Two columns — SmartSolar's authorized signatory (name, Vietnamese title, signature, date) and the customer (name, signature, date) — kept together on one
-    /// page. A party without a signature record shows an empty block (never a signature it did not give). The signing method, consent, hashes and revision checks
-    /// stay in the signing records and the audit trail; the document states no signing-method paragraph (owner decision 2026-12-13).
+    /// Two aligned columns — Bên A's authorized signatory (name, Vietnamese title, signature, date) and Bên B (name, signature, date) — kept together on one
+    /// page. A party without a signature record shows an empty block (never a signature it did not give). The handwritten signatures are images bound to
+    /// authenticated accounts; the document does not describe them as certified digital signatures.
     /// </summary>
-    private static void Signatures(Section section, FinalContractModel m, IReadOnlyDictionary<Guid, byte[]> signatureImages)
+    private static void Signatures(Section section, FinalContractModel m, IReadOnlyDictionary<Guid, byte[]> signatureImages, bool current)
     {
-        var heading = section.AddParagraph("7. Chữ ký của các bên");
-        heading.Format.Font.Size = 11;
+        var heading = section.AddParagraph(current ? "CHỮ KÝ CỦA CÁC BÊN" : "7. Chữ ký của các bên");
+        heading.Format.Font.Size = 13;
         heading.Format.Font.Bold = true;
-        heading.Format.SpaceBefore = Unit.FromPoint(9);
-        heading.Format.SpaceAfter = Unit.FromPoint(3);
+        heading.Format.Alignment = current ? ParagraphAlignment.Center : ParagraphAlignment.Left;
+        heading.Format.SpaceBefore = Unit.FromPoint(12);
+        heading.Format.SpaceAfter = Unit.FromPoint(6);
         heading.Format.KeepWithNext = true;
 
         var table = section.AddTable();
         table.Borders.Visible = false;
-        table.AddColumn(Unit.FromCentimeter(8.5));
-        table.AddColumn(Unit.FromCentimeter(8.5));
+        table.AddColumn(Unit.FromCentimeter(ContentWidthCm / 2));
+        table.AddColumn(Unit.FromCentimeter(ContentWidthCm / 2));
         var head = table.AddRow();
         var body = table.AddRow();
-        // The heading row and the signatures stay on one page.
-        head.KeepWith = 1;
+        head.KeepWith = 1;   // the headings and both signature blocks stay on one page
         var company = m.Signatures.FirstOrDefault(x => x.Party == "COMPANY");
         var customer = m.Signatures.FirstOrDefault(x => x.Party == "CUSTOMER");
-        foreach (var (signature, index, title) in new[] { (company, 0, "ĐẠI DIỆN SMARTSOLAR"), (customer, 1, "KHÁCH HÀNG") })
+        foreach (var (signature, index, title) in new[]
+                 {
+                     (company, 0, current ? "ĐẠI DIỆN BÊN A" : "ĐẠI DIỆN SMARTSOLAR"),
+                     (customer, 1, current ? "BÊN B – KHÁCH HÀNG" : "KHÁCH HÀNG"),
+                 })
         {
             var top = head.Cells[index].AddParagraph(title);
             top.Format.Font.Bold = true;
@@ -251,9 +370,7 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 cell.AddParagraph("(chưa ký)").Format.SpaceBefore = Unit.FromCentimeter(1.5);
                 continue;
             }
-            var name = cell.AddParagraph($"Họ và tên: {signature.SignerName}");
-            name.Format.SpaceBefore = Unit.FromPoint(2);
-            // The customer column keeps an empty title line so both signature images start at the same height.
+            // Both columns have the same line count above the image so the two signatures start at the same height.
             cell.AddParagraph(index == 0 ? $"Chức vụ: {ContractPresentation.SignatoryTitle(signature.SignatoryTitle)}" : " ");
             if (signatureImages.TryGetValue(signature.SignatureFileId, out var bytes))
             {
@@ -267,12 +384,13 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
                 else image.Height = Unit.FromCentimeter(1.8);
                 image.LockAspectRatio = true;
             }
+            var name = cell.AddParagraph(signature.SignerName);
+            name.Format.Font.Bold = true;
             cell.AddParagraph($"Ngày ký: {signature.SignedAtLocal:dd/MM/yyyy} lúc {signature.SignedAtLocal:HH:mm}");
         }
-
     }
 
-    private const double MaxSignatureWidthCm = 7.8;
+    private const double MaxSignatureWidthCm = 7.2;
 
     /// <summary>Pixel size of a PNG or JPEG signature image (null for another format: the fixed height is used).</summary>
     private static (int Width, int Height)? ImageSize(byte[] b)
@@ -294,61 +412,92 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
 
     // ------------------------------------------------------------------ layout helpers
 
-    private static void Title(Section section, string text)
+    private static void Centered(Section section, string text, double size, bool bold, double after, bool italic = false)
+    {
+        var p = section.AddParagraph(text);
+        p.Format.Font.Size = size;
+        p.Format.Font.Bold = bold;
+        p.Format.Font.Italic = italic;
+        p.Format.Alignment = ParagraphAlignment.Center;
+        p.Format.SpaceAfter = Unit.FromPoint(after);
+        p.Format.KeepWithNext = true;
+    }
+
+    private static void ArticleHeading(Section section, string text)
     {
         var p = section.AddParagraph(text);
         p.Format.Font.Size = 13;
         p.Format.Font.Bold = true;
-        p.Format.Alignment = ParagraphAlignment.Center;
-        p.Format.SpaceAfter = Unit.FromPoint(6);
+        p.Format.SpaceBefore = Unit.FromPoint(10);
+        p.Format.SpaceAfter = Unit.FromPoint(4);
+        p.Format.KeepWithNext = true;   // a heading never stays alone at the bottom of a page
     }
-
-    private static void Heading(Section section, string text)
-    {
-        var p = section.AddParagraph(text);
-        p.Format.Font.Size = 11;
-        p.Format.Font.Bold = true;
-        p.Format.SpaceBefore = Unit.FromPoint(9);
-        p.Format.SpaceAfter = Unit.FromPoint(3);
-        // A heading never stays alone at the bottom of a page.
-        p.Format.KeepWithNext = true;
-    }
-
-    private static void Line(Section section, string text) => section.AddParagraph(text);
 
     private static void SubHeading(Section section, string text)
     {
         var p = section.AddParagraph(text);
         p.Format.Font.Bold = true;
         p.Format.Font.Italic = true;
-        p.Format.SpaceBefore = Unit.FromPoint(3);
-        p.Format.SpaceAfter = Unit.FromPoint(1);
+        p.Format.SpaceBefore = Unit.FromPoint(4);
+        p.Format.SpaceAfter = Unit.FromPoint(2);
         p.Format.KeepWithNext = true;
+    }
+
+    private static Paragraph Body(Section section, string text)
+    {
+        var p = section.AddParagraph(text);
+        p.Format.Alignment = ParagraphAlignment.Justify;
+        return p;
+    }
+
+    /// <summary>Clause lines of an article, as signed: numbered clauses justified, list items ("– ") indented.</summary>
+    private static void Clauses(Section section, IReadOnlyList<string> lines, bool afterTable = false)
+    {
+        foreach (var line in lines)
+        {
+            var p = Body(section, line);
+            if (afterTable && line == lines[0]) p.Format.SpaceBefore = Unit.FromPoint(6);
+            if (line.StartsWith("– ", StringComparison.Ordinal))
+            {
+                p.Format.LeftIndent = Unit.FromCentimeter(0.6);
+            }
+        }
     }
 
     private static string Device(ContractWarrantyItemView w)
     {
         var parts = new List<string> { w.Name };
         if (w.Manufacturer is { } maker) parts.Add($"nhà sản xuất {maker}");
-        if (w.Model is { } model) parts.Add($"model {model}");
+        if (w.Model is { } model) parts.Add($"mẫu thiết bị {model}");
         if (w.Quantity > 0) parts.Add($"số lượng {w.Quantity.ToString("0.##", Vi)}");
         return string.Join(" — ", parts);
     }
 
-    private static void Style(Table table)
+    private static string Address(JsonElement customer)
     {
-        table.Borders.Width = 0.4;
-        table.Borders.Color = Colors.Gray;
-        table.LeftPadding = table.RightPadding = Unit.FromPoint(3);
-        table.TopPadding = table.BottomPadding = Unit.FromPoint(1);
+        var text = string.Join(", ", new[] { Str(customer, "propertyName"), Str(customer, "streetLine"), Str(customer, "district"), Str(customer, "province") }
+            .Where(x => x is not null));
+        return text.Length == 0 ? "-" : text;
     }
 
-    private static Table Grid(Section section, double labelCm, double valueCm)
+    /// <summary>Currency as written in Vietnamese documents (VND → VNĐ); another code is shown as stored.</summary>
+    private static string Currency(string? code) => string.Equals(code, "VND", StringComparison.OrdinalIgnoreCase) ? "VNĐ" : code ?? "";
+
+    private static void Style(Table table)
+    {
+        table.Borders.Width = 0.5;
+        table.Borders.Color = Colors.Black;
+        table.Format.Font.Size = 11;
+        table.LeftPadding = table.RightPadding = Unit.FromPoint(4);
+        table.TopPadding = table.BottomPadding = Unit.FromPoint(2);
+    }
+
+    private static Table Grid(Section section, double labelCm)
     {
         var table = section.AddTable();
         Style(table);
         table.AddColumn(Unit.FromCentimeter(labelCm));
-        table.AddColumn(Unit.FromCentimeter(valueCm));
+        table.AddColumn(Unit.FromCentimeter(ContentWidthCm - labelCm));
         return table;
     }
 
@@ -361,20 +510,29 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         if (right) p.Format.Alignment = ParagraphAlignment.Right;
     }
 
+    /// <summary>A heading row repeated on every page the table continues on.</summary>
     private static void Header(Table table, params string[] titles)
     {
         var row = table.AddRow();
         row.HeadingFormat = true;
-        row.Shading.Color = Colors.LightGray;
-        for (var i = 0; i < titles.Length; i++) row.Cells[i].AddParagraph(titles[i]).Format.Font.Bold = true;
+        for (var i = 0; i < titles.Length; i++)
+        {
+            var p = row.Cells[i].AddParagraph(titles[i]);
+            p.Format.Font.Bold = true;
+            p.Format.Alignment = ParagraphAlignment.Center;
+        }
     }
 
-    /// <summary>
-    /// Keeps a short table (≤ 12 rows) on one page; a longer one may continue on the next page instead of leaving a large blank space (its rows never split).
-    /// </summary>
+    /// <summary>Keeps a short table (≤ 12 rows) on one page; a longer one may continue on the next page (its rows never split; the header repeats).</summary>
     private static void KeepTogether(Table table)
     {
         if (table.Rows.Count is > 1 and <= 12) table.Rows[0].KeepWith = table.Rows.Count - 1;
+    }
+
+    /// <summary>A small key-value table that always stays on one page.</summary>
+    private static void KeepAll(Table table)
+    {
+        if (table.Rows.Count > 1) table.Rows[0].KeepWith = table.Rows.Count - 1;
     }
 
     /// <summary>A long key-value table may continue on the next page (rows never split); its first rows stay with the heading above it.</summary>
@@ -409,20 +567,23 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     {
         lock (FontLock)
         {
-            if (GlobalFontSettings.FontResolver is not EmbeddedNotoFontResolver) GlobalFontSettings.FontResolver = new EmbeddedNotoFontResolver();
+            if (GlobalFontSettings.FontResolver is not EmbeddedTinosFontResolver) GlobalFontSettings.FontResolver = new EmbeddedTinosFontResolver();
         }
     }
 
-    /// <summary>Resolves every family to the embedded Noto Sans regular / bold faces (Vietnamese-capable), independent of host fonts.</summary>
-    private sealed class EmbeddedNotoFontResolver : IFontResolver
+    /// <summary>
+    /// Resolves every family to the embedded Tinos faces (regular, bold, italic, bold-italic: real faces, never simulated), independent of the host fonts — the
+    /// same bytes on macOS, Windows and Linux containers. The faces are embedded (subset) in every PDF.
+    /// </summary>
+    private sealed class EmbeddedTinosFontResolver : IFontResolver
     {
-        private static readonly Lazy<byte[]> Regular = new(() => Load("SmartSolar.Fonts.NotoSans-Regular.ttf"));
-        private static readonly Lazy<byte[]> Bold = new(() => Load("SmartSolar.Fonts.NotoSans-Bold.ttf"));
+        private static readonly Dictionary<string, Lazy<byte[]>> Faces = new[] { "Regular", "Bold", "Italic", "BoldItalic" }
+            .ToDictionary(f => $"Tinos-{f}", f => new Lazy<byte[]>(() => Load($"SmartSolar.Fonts.Tinos-{f}.ttf")));
 
         public FontResolverInfo? ResolveTypeface(string familyName, bool bold, bool italic)
-            => new(bold ? "NotoSans-Bold" : "NotoSans-Regular", false, italic);
+            => new(bold && italic ? "Tinos-BoldItalic" : bold ? "Tinos-Bold" : italic ? "Tinos-Italic" : "Tinos-Regular", false, false);
 
-        public byte[]? GetFont(string faceName) => faceName == "NotoSans-Bold" ? Bold.Value : Regular.Value;
+        public byte[]? GetFont(string faceName) => (Faces.TryGetValue(faceName, out var face) ? face : Faces["Tinos-Regular"]).Value;
 
         private static byte[] Load(string resource)
         {

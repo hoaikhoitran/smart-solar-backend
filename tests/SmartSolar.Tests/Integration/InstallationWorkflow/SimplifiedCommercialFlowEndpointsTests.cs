@@ -253,7 +253,8 @@ public sealed class SimplifiedCommercialFlowEndpointsTests
         Assert.Equal((PaymentPlans.Deposit30Balance70, PaymentPlanStages.DraftCreated), (plan.GetProperty("plan").GetString(), plan.GetProperty("stage").GetString()));
         Assert.Equal(new[] { (1, InstallmentStatuses.Due), (2, InstallmentStatuses.Pending) },
             plan.GetProperty("installments").EnumerateArray().Select(i => (i.GetProperty("sequence").GetInt32(), i.GetProperty("status").GetString()!)));
-        Assert.Contains("BẢO LƯU QUYỀN SỞ HỮU", preview.GetProperty("terms").GetString());
+        Assert.Contains(SmartSolar.Modules.CustomerContracts.ContractTemplate.Marker, preview.GetProperty("terms").GetString());   // the formal contract text (2026-12-14)
+        Assert.Contains("Thiết bị thuộc quyền sở hữu của Bên A cho đến khi Bên B thanh toán đủ hai đợt", preview.GetProperty("terms").GetString());
         // These journeys exercise the deposit-first sequence (deposit → paper pages), which remains only for 30/70 contracts created before the review
         // lifecycle and still in flight; the Business V4 sequence (signatures → deposit) is covered by ContractSigningAndCashV4EndpointsTests.
         await using (var db = w.Factory.CreateDbContext())

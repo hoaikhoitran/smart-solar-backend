@@ -46,7 +46,7 @@ public sealed class QuotationOptions
     /// <summary>Validity of an automatically issued quotation (days from issue; at most <see cref="MaxValidityDays"/>).</summary>
     public int AutomaticValidityDays { get; set; } = 30;
 
-    /// <summary>Terms printed on automatically issued quotations (null = none).</summary>
+    /// <summary>Terms printed on automatically issued quotations (null = none). No length limit (2026-12-14): kept complete in the quotation and the contract.</summary>
     public string? AutomaticTerms { get; set; }
 
     /// <summary>
@@ -61,7 +61,6 @@ public sealed class QuotationOptions
         if (MaxValidityDays is < 1 or > 365) problems.Add($"{SectionName}:MaxValidityDays must be between 1 and 365 (is {MaxValidityDays}).");
         if (AutomaticValidityDays < 1 || AutomaticValidityDays > MaxValidityDays)
             problems.Add($"{SectionName}:AutomaticValidityDays must be between 1 and MaxValidityDays ({MaxValidityDays}) (is {AutomaticValidityDays}).");
-        if (AutomaticTerms is { Length: > 4000 }) problems.Add($"{SectionName}:AutomaticTerms must be at most 4000 characters.");
         return problems;
     }
 }
@@ -527,7 +526,8 @@ public sealed partial class QuotationHandlers(IQuotationUnitOfWork unitOfWork, F
         q.DiscountAmount = QuotationPricing.Round(h.DiscountAmount);
         q.TaxRatePercent = h.TaxRatePercent;
         q.ValidUntil = h.ValidUntil?.ToUniversalTime();
-        q.Terms = Trim(h.Terms, 4000);
+        // No length limit (2026-12-14): the complete terms are kept (surrounding whitespace removed) and carried verbatim into the contract.
+        q.Terms = string.IsNullOrWhiteSpace(h.Terms) ? null : h.Terms.Trim();
         q.Notes = Trim(h.Notes, 2000);
     }
 

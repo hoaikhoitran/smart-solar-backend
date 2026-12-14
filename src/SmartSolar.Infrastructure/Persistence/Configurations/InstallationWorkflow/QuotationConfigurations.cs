@@ -52,7 +52,8 @@ public sealed class QuotationConfiguration : IEntityTypeConfiguration<Quotation>
             builder.Property(property).HasColumnName(column).HasPrecision(18, 2).IsRequired();
         builder.Property(x => x.TaxRatePercent).HasColumnName("tax_rate_percent").HasPrecision(5, 2).IsRequired();
         builder.Property(x => x.ValidUntil).HasColumnName("valid_until");
-        builder.Property(x => x.Terms).HasColumnName("terms").HasMaxLength(4000);
+        // 2026-12-14: unbounded text (was varchar(4000)) — the complete quotation terms are carried verbatim into the contract, never truncated.
+        builder.Property(x => x.Terms).HasColumnName("terms").HasColumnType("text");
         builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(2000);
         builder.Property(x => x.CustomerSnapshot).HasColumnName("customer_snapshot").HasColumnType("jsonb");
         // Existing quotations were all prepared by Sales.

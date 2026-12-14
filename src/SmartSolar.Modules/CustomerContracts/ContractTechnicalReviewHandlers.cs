@@ -92,6 +92,20 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
     /// <summary>Supplement keys that would override agreed commercial or warranty terms are refused.</summary>
     private static readonly string[] ForbiddenKeys = ["price", "unitprice", "amount", "total", "totalamount", "discount", "tax", "quantity", "warranty", "warrantymonths", "terms"];
 
+    /// <summary>The current template's text for an unsigned 30/70 draft from its stored installments and package commitments (null when they do not form a
+    /// 30/70 split). Complete: the quotation's terms are kept verbatim, nothing is truncated.</summary>
+    private async Task<string?> CurrentTemplateTermsAsync(CustomerContract c, CancellationToken token)
+    {
+        var installments = await contracts.GetInstallmentsAsync(c.Id, false, token);
+        var deposit = installments.FirstOrDefault(i => i.Kind == InstallmentKinds.Deposit);
+        var balance = installments.FirstOrDefault(i => i.Kind == InstallmentKinds.Balance);
+        if (deposit is null || balance is null || deposit.Amount + balance.Amount != c.TotalAmount) return null;
+        var packages = await contracts.GetServicePackagesAsync(c.Id, false, token);
+        var quotationTerms = (await contracts.GetQuotationAsync(c.QuotationId, token))?.Terms;
+        return ContractTemplate.Terms(new InstallmentSplit(c.TotalAmount, deposit.Percent, deposit.Amount, balance.Amount), c.InstallationTotal, packages,
+            quotationTerms);
+    }
+
     /// <summary>
     /// Customer-side corporate particulars (2026-12-14, B2C: SmartSolar contracts with individual customers only): company name, customer tax code, business
     /// registration and a company representative. Refused in new supplements and removed from an unsigned draft at finalization; SmartSolar's own legal
@@ -175,6 +189,13 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             if (schedule.FirstOrDefault(i => i.Category == WarrantyCategories.InstallationWorkmanship) is { DurationMonths: { } months }) c.WarrantyMonths = months;
             // 2026-12-13: an unsigned draft created with the earlier clause wording is corrected before its content is hashed (deposit after both signatures,
             // V4 cash confirmation, no technical version in the heading). Nobody signed it yet (EditableAsync); signed content is never changed.
+            // 2026-12-14: an unsigned 30/70 draft created with an earlier template gets the formal Vietnamese contract template (rights and obligations of both
+            // parties included) BEFORE its content is hashed and signed; amounts from its own installments and package commitments, the quotation's terms kept.
+            if (c.PaymentPlan is not null && !ContractTemplate.IsCurrent(c.Terms) && await CurrentTemplateTermsAsync(c, token) is { } upgraded)
+            {
+                c.Terms = upgraded;
+                Event(c, "CONTRACT_TEMPLATE_UPGRADED", c.Status, c.Status, technicianUserId, $"contract text regenerated from {ContractTemplate.Version} before finalization", now);
+            }
             if (c.PaymentPlan is not null && c.Terms is { } terms && PaymentPlanCalculator.ModernizeLegacyClauses(terms) is var corrected && corrected != terms)
             {
                 c.Terms = corrected;
