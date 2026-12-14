@@ -691,4 +691,66 @@ public sealed class InstallationAssetCorrectionTests
         Assert.Equal(InstallationErrorCodes.ProjectNotFound, (await ctx.Installations().RemoveAssetAsync(flow.TechnicianId, projectId, coveredPanel, final, "x", None)).ErrorCode);
         Assert.Equal(10, await ctx.Db.InstalledAssets.AsNoTracking().Where(a => a.ProjectId == projectId && a.AssetType == "PANEL").SumAsync(a => a.Quantity));
     }
+
+    // ------------------------------------------------------------------ 2026-12-14 unit-test expansion (scenario kind in the name: _N_ / _A_ / _B_)
+
+    [Fact]
+    public async Task RemoveAsset_N_the_responsible_technician_removes_a_registered_inverter_with_a_reason_and_the_removal_is_audited()
+    {
+        await using var s = await StartedAsync();
+        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 12), Serialised(s.Inverter, "INVERTER", "RMN-INV-01"));
+        var inverter = registered.Assets.Single(a => a.AssetType == "INVERTER").AssetId;
+        var revision = await RevisionAsync(s.Ctx, s.ProjectId);
+
+        var removed = await s.Installs.RemoveAssetAsync(s.Tech, s.ProjectId, inverter, revision, "Label scanned from the spare unit", None);
+
+        Assert.True(removed.Succeeded, removed.Message);
+        Assert.DoesNotContain(removed.Value!.Assets, a => a.AssetId == inverter);
+        Assert.Null(await s.Ctx.Db.InstalledAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == inverter));
+        Assert.Equal(revision + 1, await RevisionAsync(s.Ctx, s.ProjectId));
+        var audit = Assert.Single(await s.Ctx.Db.InstallationEvents.AsNoTracking()
+            .Where(e => e.ProjectId == s.ProjectId && e.EventType == InstallationEventTypes.AssetRemoved).ToListAsync());
+        Assert.Equal(s.Tech, audit.ActorUserId);
+        Assert.Contains("reason: Label scanned from the spare unit", audit.Detail);
+        Assert.Contains("serialNumber=RMN-INV-01", audit.Detail);
+    }
+
+    [Fact]
+    public async Task UpdateAsset_B_a_correction_reason_of_exactly_the_maximum_length_is_accepted_and_one_more_character_is_refused()
+    {
+        await using var s = await StartedAsync();
+        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 12, "Roof A"), Serialised(s.Inverter, "INVERTER", "UPB-INV-01"));
+        var lot = PanelLot(registered, 12);
+        var longest = new string('r', InstallationLimits.MaxCorrectionReasonLength - 1) + "E";
+        var revision = await RevisionAsync(s.Ctx, s.ProjectId);
+
+        var tooLong = await s.Installs.UpdateAssetAsync(s.Tech, s.ProjectId, lot, new AssetCorrectionInput(revision, Lot(s.Panel, "PANEL", 12, "Roof C"), longest + "x"), None);
+        Assert.Equal(CommonErrorCodes.ValidationFailed, tooLong.ErrorCode);
+        Assert.Equal(revision, await RevisionAsync(s.Ctx, s.ProjectId));                     // nothing changed
+
+        var corrected = await s.Installs.UpdateAssetAsync(s.Tech, s.ProjectId, lot, new AssetCorrectionInput(revision, Lot(s.Panel, "PANEL", 12, "Roof C"), "  " + longest + "  "), None);
+
+        Assert.True(corrected.Succeeded, corrected.Message);
+        Assert.Equal("Roof C", (await s.Ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == lot)).PositionCode);
+        Assert.Equal(revision + 1, await RevisionAsync(s.Ctx, s.ProjectId));
+    }
+
+    [Fact]
+    public async Task RemoveAsset_B_a_removal_reason_of_exactly_the_maximum_length_is_accepted_and_one_more_character_is_refused()
+    {
+        await using var s = await StartedAsync();
+        var registered = await RegisterAsync(s, Lot(s.Panel, "PANEL", 12), Serialised(s.Inverter, "INVERTER", "RMB-INV-01"));
+        var inverter = registered.Assets.Single(a => a.AssetType == "INVERTER").AssetId;
+        var revision = await RevisionAsync(s.Ctx, s.ProjectId);
+        var longest = new string('m', InstallationLimits.MaxCorrectionReasonLength - 1) + "E";
+
+        var tooLong = await s.Installs.RemoveAssetAsync(s.Tech, s.ProjectId, inverter, revision, longest + "x", None);
+        Assert.Equal(CommonErrorCodes.ValidationFailed, tooLong.ErrorCode);
+        Assert.NotNull(await s.Ctx.Db.InstalledAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == inverter));
+        var removed = await s.Installs.RemoveAssetAsync(s.Tech, s.ProjectId, inverter, revision, longest, None);
+
+        Assert.True(removed.Succeeded, removed.Message);
+        Assert.Null(await s.Ctx.Db.InstalledAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == inverter));
+        Assert.Equal(revision + 1, await RevisionAsync(s.Ctx, s.ProjectId));
+    }
 }
