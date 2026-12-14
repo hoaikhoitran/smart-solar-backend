@@ -30,7 +30,8 @@ public sealed class PaymentPlanWorkflowTests
         Assert.Equal((flow.ContractId, ContractStatuses.Draft, PaymentPlans.Deposit30Balance70), (contract.Id, contract.Status, contract.PaymentPlan));
         Assert.Equal(flow.Cart.Quotation.TotalAmount, contract.TotalAmount);
         Assert.NotNull(contract.CanonicalHash);
-        Assert.Contains("BẢO LƯU QUYỀN SỞ HỮU", contract.Terms);
+        Assert.Contains(ContractTemplate.Marker, contract.Terms);   // the formal contract text (2026-12-14), ownership retention in article 9
+        Assert.Contains("9.1. Thiết bị thuộc quyền sở hữu của Bên A cho đến khi Bên B thanh toán đủ hai đợt", contract.Terms);
         Assert.Equal(new PaymentPlanOptions().TermsVersion, contract.TermsVersion);
         Assert.NotNull(contract.WarrantyMonths);
 

@@ -51,11 +51,11 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
         "20261211072726_BusinessV3StructuredWarranty", "20261211155912_ContractSignBeforeDepositAndDirectCash",
         "20261212060559_SimplifiedInstallationStartAndNoRefund", "20261212125321_WarrantyReplacementOffSiteReturnPackageQuantity",
         "20261212150027_ReplacementPurchaseAndPackageDisclosure", "20261212192454_OverdueNotificationTracking", "20261212194100_FinalSchemaCleanup",
-        "20261213142632_RemoveCorporateCustomerFields", LatestMigration,
+        "20261213142632_RemoveCorporateCustomerFields", "20261213184650_FinalBusinessAndSchemaConsolidation", LatestMigration,
     ];
 
-    /// <summary>The newest migration (2026-12-14: the legacy administrative tables are dropped; prepared, not applied to any shared database).</summary>
-    public const string LatestMigration = "20261213184650_FinalBusinessAndSchemaConsolidation";
+    /// <summary>The newest migration (2026-12-14: quotation.terms and customer_contract.terms become unbounded text; prepared, not applied to any shared database).</summary>
+    public const string LatestMigration = "20261214045751_ContractAndQuotationTermsUnboundedText";
 
     /// <summary>The irreversible migration right after <see cref="LastReversibleMigration"/>.</summary>
     public const string IrreversibleMigration = "20261203185505_LegacySchemaCleanup";

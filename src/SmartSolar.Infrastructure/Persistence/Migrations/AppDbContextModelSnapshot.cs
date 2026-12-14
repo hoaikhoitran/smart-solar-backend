@@ -3629,8 +3629,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnName("technical_submitted_by_user_id");
 
                     b.Property<string>("Terms")
-                        .HasMaxLength(8000)
-                        .HasColumnType("character varying(8000)")
+                        .HasColumnType("text")
                         .HasColumnName("terms");
 
                     b.Property<string>("TermsVersion")
@@ -7938,8 +7937,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnName("tax_rate_percent");
 
                     b.Property<string>("Terms")
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)")
+                        .HasColumnType("text")
                         .HasColumnName("terms");
 
                     b.Property<decimal>("TotalAmount")

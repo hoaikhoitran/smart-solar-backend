@@ -64,7 +64,8 @@ public sealed class CustomerContractConfiguration : IEntityTypeConfiguration<Cus
         builder.Property(x => x.ServicePackagesTotal).HasColumnName("service_packages_total").HasPrecision(18, 2);
         builder.Property(x => x.PricingSnapshot).HasColumnName("pricing_snapshot").HasColumnType("jsonb").IsRequired();
         builder.Property(x => x.CustomerSnapshot).HasColumnName("customer_snapshot").HasColumnType("jsonb").IsRequired();
-        builder.Property(x => x.Terms).HasColumnName("terms").HasMaxLength(8000);
+        // 2026-12-14: unbounded text (was varchar(8000)) — the complete contract text with the quotation's terms and package clauses is never truncated.
+        builder.Property(x => x.Terms).HasColumnName("terms").HasColumnType("text");
         builder.Property(x => x.WarrantyMonths).HasColumnName("warranty_months");
         builder.Property(x => x.CanonicalHash).HasColumnName("canonical_hash").HasMaxLength(64);
         builder.Property(x => x.OfficialDocumentFileId).HasColumnName("official_document_file_id");

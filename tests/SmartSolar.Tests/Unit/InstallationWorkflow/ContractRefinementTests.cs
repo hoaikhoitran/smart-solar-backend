@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SmartSolar.Infrastructure.Documents;
 using SmartSolar.Modules.CustomerContracts;
+using SmartSolar.Modules.Quotations;
 using SmartSolar.Modules.Warranty;
 using SmartSolar.Tests.TestSupport;
 
@@ -94,12 +95,12 @@ public sealed class ContractRefinementTests
     // ================================================================== clauses
 
     [Fact]
-    public async Task New_contracts_state_the_V4_payment_clauses_without_internal_notes_and_older_drafts_are_corrected_at_finalization()
+    public async Task New_contracts_state_the_formal_contract_text_and_older_unsigned_drafts_are_upgraded_at_finalization()
     {
         var (ctx, flow) = await PreparedAsync();
         await using var _ = ctx;
         var terms = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Terms!;
-        AssertV4(terms);
+        AssertCurrentTemplate(terms);
 
         const string legacy = "ĐIỀU KHOẢN THANH TOÁN (PAYMENT_30_70_DRAFT_PENDING_LEGAL_REVIEW)\n"
             + "1. Tổng giá trị hợp đồng: 20,000,000 VND, thanh toán 2 đợt.\n"
@@ -111,27 +112,69 @@ public sealed class ContractRefinementTests
             + "BẢO LƯU QUYỀN SỞ HỮU\n"
             + "6. Thiết bị thuộc quyền sở hữu của SmartSolar cho đến khi khách hàng thanh toán đủ hai đợt (bảo lưu quyền sở hữu theo Điều 331–332 BLDS 2015 — nội dung chờ pháp chế phê duyệt). Việc chậm thanh toán được xử lý theo thỏa thuận và quy định pháp luật; hệ thống không tự động thu hồi tài sản hay khấu trừ khoản đã thanh toán.";
         var modern = PaymentPlanCalculator.ModernizeLegacyClauses(legacy);
-        AssertV4(modern);
+        AssertModernizedLegacy(modern);
         Assert.Contains("6,000,000 VND", modern);   // amounts kept exactly
         Assert.Equal(modern, PaymentPlanCalculator.ModernizeLegacyClauses(modern));   // idempotent
         Assert.Equal(terms, PaymentPlanCalculator.ModernizeLegacyClauses(terms));
 
-        // An unsigned draft carrying the legacy wording is corrected when finalized; the signed content then states the V4 clauses.
+        // An UNSIGNED draft carrying an earlier template is upgraded to the formal contract text when finalized (before its content is hashed and signed),
+        // with the amounts of its own installments; the event is audited.
         await ctx.Db.CustomerContracts.Where(c => c.Id == flow.ContractId).ExecuteUpdateAsync(s => s.SetProperty(c => c.Terms, legacy));
         await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
-        AssertV4((await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Terms!);
+        var upgraded = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId);
+        AssertCurrentTemplate(upgraded.Terms!);
+        var installments = await ctx.Db.ContractInstallments.AsNoTracking().Where(i => i.ContractId == flow.ContractId).OrderBy(i => i.Sequence).ToListAsync();
+        Assert.Contains($"sau khi hai bên hoàn tất ký kết. Số tiền: {installments[0].Amount.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN"))} VNĐ.",
+            upgraded.Terms);
+        Assert.Equal(ContractHandlers.CanonicalHash(upgraded), upgraded.CanonicalHash);
+        Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_TEMPLATE_UPGRADED").ToListAsync());
     }
 
-    private static void AssertV4(string terms)
+    /// <summary>The formal Vietnamese contract text of the current template (2026-12-14): articles 1–10, both parties' rights and obligations, exact 30/70 wording.</summary>
+    internal static void AssertCurrentTemplate(string terms)
+    {
+        Assert.True(ContractTemplate.IsCurrent(terms));
+        foreach (var (number, title) in ContractTemplate.ArticleTitles) Assert.Contains($"ĐIỀU {number}. {title}\n", terms.Replace("\r\n", "\n"));
+        Assert.Contains("Bộ luật Dân sự số 91/2015/QH13", terms);
+        foreach (var clause in new[] { "7.1. Cung cấp thiết bị đúng chủng loại, nhà sản xuất, mẫu thiết bị, số lượng và thông số kỹ thuật đã thỏa thuận.",
+                     "7.6. Thực hiện nghĩa vụ bảo hành, sửa chữa và đổi mới thiết bị theo chính sách đã thỏa thuận.", "7.7. Có quyền yêu cầu Bên B thanh toán đầy đủ theo tiến độ hợp đồng.",
+                     "8.3. Thanh toán đầy đủ theo giá trị và tiến độ quy định tại Điều 4.", "8.7. Có quyền yêu cầu giải thích và xử lý các sai lệch so với phạm vi hợp đồng.",
+                     "2.2. Sản lượng điện nêu tại Điều này là số liệu ước tính", ApprovedPaymentBreach, ApprovedDisputeResolution })
+            Assert.Contains(clause, terms);
+        // Article 10 is exactly the approved wording and nothing else.
+        Assert.EndsWith($"ĐIỀU 10. HIỆU LỰC HỢP ĐỒNG\n{ApprovedEffectiveness}", terms.Replace("\r\n", "\n"));
+        // The approved 30/70 wording: no hour count in the contract (the 72-hour balance deadline stays an operational backend rule).
+        Assert.Matches(@"\n– Đợt 1: Bên B thanh toán 30% giá trị hợp đồng sau khi hai bên hoàn tất ký kết\. Số tiền: [\d.]+ VNĐ\.\n", terms);
+        Assert.Matches(@"\n– Đợt 2: Bên B thanh toán 70% giá trị hợp đồng còn lại sau khi xác nhận nghiệm thu hệ thống\. Số tiền: [\d.]+ VNĐ\.\n", terms);
+        foreach (var obsolete in new[] { "PAYMENT_30_70", "pháp chế", "hợp đồng giấy", "phiếu thu", "hoàn tiền", "thu hồi nợ", "tiền phạt", "lãi suất", "phê duyệt", " VND",
+                     "72 giờ", " giờ kể từ", "đặt cọc", "phạt vi phạm", "bồi thường" })
+            Assert.DoesNotContain(obsolete, terms);
+    }
+
+    // The owner-approved wording (2026-12-14), spelled out here so a change to the template cannot silently change what is asserted.
+    private const string ApprovedPaymentBreach = "8.8. Trường hợp Bên B không thực hiện đầy đủ nghĩa vụ thanh toán sau khi xác nhận nghiệm thu, Bên B phải chịu trách nhiệm đối với "
+        + "việc vi phạm nghĩa vụ thanh toán theo hợp đồng và quy định pháp luật hiện hành.";
+    private const string ApprovedDisputeResolution = "9.2. Mọi tranh chấp phát sinh trong quá trình thực hiện hợp đồng được ưu tiên giải quyết thông qua thương lượng giữa hai bên. "
+        + "Trường hợp không đạt được thỏa thuận, tranh chấp được giải quyết theo quy định pháp luật Việt Nam hiện hành.";
+    private const string ApprovedEffectiveness = "Hợp đồng có hiệu lực kể từ thời điểm hai bên hoàn tất việc ký kết. Hai bên có trách nhiệm thực hiện đầy đủ các quyền và nghĩa vụ "
+        + "đã thỏa thuận. Các nghĩa vụ bảo hành và nghĩa vụ khác còn hiệu lực tiếp tục được thực hiện theo nội dung hợp đồng và quy định pháp luật hiện hành.";
+
+    /// <summary>The 30/70 payment obligations of current-template content: contract timing without an hour count, the operational rule codes unchanged.</summary>
+    private static void AssertCurrentPaymentObligations(ContractSigningContent c)
+    {
+        Assert.Equal(new[] { ("DEPOSIT", PaymentDueRules.AfterBothSignatures, "Sau khi hai bên hoàn tất ký kết hợp đồng"),
+                ("BALANCE", PaymentDueRules.WithinHoursAfterAcceptance, "Sau khi Bên B xác nhận nghiệm thu hệ thống") },
+            c.PaymentObligations.Select(o => (o.Kind, o.DueRule, o.DueText)));
+    }
+
+    /// <summary>The earlier (2026-12-13) payment clause wording, still produced by <see cref="PaymentPlanCalculator.ModernizeLegacyClauses"/> for old texts.</summary>
+    private static void AssertModernizedLegacy(string terms)
     {
         Assert.Contains("CĂN CỨ PHÁP LÝ", terms);
-        Assert.Contains("Bộ luật Dân sự số 91/2015/QH13", terms);
         Assert.Contains("ĐIỀU KHOẢN THANH TOÁN\n", terms.Replace("\r\n", "\n"));
         Assert.Contains("thanh toán sau khi khách hàng ký hợp đồng và đại diện có thẩm quyền của SmartSolar ký xác nhận trên hệ thống.", terms);
-        Assert.Contains("Khoản thanh toán tiền mặt được nhân viên kỹ thuật được phân công xác nhận trên hệ thống SmartSolar", terms);
         Assert.Matches(@"Đợt 2 – 70% còn lại: [\d.,]+ VND, thanh toán sau khi khách hàng nghiệm thu công trình\.\r?\n", terms);
-        foreach (var obsolete in new[] { "PAYMENT_30_70", "pháp chế", "hợp đồng giấy", "phiếu thu", "không được nhận xác nhận thanh toán", "hoàn tiền", "thu hồi nợ",
-                     "giờ kể từ", "trễ hạn" })
+        foreach (var obsolete in new[] { "PAYMENT_30_70", "pháp chế", "hợp đồng giấy", "phiếu thu", "không được nhận xác nhận thanh toán", "giờ kể từ", "trễ hạn" })
             Assert.DoesNotContain(obsolete, terms);
     }
 
@@ -183,7 +226,7 @@ public sealed class ContractRefinementTests
         var c = model.Content;
         // The signing content (what both parties signed) carries every customer-facing fact the PDF prints.
         Assert.Equal(ContractSigningFlow.SyntheticIdentityNumber, ContractCustomerIdentity.IdentityNumber(c.Supplement));
-        AssertV4(c.Terms!);
+        AssertCurrentTemplate(c.Terms!);
         var panel = c.WarrantySchedule.First(w => w.Category == WarrantyCategories.Manufacturer);
         // The snapshot carries the new version: manufacturer duration kept, 2-month replacement, only the named faults eligible; the workmanship line has none.
         Assert.Equal((ReplacementTermsModels.Independent, 2, 120), (panel.ReplacementTermsModel, panel.ReplacementDurationMonths!.Value, panel.DurationMonths!.Value));
@@ -192,10 +235,9 @@ public sealed class ContractRefinementTests
         Assert.All(c.WarrantySchedule.Where(w => w.Category == WarrantyCategories.Manufacturer), w => Assert.Equal(2, w.ReplacementDurationMonths));
         Assert.Null(c.WarrantySchedule.Single(w => w.Category == WarrantyCategories.InstallationWorkmanship).ReplacementDurationMonths);
         Assert.Equal("02 tháng kể từ ngày nghiệm thu công trình", ContractPresentation.PeriodFrom(panel.ReplacementDurationMonths!.Value, panel.StartRule));
-        Assert.Contains(c.PaymentObligations, o => o.DueText == "Sau khi khách hàng nghiệm thu công trình");
+        AssertCurrentPaymentObligations(c);
         // The authorized signatory's English title is shown in Vietnamese to the customer (display only).
         Assert.Equal("Quản lý kỹ thuật", ContractPresentation.SignatoryTitle(" technical  manager "));
-        Assert.Contains(c.PaymentObligations, o => o.DueText == "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng");
 
         var renderer = new MigraDocContractPdfRenderer();
         var images = model.Signatures.ToDictionary(s => s.SignatureFileId, _ => SignatureImage);
@@ -218,14 +260,311 @@ public sealed class ContractRefinementTests
             Assert.True(pdf.Length > 10_000);
             Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
         }
+        // Historical content keeps its own structure and its signed clauses verbatim; nothing of the current template is added to it.
+        var legacyText = DocumentText(MigraDocContractPdfRenderer.Compose(legacy, images));
+        Assert.Contains("6. Điều khoản hợp đồng", legacyText);
+        foreach (var line in legacyTerms.Split('\n')) Assert.Contains(line, legacyText);
+        Assert.DoesNotContain("QUYỀN VÀ NGHĨA VỤ", legacyText);
+        Assert.Contains(ContractPresentation.LegacyPaymentTiming, legacyText);
         if (Environment.GetEnvironmentVariable("SMARTSOLAR_PDF_SAMPLES_DIR") is { Length: > 0 } dir)
         {
             Directory.CreateDirectory(dir);
             await File.WriteAllBytesAsync(Path.Combine(dir, "1-v4-independent-free-replacement.pdf"), withReplacement);
             await File.WriteAllBytesAsync(Path.Combine(dir, "2-v4-no-free-replacement.pdf"), withoutReplacement);
-            await File.WriteAllBytesAsync(Path.Combine(dir, "3-historical-legacy-contract.pdf"), legacyPdf);
+            await File.WriteAllBytesAsync(Path.Combine(dir, "4-historical-legacy-contract.pdf"), legacyPdf);
             await File.WriteAllTextAsync(Path.Combine(dir, "1-signing-content.json"), SigningContentSerializer.Serialize(c));
         }
+        foreach (var pdf in new[] { withReplacement, withoutReplacement, legacyPdf }) AssertEmbeddedTinos(pdf);
+    }
+
+    // ================================================================== formal Vietnamese contract document (2026-12-14)
+
+    /// <summary>Every text of a MigraDoc document in reading order (paragraphs and table cells), one line per paragraph.</summary>
+    private static string DocumentText(MigraDoc.DocumentObjectModel.Document document)
+    {
+        var text = new System.Text.StringBuilder();
+        void Collect(MigraDoc.DocumentObjectModel.DocumentObject? o)
+        {
+            switch (o)
+            {
+                case MigraDoc.DocumentObjectModel.Text t: text.Append(t.Content); break;
+                case MigraDoc.DocumentObjectModel.Character ch:
+                    text.Append(ch.SymbolName == MigraDoc.DocumentObjectModel.SymbolName.LineBreak ? '\n' : ' ', Math.Max(1, ch.Count)); break;
+                case MigraDoc.DocumentObjectModel.FormattedText f: foreach (var e in f.Elements) Collect(e); break;
+                case MigraDoc.DocumentObjectModel.Paragraph p: foreach (var e in p.Elements) Collect(e); text.Append('\n'); break;
+                case MigraDoc.DocumentObjectModel.Tables.Table table:
+                    foreach (var row in table.Rows.Cast<MigraDoc.DocumentObjectModel.Tables.Row>())
+                        for (var i = 0; i < table.Columns.Count; i++) foreach (var e in row.Cells[i].Elements) Collect(e);
+                    break;
+            }
+        }
+        foreach (var section in document.Sections.Cast<MigraDoc.DocumentObjectModel.Section>()) foreach (var e in section.Elements) Collect(e);
+        return text.ToString();
+    }
+
+    /// <summary>The genuine Tinos faces are embedded (font programs, subset prefix) and nothing else: no host font, no other family.</summary>
+    private static void AssertEmbeddedTinos(byte[] pdf)
+    {
+        var raw = System.Text.Encoding.Latin1.GetString(pdf);
+        // PDFsharp names the subsets "XXXXXX+Tinos#20Regular" / "XXXXXX+Tinos,Bold" (,Italic / ,BoldItalic when used).
+        Assert.Matches(@"/BaseFont\s*/[A-Z]{6}\+Tinos#20Regular", raw);
+        Assert.Matches(@"/BaseFont\s*/[A-Z]{6}\+Tinos,Bold\b", raw);
+        Assert.Contains("/FontFile2", raw);
+        Assert.DoesNotMatch(@"/BaseFont\s*/(?![A-Z]{6}\+Tinos)", raw);
+    }
+
+    [Fact]
+    public async Task The_signed_document_is_a_formal_Vietnamese_contract_stating_both_parties_obligations_exactly_as_signed()
+    {
+        var (ctx, flow) = await PreparedAsync();
+        await using var _ = ctx;
+        await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        var c = model.Content;
+        var images = model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage);
+
+        var document = MigraDocContractPdfRenderer.Compose(model, images);
+        var text = DocumentText(document);
+
+        // Structure: national motto, title, parties, articles 1–10 in order, both signature columns.
+        string[] order = ["CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", "Độc lập – Tự do – Hạnh phúc", "HỢP ĐỒNG CUNG CẤP VÀ LẮP ĐẶT HỆ THỐNG ĐIỆN MẶT TRỜI",
+            $"Số hợp đồng: {c.ContractNumber}", "THÔNG TIN CÁC BÊN", "BÊN A – BÊN CUNG CẤP VÀ LẮP ĐẶT", "BÊN B – KHÁCH HÀNG",
+            .. ContractTemplate.ArticleTitles.Select(a => $"ĐIỀU {a.Key}. {a.Value}"), "CHỮ KÝ CỦA CÁC BÊN", "ĐẠI DIỆN BÊN A"];
+        var at = 0;
+        foreach (var part in order)
+        {
+            var found = text.IndexOf(part, at, StringComparison.Ordinal);
+            Assert.True(found >= 0, $"'{part}' missing or out of order");
+            at = found + part.Length;
+        }
+        // Agreement between the signing content and the document: every signed clause line is printed verbatim.
+        foreach (var line in c.Terms!.Split('\n').Where(l => l.Length > 0 && !l.StartsWith("ĐIỀU ", StringComparison.Ordinal) && l != "CĂN CỨ PHÁP LÝ"))
+            Assert.Contains(line, text);
+        // Exact 30/70 obligations (amounts and timing from the frozen content) and real party data (never invented).
+        var vi = System.Globalization.CultureInfo.GetCultureInfo("vi-VN");
+        foreach (var o in c.PaymentObligations)
+        {
+            Assert.Contains($"{o.Amount.ToString("N0", vi)} VNĐ", text);
+            Assert.Contains(o.DueText!, text);
+        }
+        AssertCurrentPaymentObligations(c);
+        Assert.Contains("Thanh toán 30% giá trị hợp đồng", text);
+        Assert.Contains("Thanh toán 70% giá trị hợp đồng còn lại", text);
+        foreach (var hours in new[] { "72 giờ", " giờ kể từ", "Đặt cọc", "đặt cọc" }) Assert.DoesNotContain(hours, text);
+        Assert.Contains(c.Company.LegalName, text);
+        Assert.Contains(ContractSigningFlow.SyntheticIdentityNumber, text);
+        var company = model.Signatures.Single(x => x.Party == "COMPANY");
+        Assert.Contains(company.SignerName, text);
+        Assert.Contains(model.Signatures.Single(x => x.Party == "CUSTOMER").SignerName, text);
+        // Formal Vietnamese only: no raw codes, English labels or the approval wording of the earlier template.
+        foreach (var raw in new[] { "MANUFACTURER", "INSTALLATION_WORKMANSHIP", "INSTALLATION_ACCEPTANCE", "DEPOSIT", "BALANCE", "INDEPENDENT", " VND", "Model ",
+                     "model ", "Serial", "được SmartSolar phê duyệt", "(chưa ký)" })
+            Assert.DoesNotContain(raw, text);
+        Assert.Contains("mẫu thiết bị", text);
+        // Typography: Tinos throughout, 12 pt body; the two signature columns are one block that is never split.
+        var normal = document.Styles["Normal"]!;
+        Assert.Equal(("Tinos", 12.0), (normal.Font.Name, normal.Font.Size.Point));
+        var signatures = document.Sections[0].Elements.OfType<MigraDoc.DocumentObjectModel.Tables.Table>().Last();
+        Assert.Equal((2, 2, 1), (signatures.Columns.Count, signatures.Rows.Count, signatures.Rows[0].KeepWith));
+        Assert.All(new[] { 0, 1 }, i => Assert.Contains(signatures.Rows[1].Cells[i].Elements.OfType<MigraDoc.DocumentObjectModel.Paragraph>(),
+            p => p.Elements.OfType<MigraDoc.DocumentObjectModel.Shapes.Image>().Any()));
+        AssertEmbeddedTinos(new MigraDocContractPdfRenderer().Render(model, images));
+    }
+
+    [Fact]
+    public async Task Missing_optional_fields_are_never_invented_and_long_lists_continue_with_repeated_headers()
+    {
+        var (ctx, flow) = await PreparedAsync();
+        await using var _ = ctx;
+        await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        var c = model.Content;
+        var images = model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage);
+        // No company tax code / phone / email, no customer phone / email / identity, no survey, configuration, estimate or references; 60 price lines and long
+        // warranty conditions.
+        var lines = Enumerable.Range(1, 60).Select(i => new { lineNumber = i, name = $"Tấm pin năng lượng mặt trời loại {i}", brand = "Jinko", model = "Tiger Neo",
+            unit = "PANEL", quantity = 1, unitPrice = 1_000_000, lineTotal = 1_000_000 }).ToArray();
+        var sparse = model with { Content = c with
+        {
+            Company = new CompanyIdentity { LegalName = c.Company.LegalName, Address = c.Company.Address }, Supplement = null, References = null, TechnicalSurvey = null,
+            Configuration = null, EstimatedProduction = null, Customer = JsonSerializer.SerializeToElement(new { customerName = "Nguyễn Văn B" }),
+            Pricing = JsonSerializer.SerializeToElement(new { lines, subtotal = 60_000_000, totalAmount = 60_000_000 }),
+            WarrantySchedule = c.WarrantySchedule.Select(w => w with { Conditions = string.Join(" ", Enumerable.Repeat("Điều kiện bảo hành chi tiết của nhà sản xuất.", 40)) }).ToList(),
+        } };
+
+        var document = MigraDocContractPdfRenderer.Compose(sparse, images);
+        var text = DocumentText(document);
+        foreach (var absent in new[] { "Mã số thuế", "Điện thoại", "Số định danh cá nhân", "Số điện thoại", "Email", "Lập theo báo giá" })
+            Assert.DoesNotContain(absent, text);
+        Assert.Contains("Không có dữ liệu trong nội dung đã ký", text);
+        Assert.Contains("Tấm pin năng lượng mặt trời loại 60 (Jinko Tiger Neo)", text);
+        var priceTable = document.Sections[0].Elements.OfType<MigraDoc.DocumentObjectModel.Tables.Table>().First(t => t.Columns.Count == 6);
+        Assert.True(priceTable.Rows[0].HeadingFormat);   // repeated on every page the table continues on
+        Assert.Equal(61, priceTable.Rows.Count);
+        var pdf = new MigraDocContractPdfRenderer().Render(sparse, images);
+        Assert.True(System.Text.RegularExpressions.Regex.Matches(System.Text.Encoding.Latin1.GetString(pdf), @"/Type\s*/Page\b").Count >= 4);
+        AssertEmbeddedTinos(pdf);
+    }
+
+    [Fact]
+    public async Task Sample_PDF_of_a_contract_with_a_disaster_protection_package()
+    {
+        var (w, flow) = await SmartSolar.Tests.Unit.InstallationWorkflow.PerPanelServicePackageTests.AgreedBundleAsync();
+        await using var _ = w.After;
+        var ctx = w.Ctx;
+        await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        AssertCurrentTemplate(model.Content.Terms!);
+        var text = DocumentText(MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)));
+        Assert.Contains("3.3. Tổng giá trị hợp đồng gồm giá trị cung cấp và lắp đặt 50.000.000 VNĐ và gói dịch vụ kèm theo 7.000.000 VNĐ:", text);
+        Assert.Contains("Gói bảo vệ thiên tai", text);
+        Assert.Contains("Gói dịch vụ kèm theo", text);   // the price table states the package total
+        Assert.Contains("57.000.000 VNĐ", text);
+        var pdf = new MigraDocContractPdfRenderer().Render(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage));
+        if (Environment.GetEnvironmentVariable("SMARTSOLAR_PDF_SAMPLES_DIR") is { Length: > 0 } dir)
+        {
+            Directory.CreateDirectory(dir);
+            await File.WriteAllBytesAsync(Path.Combine(dir, "3-v4-disaster-protection-package.pdf"), pdf);
+        }
+        AssertEmbeddedTinos(pdf);
+    }
+
+    // ================================================================== no length limit on the contract text (2026-12-14)
+
+    /// <summary>Quotation terms of about <paramref name="length"/> characters (far beyond the former 4,000-character quotation limit), one numbered clause per line.</summary>
+    private static string LongQuotationTerms(int length = 12_000)
+    {
+        var lines = new List<string>();
+        for (var i = 1; ; i++)
+        {
+            var line = $"{i}. Thỏa thuận bổ sung số {i}: Bên A thông báo trước lịch thi công cho Bên B, giữ gìn vệ sinh khu vực thi công và hoàn trả mặt bằng "
+                + "sau khi hoàn thành công việc trong ngày.";
+            if (string.Join("\n", lines.Append(line)).Length > length) break;
+            lines.Add(line);
+        }
+        lines[^1] += " Hết thỏa thuận bổ sung.";
+        return string.Join("\n", lines);
+    }
+
+    private static string LongPolicyText(string subject, int length)
+    {
+        var text = new System.Text.StringBuilder();
+        for (var i = 1; text.Length < length - 120; i++)
+            text.Append($"{subject} {i}: thiết bị được sử dụng, bảo quản và vận hành đúng hướng dẫn của nhà sản xuất và của Bên A. ");
+        return text.Append($"Hết nội dung {subject.ToLowerInvariant()}.").ToString();
+    }
+
+    /// <summary>
+    /// A bundled disaster-protection contract whose quotation terms (12,000 characters, three times the former quotation limit) and warranty policies are long:
+    /// the contract text is far longer than the former 8,000-character limit and is stored, frozen, hashed, signed and printed COMPLETE (nothing truncated),
+    /// across many pages, in Tinos.
+    /// </summary>
+    [Fact]
+    public async Task A_contract_text_longer_than_8000_characters_is_kept_complete_from_creation_to_the_signed_PDF()
+    {
+        var quotationTerms = LongQuotationTerms();
+        var conditions = LongPolicyText("Điều kiện bảo hành", 2000);
+        var exclusions = LongPolicyText("Trường hợp loại trừ", 2000);
+        var (w, flow) = await PerPanelServicePackageTests.AgreedBundleAsync(beforeAgreement: world =>
+            world.Ctx.Db.Quotations.Where(q => q.Id == world.QuotationId).ExecuteUpdateAsync(x => x.SetProperty(q => q.Terms, quotationTerms)));
+        await using var _ = w.After;
+        var ctx = w.Ctx;
+
+        // Creation: the complete template, the package clauses and the quotation's terms verbatim; longer than the former limit.
+        var created = (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Terms!;
+        Assert.True(quotationTerms.Length > 11_500 && created.Length > 16_000, $"quotation terms: {quotationTerms.Length}, contract text: {created.Length} characters");
+        Assert.Equal(quotationTerms, (await ctx.Db.Quotations.AsNoTracking().SingleAsync(q => q.Id == w.QuotationId)).Terms);
+        AssertCurrentTemplate(created);
+        Assert.Contains($"9.3. Các thỏa thuận khác đã ghi trong báo giá:\n{quotationTerms}\nĐIỀU 10.", created);
+        Assert.Contains("Gói bảo vệ thiên tai", created);
+
+        // Finalization hashes the complete text; both parties sign it; the frozen content carries it in full.
+        await ContractSigningFlow.PrepareAsync(ctx, flow.ContractId, flow.Manager.Id);
+        // Warranty policies at their own maximum (2,000-character conditions and exclusions), copied into the schedule at finalization.
+        await ctx.Db.WarrantyPolicies.ExecuteUpdateAsync(x => x.SetProperty(p => p.Conditions, conditions).SetProperty(p => p.Exclusions, exclusions));
+        await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
+        var finalized = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId);
+        Assert.Equal(created, finalized.Terms);
+        Assert.Equal(ContractHandlers.CanonicalHash(finalized), finalized.CanonicalHash);
+        var customerSigned = await ContractSigningFlow.TryCustomerSignAsync(ctx, flow.CustomerId, flow.ContractId);
+        Assert.True(customerSigned.Succeeded, customerSigned.Message);
+        var companySigned = await ContractSigningFlow.TryManagerCountersignAsync(ctx, flow.Manager.Id, flow.ContractId);
+        Assert.True(companySigned.Succeeded, companySigned.Message);
+        Assert.Equal(created, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Terms);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        Assert.Equal(created, model.Content.Terms);
+        Assert.Contains(model.Content.WarrantySchedule, i => i.Conditions == conditions && i.Exclusions == exclusions);
+        AssertCurrentPaymentObligations(model.Content);
+
+        // The document prints every signed line and the long warranty texts in full; it continues over several pages with the signatures kept together.
+        var images = model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage);
+        var text = DocumentText(MigraDocContractPdfRenderer.Compose(model, images));
+        foreach (var line in created.Split('\n').Where(l => l.Length > 0 && !l.StartsWith("ĐIỀU ", StringComparison.Ordinal) && l != "CĂN CỨ PHÁP LÝ"))
+            Assert.Contains(line, text);
+        Assert.Contains(conditions, text);
+        Assert.Contains(exclusions, text);
+        var pdf = new MigraDocContractPdfRenderer().Render(model, images);
+        Assert.True(System.Text.RegularExpressions.Regex.Matches(System.Text.Encoding.Latin1.GetString(pdf), @"/Type\s*/Page\b").Count >= 12);
+        AssertEmbeddedTinos(pdf);
+        if (Environment.GetEnvironmentVariable("SMARTSOLAR_PDF_SAMPLES_DIR") is { Length: > 0 } dir)
+        {
+            Directory.CreateDirectory(dir);
+            await File.WriteAllBytesAsync(Path.Combine(dir, "5-v4-long-contract.pdf"), pdf);
+        }
+    }
+
+    /// <summary>
+    /// Quotation terms have no length limit (2026-12-14): a quotation created or edited with 12,000-character terms stores them complete (only surrounding
+    /// whitespace removed), and the automatic-terms setting accepts any length (it is printed on automatically issued quotations).
+    /// </summary>
+    [Fact]
+    public async Task Quotation_terms_longer_than_4000_characters_are_stored_complete_and_the_automatic_terms_setting_has_no_length_limit()
+    {
+        await using var ctx = InstallationWorkflowTestContext.Create();
+        var s = await ctx.QuotableSurveyAsync("Long quotation terms");
+        var q = ctx.Quotations();
+        var terms = LongQuotationTerms();
+        Assert.True(terms.Length > 11_500);
+        var created = await q.CreateAsync(s.Sales.Id, s.Request.Request.Id, new QuotationHeaderInput(5_000_000m, 1_000_000m, 0m, 0m, 8m,
+            ctx.Clock.Now.AddDays(30), $"  {terms}\n ", null), None);
+        Assert.True(created.Succeeded, created.Message);
+        Assert.Equal(terms, created.Value!.Terms);
+        Assert.Equal(terms, (await ctx.Db.Quotations.AsNoTracking().SingleAsync(x => x.Id == created.Value.QuotationId)).Terms);
+
+        var longer = LongQuotationTerms(20_000);
+        var edited = await q.UpdateHeaderAsync(s.Sales.Id, created.Value.QuotationId, created.Value.Revision, new QuotationHeaderInput(5_000_000m, 1_000_000m,
+            0m, 0m, 8m, ctx.Clock.Now.AddDays(30), longer, null), None);
+        Assert.True(edited.Succeeded, edited.Message);
+        Assert.Equal(longer, (await ctx.Db.Quotations.AsNoTracking().SingleAsync(x => x.Id == created.Value.QuotationId)).Terms);
+
+        Assert.Empty(new SmartSolar.Modules.Quotations.QuotationOptions { AutomaticTerms = longer }.Validate());
+    }
+
+    /// <summary>
+    /// Staff-entered terms of a draft (earlier flow) are stored complete beyond 8,000 characters (only surrounding whitespace removed, never truncated); the
+    /// endpoints that accept terms keep a request body limit instead of a character limit.
+    /// </summary>
+    [Fact]
+    public async Task Staff_entered_terms_longer_than_8000_characters_are_stored_complete_and_the_terms_endpoints_keep_a_request_body_limit()
+    {
+        await using var ctx = InstallationWorkflowTestContext.Create();
+        var (survey, quotation) = await QuotationTests.IssuedAsync(ctx);
+        var contractId = await LegacyFlowData.CustomerAcceptedWithDraftAsync(ctx.Db, quotation.QuotationId, ctx.Clock.GetUtcNow());
+        var contracts = ctx.Contracts();
+        var initial = (await contracts.GetForStaffAsync(survey.Sales.Id, true, contractId, None)).Value!;
+        var terms = string.Join("\n", Enumerable.Range(1, 120).Select(i => $"{i}. Điều khoản thỏa thuận riêng số {i} giữa Bên A và Bên B về phạm vi công việc."));
+        Assert.True(terms.Length > 8000);
+
+        var updated = await contracts.UpdateTermsAsync(survey.Sales.Id, contractId, initial.Revision, $"  {terms}\n ", None);
+        Assert.True(updated.Succeeded, updated.Message);
+        Assert.Equal(terms, updated.Value!.Terms);
+        Assert.Equal(terms, (await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contractId)).Terms);
+
+        foreach (var action in new[] { nameof(SmartSolar.Api.Controllers.SalesContractsController.Create),
+                     nameof(SmartSolar.Api.Controllers.SalesContractsController.UpdateTerms), nameof(SmartSolar.Api.Controllers.SalesContractsController.Amend) })
+            Assert.Single(typeof(SmartSolar.Api.Controllers.SalesContractsController).GetMethod(action)!
+                .GetCustomAttributes(typeof(Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute), false));
+        Assert.Equal(1024 * 1024, SmartSolar.Api.Contracts.InstallationWorkflow.ContractTermsRequest.MaxBodyBytes);
     }
 
     private static async Task<FinalContractModel> FinalModelAsync(InstallationWorkflowTestContext ctx, Guid contractId)

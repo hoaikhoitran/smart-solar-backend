@@ -22,7 +22,15 @@ public static class PaymentDueRules
     /// Since 2026-12-13 the balance text states only "after the customer's acceptance" (owner decision: no hour count in the contract). The rule code and
     /// <paramref name="balanceDueHours"/> still describe the OPERATIONAL deadline the ledger applies (acceptance + configured hours); the text does not repeat it.
     /// </remarks>
-    public static PaymentObligation For(ContractInstallment i, int balanceDueHours) => i.Kind switch
+    public static PaymentObligation For(ContractInstallment i, int balanceDueHours, bool currentTemplate = false) => currentTemplate
+        // 2026-12-14 template (ContractTemplate): the timing stated in its article 4 (no hour count; the deadline stays operational).
+        ? i.Kind switch
+        {
+            InstallmentKinds.Deposit => new(i.Sequence, i.Kind, i.Amount, AfterBothSignatures, ContractTemplate.DepositTiming),
+            InstallmentKinds.Balance => new(i.Sequence, i.Kind, i.Amount, WithinHoursAfterAcceptance, ContractTemplate.BalanceTiming),
+            _ => new(i.Sequence, i.Kind, i.Amount),
+        }
+        : i.Kind switch
     {
         InstallmentKinds.Deposit => new(i.Sequence, i.Kind, i.Amount, AfterBothSignatures,
             "Sau khi khách hàng ký và đại diện có thẩm quyền của SmartSolar ký xác nhận hợp đồng"),
@@ -89,7 +97,7 @@ public static class SigningContentSerializer
                 Email = Blank(company.Email) },
             view.Customer, view.References, view.TechnicalSurvey is { } survey ? survey with { TechnicianUserId = Guid.Empty } : null, view.EstimatedProduction,
             view.ApprovedConfiguration, c.Currency, c.TotalAmount, c.InstallationTotal, c.ServicePackagesTotal, view.Pricing,
-            installments.OrderBy(i => i.Sequence).Select(i => PaymentDueRules.For(i, balanceDueHours)).ToList(), c.WarrantyMonths,
+            installments.OrderBy(i => i.Sequence).Select(i => PaymentDueRules.For(i, balanceDueHours, ContractTemplate.IsCurrent(c.Terms))).ToList(), c.WarrantyMonths,
             view.WarrantySchedule.Items.OrderBy(i => i.LineNumber ?? int.MaxValue).ThenBy(i => i.LineKey, StringComparer.Ordinal).ToList(), c.Terms, view.Supplement,
             statementVersion, disclaimer);
 

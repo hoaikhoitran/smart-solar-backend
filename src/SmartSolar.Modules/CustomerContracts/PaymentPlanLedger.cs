@@ -46,7 +46,6 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
         var contract = ContractHandlers.BuildFromQuotation(source, terms: null, defaultMonths, now);
         contract.PaymentPlan = PaymentPlans.Deposit30Balance70;
         contract.TermsVersion = Truncate(options.TermsVersion, 60);
-        var clauses = PaymentPlanCalculator.Clauses(split, options);
         // Bundled per-panel packages: ONE contract total (installation + packages) split 30/70; the packages are commitments of this contract, paid
         // inside the two installments (no separate package invoice) and provisioned only after full payment, handover and panel reconciliation.
         var commitments = new List<ContractServicePackage>();
@@ -71,9 +70,11 @@ public sealed class PaymentPlanLedger(IContractUnitOfWork unitOfWork, PaymentPla
                     Status = ContractServicePackageStatuses.Committed, StatusChangedAt = now, CreatedAt = now, UpdatedAt = now,
                 });
             }
-            clauses = $"{clauses.TrimEnd()}\n{PaymentPlanCalculator.PackageClauses(installationTotal, commitments, split)}";
         }
-        contract.Terms = Truncate(string.IsNullOrWhiteSpace(source.Terms) ? clauses : $"{source.Terms!.Trim()}\n\n{clauses}", 8000);
+        // 2026-12-14: the formal Vietnamese contract template (scope, payment, acceptance, warranty, both parties' rights and obligations, general terms,
+        // effectiveness) is the contract text both parties sign; the quotation's own terms are kept verbatim inside it (article 9).
+        // Complete and never truncated (no length limit on the contract text since 2026-12-14).
+        contract.Terms = ContractTemplate.Terms(split, contract.InstallationTotal, commitments, source.Terms);
         // Business V3/V4: the draft is finalized by the technician, signed by the customer and countersigned by the Manager before the deposit; it carries the
         // warranty schedule copied from the active policies (the installation warranty months then come from the installation workmanship policy).
         contract.TechnicalReviewStatus = ContractTechnicalReviewStatuses.Draft;

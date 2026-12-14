@@ -113,13 +113,15 @@ public sealed class PerPanelServicePackageTests
         return new Agreed(w.Cart with { Quotation = agreed.Value! }, manager, agreed.Value!.ContractId!.Value);
     }
 
-    /// <summary>The 57,000,000 VND bundle of the business example, agreed: one 30/70 contract.</summary>
-    internal static async Task<(World W, Agreed Flow)> AgreedBundleAsync(AfterSalesTestContext? on = null)
+    /// <summary>The 57,000,000 VND bundle of the business example, agreed: one 30/70 contract. <paramref name="beforeAgreement"/> runs on the issued
+    /// quotation, just before the customer agrees (the contract is created at that moment).</summary>
+    internal static async Task<(World W, Agreed Flow)> AgreedBundleAsync(AfterSalesTestContext? on = null, Func<World, Task>? beforeAgreement = null)
     {
         var w = await WorldAsync(on: on);
         await TenPanelInstallationAsync(w);
         Assert.True((await SetAsync(w, ServicePackageKinds.DisasterProtection, w.Disaster.Id)).Succeeded);
         await IssueAsync(w);
+        if (beforeAgreement is not null) await beforeAgreement(w);
         return (w, await AgreeAsync(w));
     }
 
@@ -410,7 +412,8 @@ public sealed class PerPanelServicePackageTests
         Assert.Contains("\"servicePackagesTotal\":7000000", contract.PricingSnapshot);
         Assert.Contains("\"grandTotal\":57000000", contract.PricingSnapshot);
         Assert.Equal(ContractHandlers.CanonicalHash(contract), contract.CanonicalHash);
-        Assert.Contains("700.000 VND/tấm pin × 10 tấm", contract.Terms!.Replace(',', '.'));
+        Assert.Contains("Gói bảo vệ thiên tai", contract.Terms);
+        Assert.Contains("700.000 VNĐ/tấm pin × 10 tấm", contract.Terms!.Replace(',', '.'));
         var commitment = await CommitmentAsync(w, flow.ContractId);
         Assert.Equal((ContractServicePackageStatuses.Committed, 10, 7_000_000m, 2_100_000m, 4_900_000m), (commitment.Status, commitment.Quantity, commitment.TotalAmount,
             commitment.DepositAllocation, commitment.BalanceAllocation));
