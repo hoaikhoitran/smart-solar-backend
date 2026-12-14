@@ -183,11 +183,26 @@ public sealed class EquipmentLifecycleTests
         Assert.Equal(AfterSalesErrorCodes.ReturnNotReady,
             (await pickups.BookReturnAsync(o.H.CustomerId, o.RequestId, new ReturnBookingInput(null, Later(20), null), None)).ErrorCode);
 
-        // The Manager approves the actual replacement device (free: eligible); the customer books its return; the technician verifies and installs it.
+        // The Manager approves the actual replacement device (free: eligible) before it reaches SmartSolar: not ready for return yet, so its return cannot be booked.
         Assert.True((await pickups.ApproveReplacementAsync(o.H.ManagerId, item, new ReplacementApprovalInput("Jinko", "Tiger Neo", "JK-RPL-01", "550 W",
-            "Manufacturer swap after failed repair", await PhotoAsync(ctx, o.H.ManagerId)), None)).Succeeded);
-        if ((await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReturnReadyAt is null)
-            Assert.True((await pickups.MarkReadyForReturnAsync(o.H.ManagerId, item, None)).Succeeded);
+            "Manufacturer swap after failed repair", await PhotoAsync(ctx, o.H.ManagerId), ReadyForReturn: false), None)).Succeeded);
+        Assert.Null((await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReturnReadyAt);
+        Assert.Equal(AfterSalesErrorCodes.ReturnNotReady,
+            (await pickups.BookReturnAsync(o.H.CustomerId, o.RequestId, new ReturnBookingInput(null, Later(20), null), None)).ErrorCode);
+        // The replacement arrives: the Manager marks it ready; the customer is told to book the installation of the REPLACEMENT device, once.
+        var readyAt = ctx.Clock.GetUtcNow();
+        Assert.True((await pickups.MarkReadyForReturnAsync(o.H.ManagerId, item, None)).Succeeded);
+        Assert.Equal(readyAt, (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReturnReadyAt);
+        var readyNotice = Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking()
+            .Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == EquipmentPickupHandlers.ReturnReadyNotification).ToListAsync());
+        Assert.Contains("thiết bị thay thế JK-RPL-01 đã sẵn sàng", readyNotice.Message);
+        // Marking it again is an idempotent no-op: success, same ready time, no second event or notification.
+        ctx.Clock.Now = ctx.Clock.Now.AddMinutes(5);
+        Assert.True((await pickups.MarkReadyForReturnAsync(o.H.ManagerId, item, None)).Succeeded);
+        Assert.Equal(readyAt, (await ctx.Db.EquipmentPickupItems.AsNoTracking().SingleAsync()).ReturnReadyAt);
+        Assert.Single(await ctx.Db.AfterSalesNotifications.AsNoTracking()
+            .Where(n => n.RecipientUserId == o.H.CustomerId && n.Type == EquipmentPickupHandlers.ReturnReadyNotification).ToListAsync());
+        Assert.Single(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.EventType == "EQUIPMENT_READY_FOR_RETURN").ToListAsync());
         var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
         Assert.Equal(AfterSalesErrorCodes.EquipmentOffSite, (await ctx.Technician().ReportWorkAsync(o.H.TechnicianId, visit, "done?",
             [new ItemResultInput(o.ItemIds[0], "done", null)], [], null, None)).ErrorCode);

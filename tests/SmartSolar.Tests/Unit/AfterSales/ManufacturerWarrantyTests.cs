@@ -148,14 +148,15 @@ public sealed class ManufacturerWarrantyTests
     /// snapshot states conditions, exclusions and required evidence in every row). Only a recorded NEGATIVE fact is applied; nothing is assumed confirmed.
     /// </summary>
     [Theory]
-    [InlineData("covered", "ELIGIBLE", "FAULT_COVERED")]
-    [InlineData("excluded", "NOT_ELIGIBLE", "FAULT_EXCLUDED")]
-    [InlineData("not_listed", "NOT_ELIGIBLE", "FAULT_NOT_COVERED")]
-    [InlineData("expired", "NOT_ELIGIBLE", "WARRANTY_EXPIRED")]
-    [InlineData("start_unknown", "REQUIRES_REVIEW", "WARRANTY_START_NOT_DETERMINED")]
-    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]
-    [InlineData("exclusion_recorded", "NOT_ELIGIBLE", "EXCLUSION_ESTABLISHED")]
-    [InlineData("conditions_not_met_recorded", "NOT_ELIGIBLE", "CONDITIONS_NOT_MET")]
+    [InlineData("covered", "ELIGIBLE", "FAULT_COVERED")]   // N
+    [InlineData("excluded", "NOT_ELIGIBLE", "FAULT_EXCLUDED")]   // A
+    [InlineData("not_listed", "NOT_ELIGIBLE", "FAULT_NOT_COVERED")]   // A
+    [InlineData("expired", "NOT_ELIGIBLE", "WARRANTY_EXPIRED")]   // B
+    [InlineData("last_minute_before_end", "ELIGIBLE", "FAULT_COVERED")]   // B: [start, end) — the last minute is still covered
+    [InlineData("start_unknown", "REQUIRES_REVIEW", "WARRANTY_START_NOT_DETERMINED")]   // A
+    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]   // A
+    [InlineData("exclusion_recorded", "NOT_ELIGIBLE", "EXCLUSION_ESTABLISHED")]   // A
+    [InlineData("conditions_not_met_recorded", "NOT_ELIGIBLE", "CONDITIONS_NOT_MET")]   // A
     public void Manufacturer_warranty_eligibility_is_automatic_from_the_snapshot_fault_period_and_evidence(string scenario, string expected, string reason)
     {
         var contractId = Guid.NewGuid();
@@ -173,7 +174,7 @@ public sealed class ManufacturerWarrantyTests
         };
         var asset = new SmartSolar.Modules.Warranty.EligibilityAsset(Guid.NewGuid(), AssetTypes.Panel, InstalledAssetStatuses.Active, "SN-1",
             scenario == "start_unknown" ? null : start, scenario == "start_unknown" ? null : start.AddYears(10), snapshot.Id);
-        var incident = scenario == "expired" ? start.AddYears(10) : start.AddYears(2);   // the exact end is already outside [start, end)
+        var incident = scenario switch { "expired" => start.AddYears(10), "last_minute_before_end" => start.AddYears(10).AddMinutes(-1), _ => start.AddYears(2) };   // the exact end is already outside [start, end)
         var negative = scenario switch
         {
             "exclusion_recorded" => new SmartSolar.Modules.Warranty.PolicyFactConfirmation(SmartSolar.Modules.Warranty.EvaluatedWarrantyTypes.Manufacturer, snapshot.Id,
@@ -204,14 +205,14 @@ public sealed class ManufacturerWarrantyTests
     /// and a legacy device without snapshot (previous remedy-scope rule, never an invented period).
     /// </summary>
     [Theory]
-    [InlineData("within", "ELIGIBLE", "WITHIN_REPLACEMENT_PERIOD")]
-    [InlineData("at_end", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_EXPIRED")]
-    [InlineData("before_start", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_NOT_STARTED")]
-    [InlineData("no_duration", "NOT_ELIGIBLE", "NO_REPLACEMENT_ENTITLEMENT")]
-    [InlineData("fault_not_eligible", "NOT_ELIGIBLE", "FAULT_NOT_REPLACEMENT_ELIGIBLE")]
-    [InlineData("not_product_defect", "NOT_ELIGIBLE", "NOT_PRODUCT_DEFECT")]
-    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]
-    [InlineData("legacy_no_snapshot", "REQUIRES_REVIEW", "LEGACY_DEVICE_WITHOUT_SNAPSHOT")]
+    [InlineData("within", "ELIGIBLE", "WITHIN_REPLACEMENT_PERIOD")]   // N
+    [InlineData("at_end", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_EXPIRED")]   // B
+    [InlineData("before_start", "NOT_ELIGIBLE", "REPLACEMENT_PERIOD_NOT_STARTED")]   // B
+    [InlineData("no_duration", "NOT_ELIGIBLE", "NO_REPLACEMENT_ENTITLEMENT")]   // A
+    [InlineData("fault_not_eligible", "NOT_ELIGIBLE", "FAULT_NOT_REPLACEMENT_ELIGIBLE")]   // A
+    [InlineData("not_product_defect", "NOT_ELIGIBLE", "NOT_PRODUCT_DEFECT")]   // A
+    [InlineData("no_visit_evidence", "REQUIRES_REVIEW", "REQUIRED_EVIDENCE_MISSING")]   // A
+    [InlineData("legacy_no_snapshot", "REQUIRES_REVIEW", "LEGACY_DEVICE_WITHOUT_SNAPSHOT")]   // A
     public void Free_replacement_is_decided_automatically_by_the_agreed_period_fault_and_evidence(string scenario, string expected, string reason)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
