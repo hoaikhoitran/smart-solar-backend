@@ -79,7 +79,8 @@ public sealed class SelectedSimulationConfiguration : IEntityTypeConfiguration<S
         builder.Property(x => x.SelectedByUserId).HasColumnName("selected_by_user_id").IsRequired();
         builder.Property(x => x.SelectedAt).HasColumnName("selected_at").IsRequired();
         builder.Property(x => x.PreSurveyGeometryVersion).HasColumnName("pre_survey_geometry_version").IsRequired();
-        builder.Property(x => x.AlgorithmVersion).HasColumnName("algorithm_version").HasMaxLength(30).IsRequired();
+        // Composite version string (layout + shading + regional baseline), e.g. AlgorithmVersions.Current: 40 characters today, headroom for future bumps.
+        builder.Property(x => x.AlgorithmVersion).HasColumnName("algorithm_version").HasMaxLength(64).IsRequired();
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(30).IsRequired();
         builder.Property(x => x.EnergyStatus).HasColumnName("energy_status").HasMaxLength(30).IsRequired();
         builder.Property(x => x.MountingType).HasColumnName("mounting_type").HasMaxLength(30).IsRequired();
