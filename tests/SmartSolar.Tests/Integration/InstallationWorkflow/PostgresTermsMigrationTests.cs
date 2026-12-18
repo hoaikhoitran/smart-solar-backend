@@ -32,8 +32,7 @@ public sealed class PostgresTermsMigrationTests
             var flow = await PaymentPlanFlow.AgreedAsync(ctx);
             var quotationId = flow.Cart.Quotation.QuotationId;
             await using var db = database.NewContext();
-            Assert.Equal(Migration, (await db.Database.GetAppliedMigrationsAsync()).Last());
-            Assert.Equal(PostgresTestDatabase.LatestMigration, Migration);
+            Assert.Contains(Migration, await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(("text", "text"), (await ColumnTypeAsync(db, "quotation"), await ColumnTypeAsync(db, "customer_contract")));
 
             // 12,000+ characters of quotation terms and 20,000+ characters of contract text: stored and read back exactly.
@@ -58,6 +57,7 @@ public sealed class PostgresTermsMigrationTests
             Assert.Contains("customer_contract.terms holds texts longer than 8000 characters", refused?.ToString());
             await using (var after = database.NewContext())
             {
+                // Later migrations were stepped down first (each in its own transaction); the refusal stops at this one.
                 Assert.Equal(Migration, (await after.Database.GetAppliedMigrationsAsync()).Last());
                 Assert.Equal(contractLong, (await after.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == flow.ContractId)).Terms);
             }

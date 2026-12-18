@@ -9419,8 +9419,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("AlgorithmVersion")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
                         .HasColumnName("algorithm_version");
 
                     b.Property<decimal?>("AnnualEnergyKwh")
