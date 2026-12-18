@@ -316,7 +316,7 @@ public static class WarrantyEligibilityEngine
         return claim.Status switch
         {
             "APPROVED" => new WarrantyCandidate(type, EligibilityResults.Eligible, null, null, null, null, null, null, null, null, null,
-                [EligibilityReasons.DisasterClaimApproved], $"The {claim.DisasterType} claim is approved: the repair cost is partly supported within the term's incident and term limits.",
+                [EligibilityReasons.DisasterClaimApproved], $"The {claim.DisasterType} claim is approved: the repair cost is partly supported within the term's incident and term limits (never the purchase of new replacement equipment).",
                 [], ["coverage of this equipment by the claim's term (checked when the coverage is applied)"], null, null, claim.ClaimId),
             "SUBMITTED" or "RECONSIDERATION_REQUESTED" => new WarrantyCandidate(type, EligibilityResults.RequiresReview, null, null, null, null, null, null, null, null, null,
                 [EligibilityReasons.DisasterClaimPending], "The disaster-protection claim is evaluated automatically once the visit evidence (photos) of the damage is added.", [],

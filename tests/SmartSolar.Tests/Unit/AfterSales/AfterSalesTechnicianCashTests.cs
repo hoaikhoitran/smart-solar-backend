@@ -128,7 +128,8 @@ public sealed class AfterSalesTechnicianCashTests
         // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await storm.InspectedAsync(hs, fault.RequestId, storm.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await storm.DecideAsync(hs, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
-        var panel = await CatalogAsync(storm, "PNL-FULL", ProductTypes.SolarPanel, 2_000_000m);
+        // A repair material (2026-12-18: a whole device is new equipment, never part of a disaster-supported repair).
+        var panel = await CatalogAsync(storm, "JBX-FULL", "JUNCTION_BOX", 2_000_000m);
         var issued = await storm.Quotations().IssueByTechnicianAsync(hs.TechnicianId, fault.RequestId, new TechnicianQuotationInput([Line(items[0], (panel.Id, 2))], null, null), None);
         var q = Assert.Single(issued.Value!.Quotations);
         Assert.Equal((4_000_000m, 0m), (q.DisasterSupportAmount, q.CustomerAmount));
@@ -183,7 +184,8 @@ public sealed class AfterSalesTechnicianCashTests
         // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
-        var panel = await CatalogAsync(ctx, "PNL-REPL", ProductTypes.SolarPanel, 2_000_000m);
+        // A repair material (2026-12-18: a whole device is new equipment, never part of a disaster-supported repair).
+        var panel = await CatalogAsync(ctx, "JBX-REPAIR", "JUNCTION_BOX", 2_000_000m);
         var q = Assert.Single((await ctx.Quotations().IssueByTechnicianAsync(h.TechnicianId, fault.RequestId,
             new TechnicianQuotationInput([Line(items[0], (panel.Id, 2))], null, null), None)).Value!.Quotations);
         Assert.Equal((2_800_000m, 1_200_000m), (q.DisasterSupportAmount, q.CustomerAmount));
@@ -205,7 +207,8 @@ public sealed class AfterSalesTechnicianCashTests
         Assert.Equal(ClaimStatuses.NotEligible, fault.Claim!.Status);
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), Item("Panel"));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.Chargeable));
-        var panel = await CatalogAsync(ctx, "PNL-PAID", ProductTypes.SolarPanel, 2_000_000m);
+        // A repair material (2026-12-18: a whole device is never sold in an after-sales quotation).
+        var panel = await CatalogAsync(ctx, "JBX-PAID", "JUNCTION_BOX", 2_000_000m);
         var q = Assert.Single((await ctx.Quotations().IssueByTechnicianAsync(h.TechnicianId, fault.RequestId,
             new TechnicianQuotationInput([Line(items[0], (panel.Id, 1))], null, null), None)).Value!.Quotations);
         Assert.Equal((0m, 2_000_000m), (q.DisasterSupportAmount, q.CustomerAmount));

@@ -8,7 +8,10 @@ namespace SmartSolar.Modules.AfterSales;
 public sealed record QuotationComponentInput(Guid ProductId, decimal Quantity);
 
 /// <summary>A chargeable / disaster-protected item of the diagnosis with the catalog products and labor the repair needs.</summary>
-/// <summary>A technician-priced component outside the catalog (2026-12-10): name, quantity, whole-VND unit price and PARTS, LABOR or TRANSPORT (Business V3).</summary>
+/// <summary>
+/// A technician-priced component outside the catalog (2026-12-10): name, quantity, whole-VND unit price and LABOR or TRANSPORT. 2026-12-18: PARTS is refused —
+/// a physical part is always a catalog product, classified by its product type (a whole device is never sold as a part).
+/// </summary>
 public sealed record CustomComponentInput(string? Name, decimal Quantity, decimal UnitPrice, string? Kind);
 
 public sealed record TechnicianQuotationLineInput(Guid ItemId, IReadOnlyList<QuotationComponentInput> Components, string? Description,
@@ -63,7 +66,10 @@ public sealed partial class ServiceQuotationHandlers
                 if (c.Quantity <= 0 || c.Quantity > MaxQuantity) return Invalid("customComponents", $"Quantity must be above 0 and at most {MaxQuantity:0}.");
                 if (c.UnitPrice <= 0 || decimal.Truncate(c.UnitPrice) != c.UnitPrice || c.UnitPrice > QuotationPricing.MaxAmount)
                     return Invalid("customComponents", "The unit price must be a positive whole VND amount within the supported range.");
-                if (c.Kind?.Trim().ToUpperInvariant() is not ("PARTS" or "LABOR" or "TRANSPORT")) return Invalid("customComponents", "Kind must be PARTS, LABOR or TRANSPORT.");
+                // 2026-12-18: a physical part is always a catalog product, classified by its product type (a whole device is refused, its price never
+                // subsidized); a custom component has no classification, so it is a service only.
+                if (c.Kind?.Trim().ToUpperInvariant() is not ("LABOR" or "TRANSPORT"))
+                    return Invalid("customComponents", "A custom component is LABOR or TRANSPORT; physical parts are chosen from the catalog (components).");
             }
             if (line.Components.Any(c => c.ProductId == Guid.Empty || c.Quantity <= 0 || c.Quantity > MaxQuantity))
                 return Invalid("lines", $"Each product needs an id and a quantity above 0 and at most {MaxQuantity:0}.");

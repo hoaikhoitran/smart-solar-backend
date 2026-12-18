@@ -64,7 +64,7 @@ public sealed class PostgresAfterSalesConcurrencyTests
         }
 
         var results = await RaceAsync(database, 2, (db, i) => ctx.Quotations(db).IssueAsync(h.SalesId, requests[i].Request,
-            new IssueQuotationInput([new QuotationLineInput(requests[i].Item, null, 9_000_000, 1_000_000)], null, null), None));
+            new IssueQuotationInput([new QuotationLineInput(requests[i].Item, null, 0, 10_000_000)], null, null), None));
 
         Assert.Contains(results, r => r.Succeeded);
         Assert.All(results.Where(r => !r.Succeeded), r => Assert.Equal(AfterSalesErrorCodes.StaleRevision, r.ErrorCode));

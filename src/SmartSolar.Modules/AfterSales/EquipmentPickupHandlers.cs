@@ -405,7 +405,9 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                 return NotFound(AfterSalesErrorCodes.PickupItemNotFound, "Pickup item was not found.");
             var installation = await data.GetInstallationAsync(request.ProjectId, token);
             if (installation is null) return Bad("The request has no installation.");
-            if ((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.SurveyRequestStatus is not ("Cancelled" or "Closed")) is { } open)
+            // One open purchase per device, whatever its origin (this pickup, or opened on site during another visit — 2026-12-18).
+            if (((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.IsOpen)
+                 ?? (await data.ListReplacementPurchasesForAssetsAsync([item.AssetId], token)).FirstOrDefault(p => p.IsOpen)) is { } open)
             {
                 view = new ReplacementPurchaseView(open.SurveyRequestId, open.AppointmentId ?? Guid.Empty, false, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber,
                     installation.ContractId, request.PropertySiteId);
@@ -423,28 +425,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     "A replacement of this device was already agreed and paid in the previous replacement flow: it is completed there, not sold again.");
 
             var now = time.GetUtcNow();
-            var surveyRequest = new PreSurvey.Entities.SurveyRequest
-            {
-                Id = Guid.NewGuid(), PreSurveyId = null, PropertySiteId = request.PropertySiteId, Source = PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase,
-                Status = PreSurvey.Enums.SurveyRequestStatus.Scheduled, SubmittedAt = now, AssignedAt = now, ScheduledAt = now,
-                OriginServiceRequestId = request.Id, OriginPickupItemId = item.Id,
-            };
-            data.Add(surveyRequest);
-            await data.SaveChangesAsync(token);   // the open-purchase unique index decides a concurrent second request before the appointment is written
-            var appointment = new Scheduling.Entities.TechnicianAppointment
-            {
-                Id = Guid.NewGuid(), AppointmentType = Scheduling.Constants.AppointmentTypes.PreSurvey, SurveyRequestId = surveyRequest.Id,
-                PropertySiteId = request.PropertySiteId, OperationalZoneId = installation.OperationalZoneId, StartsAt = now, EndsAt = now.AddMinutes(ReplacementSurveyMinutes),
-                ReservedTechnicianUserId = technicianUserId, AssignedTechnicianUserId = technicianUserId, Status = Scheduling.Constants.AppointmentStatuses.Accepted,
-                AssignmentSource = Scheduling.Constants.AssignmentSources.SelfAccepted, CustomerNote = Text.Trim($"Mua thiết bị thay thế cho {item.OriginalSerialNumber} ({request.RequestNumber})", 1000),
-                BookedByUserId = technicianUserId, BookedAt = now, AcceptedAt = now, AssignedAt = now, CreatedAt = now, UpdatedAt = now,
-            };
-            data.Add(appointment);
-            Touch(request, now);
-            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
-                $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber} — new purchase survey request {surveyRequest.Id} (new contract; original contract {installation.ContractId} unchanged)", now);
-            AfterSalesHistory.Record(data, EventSubjects.Asset, item.AssetId, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
-                $"survey request {surveyRequest.Id} (paid replacement under a new contract)", now);
+            var (surveyRequest, appointment) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, item.AssetId,
+                item.OriginalSerialNumber, item.ServiceItemId, item.Id, receipt.ReceiptNumber, now, token);
             view = new ReplacementPurchaseView(surveyRequest.Id, appointment.Id, true, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber, installation.ContractId,
                 request.PropertySiteId);
             return OperationResult<bool>.Ok(true);
@@ -455,9 +437,6 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             return await StartReplacementPurchaseAsync(technicianUserId, visitId, pickupItemId, cancellationToken);
         return result.As<ReplacementPurchaseView>();
     }
-
-    /// <summary>Length of the on-site survey appointment opened during the return visit (the survey itself ends when the technician completes it).</summary>
-    private const int ReplacementSurveyMinutes = 60;
 
     // ================================================================== customer
 

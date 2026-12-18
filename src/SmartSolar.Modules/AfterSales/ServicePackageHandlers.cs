@@ -332,7 +332,8 @@ public sealed class ServicePackageHandlers(
             input.Kind == ServicePackageKinds.DisasterProtection;
 
         package.Name = Text.Trim(input.Name, 150)!;
-        package.Description = Text.Trim(input.Description, 2000);
+        // 2026-12-18: a disaster package always states that it supports repair costs only (never new replacement equipment).
+        package.Description = DisasterProtectionTerms.WithDisclosure(input.Kind ?? package.Kind, Text.Trim(input.Description, 2000));
         package.Price = input.Price;
         package.DurationMonths = input.DurationMonths;
 

@@ -30,6 +30,32 @@ public static class ServicePackageKindNames
     public const string DisasterProtection = "DISASTER_PROTECTION";
 }
 
+/// <summary>
+/// The disaster-protection benefit disclosure (2026-12-18): repair costs only, never new replacement equipment. Written into contracts generated from now on;
+/// a contract already signed keeps its frozen terms.
+/// </summary>
+public static class DisasterProtectionDisclosure
+{
+    public const string ReplacementExclusion = "Gói không hỗ trợ chi phí mua thiết bị mới để thay thế.";
+
+    public const string Text =
+        "Gói bảo vệ thiên tai hỗ trợ chi phí sửa chữa thiết bị bị hư hỏng do thiên tai trong phạm vi quyền lợi đã đăng ký. " + ReplacementExclusion;
+
+    /// <summary>
+    /// A package description with the disclosure appended once (DISASTER_PROTECTION only), within <paramref name="max"/> characters: the disclosure is never
+    /// cut, the free text gives way. A description that already states the exclusion is kept as written.
+    /// </summary>
+    public static string? WithDisclosure(string? kind, string? description, int max = 2000)
+    {
+        if (kind != ServicePackageKindNames.DisasterProtection) return description;
+        var text = description?.Trim();
+        if (string.IsNullOrEmpty(text)) return Text;
+        if (text.Contains(ReplacementExclusion, StringComparison.Ordinal)) return text;
+        const string suffix = " " + Text;
+        return text.Length + suffix.Length <= max ? text + suffix : text[..Math.Max(0, max - suffix.Length)].TrimEnd() + suffix;
+    }
+}
+
 /// <summary>How much of one installment pays the installation and each kind of bundled package (Σ = <see cref="Amount"/>).</summary>
 public sealed record InstallmentAllocation(int Sequence, decimal Amount, decimal Installation, decimal MaintenancePackages, decimal DisasterPackages);
 
@@ -208,6 +234,7 @@ public static class PaymentPlanCalculator
                + items + "\n"
                + "8. Gói dịch vụ được thanh toán trong chính hai đợt nêu tại mục 2–3 (không có khoản thu riêng). Gói chỉ có hiệu lực sau khi hợp đồng được thanh toán đủ, "
                + "công trình đã bàn giao và số tấm pin thực tế lắp đặt đã được đối chiếu; thời hạn bắt đầu không sớm hơn thời điểm muộn hơn giữa ngày thanh toán đủ và ngày bàn giao; "
-               + "gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định. Giá gói là giá bán cuối cùng theo danh mục.";
+               + "gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định. Giá gói là giá bán cuối cùng theo danh mục."
+               + (packages.Any(p => p.Kind == ServicePackageKindNames.DisasterProtection) ? " " + DisasterProtectionDisclosure.Text : "");
     }
 }

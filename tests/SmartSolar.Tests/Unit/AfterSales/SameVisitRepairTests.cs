@@ -37,7 +37,7 @@ public sealed class SameVisitRepairTests
         var (requestId, visitId, itemId) = await WaitingOnSiteAsync(ctx, h);
         await ctx.DecideAsync(h, requestId, (itemId, ItemCoverages.Chargeable));
         await ctx.ClaimQuotationTaskAsync(h, requestId);
-        var quotation = await ctx.IssueAsync(h, requestId, new QuotationLineInput(itemId, null, 300_000, 100_000));
+        var quotation = await ctx.IssueAsync(h, requestId, new QuotationLineInput(itemId, null, 0, 400_000));
 
         // Before payment the technician may not continue.
         Assert.Equal(AfterSalesErrorCodes.PaymentRequired, (await ctx.Technician().ContinueWithRepairAsync(h.TechnicianId, visitId, 60, true, None)).ErrorCode);

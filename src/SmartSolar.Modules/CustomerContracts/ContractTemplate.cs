@@ -82,7 +82,8 @@ public static class ContractTemplate
                 L($"– {PackageName(p.Kind)} \"{p.PackageName}\": {Money(p.UnitPrice)}/tấm pin × {p.Quantity} tấm = {Money(p.TotalAmount)}, thời hạn {p.DurationMonths} tháng.");
             L("3.4. Gói dịch vụ được thanh toán trong hai đợt tại Điều 4 (không có khoản thu riêng) và chỉ có hiệu lực sau khi hợp đồng được thanh toán đủ, "
               + "công trình đã được bàn giao và số tấm pin thực tế lắp đặt đã được đối chiếu. Thời hạn của gói bắt đầu không sớm hơn thời điểm muộn hơn giữa "
-              + "ngày thanh toán đủ và ngày bàn giao; gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định của gói. Giá gói là giá bán cuối cùng theo danh mục.");
+              + "ngày thanh toán đủ và ngày bàn giao; gói bảo vệ thiên tai áp dụng thời gian chờ theo quy định của gói. Giá gói là giá bán cuối cùng theo danh mục."
+              + (packages.Any(p => p.Kind == ServicePackageKindNames.DisasterProtection) ? " " + DisasterProtectionDisclosure.Text : ""));
         }
 
         Article(4);

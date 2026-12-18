@@ -137,7 +137,8 @@ public sealed partial class QuotationHandlers
     {
         target.PackageId = package.PackageId;
         target.PackageName = package.Name;
-        target.Description = package.Description;
+        // 2026-12-18: the snapshot of a disaster package states the repair-only benefit (an issued / signed snapshot is never rewritten).
+        target.Description = CustomerContracts.DisasterProtectionDisclosure.WithDisclosure(target.Kind, package.Description);
         target.ImageUrl = package.ImageUrl;
         target.PricingUnit = package.PricingUnit;
         target.UnitPrice = package.Price;

@@ -97,6 +97,7 @@ public sealed partial class InstallationHandlers
                 }
                 Event(projectId, InstallationEventTypes.CustomerAccepted, customerUserId, from, p.Status,
                     Trim($"round {pending.Round}: accepted by the customer" + (reason is null ? "" : $"; {reason}"), 500), now);
+                await FinalizeReplacementPurchaseAsync(p, customerUserId, now, token);
                 // 30/70 plan: the official acceptance time opens the balance (same transaction; refused → nothing is recorded).
                 if (acceptanceHook is not null && await acceptanceHook.CustomerAcceptedAsync(p.ContractId, customerUserId, now, token) is { } refused)
                     return Fail(InstallationErrorCodes.InvalidState, refused);
@@ -116,5 +117,28 @@ public sealed partial class InstallationHandlers
         return result.Succeeded
             ? OperationResult<InstallationCustomerView>.Ok(await CustomerViewAsync(projectId, cancellationToken))
             : result.As<InstallationCustomerView>();
+    }
+
+    /// <summary>
+    /// A replacement purchase (REPLACEMENT_PURCHASE survey request, 2026-12-18) is finalized by the customer's acceptance of its new installation, in the same
+    /// transaction: the original device (still ACTIVE on the original contract) becomes REPLACED — kept as history with its serial, warranty, damaged condition
+    /// and service records. Its warranty and protection packages are never moved to the new device (registered under the new contract with its own
+    /// warranty). A device that is no longer ACTIVE is left unchanged.
+    /// </summary>
+    private async Task FinalizeReplacementPurchaseAsync(InstallationProject project, Guid customerUserId, DateTimeOffset now, CancellationToken token)
+    {
+        if (await unitOfWork.GetReplacementPurchaseOriginAssetAsync(project.SurveyRequestId, token) is not { } originalId) return;
+        var original = await unitOfWork.FindAssetAsync(originalId, true, token);
+        if (original is null || original.Status != InstalledAssetStatuses.Active) return;
+        original.Status = InstalledAssetStatuses.Replaced;
+        var installed = (await unitOfWork.GetAssetsAsync(project.Id, token)).Where(a => a.AssetType == original.AssetType)
+            .Select(a => a.SerialNumber ?? $"{a.Quantity} × {a.Model}").ToList();
+        unitOfWork.Add(new AfterSales.AfterSalesEvent
+        {
+            Id = Guid.NewGuid(), SubjectType = AfterSales.EventSubjects.Asset, SubjectId = original.Id, EventType = "REPLACED_BY_PURCHASE", ActorUserId = customerUserId,
+            Detail = Trim($"{original.SerialNumber} replaced by the purchase accepted on contract {project.ContractId} (project {project.Id}, survey request "
+                          + $"{project.SurveyRequestId}): new {original.AssetType} {string.Join(", ", installed)}", 2000),
+            CreatedAt = now,
+        });
     }
 }

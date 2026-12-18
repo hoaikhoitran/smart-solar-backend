@@ -137,6 +137,12 @@ public interface IInstallationUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     Task<InstalledAsset?> FindAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The original device a REPLACEMENT_PURCHASE survey request replaces (2026-12-18; null for every other source): finalized as REPLACED when the purchase's
+    /// installation is accepted by the customer.
+    /// </summary>
+    Task<Guid?> GetReplacementPurchaseOriginAssetAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// True when anything refers to the asset: a coverage allocation, a service request (suspected asset), a service item, or another asset's
     /// replacement lineage. Such a row is history of a later process and is never corrected or removed by the installation.
     /// </summary>

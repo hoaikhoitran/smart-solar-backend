@@ -130,8 +130,8 @@ public sealed class FaultRequestTests
         var items = await ctx.InspectedAsync(h, request.RequestId, Later(3), Item("Cable"), Item("Breaker"));
         await ctx.DecideAsync(h, request.RequestId, (items[0], ItemCoverages.Chargeable), (items[1], ItemCoverages.Chargeable));
 
-        var line1 = new QuotationLineInput(items[0], null, 300_000, 200_000);
-        var line2 = new QuotationLineInput(items[1], null, 400_000, 100_000);
+        var line1 = new QuotationLineInput(items[0], null, 0, 200_000, 300_000);   // Sales prices labor and transport only (2026-12-18)
+        var line2 = new QuotationLineInput(items[1], null, 0, 100_000, 400_000);
         Assert.Equal(CommonErrorCodes.Forbidden, (await ctx.Quotations().IssueAsync(h.SalesId, request.RequestId, new IssueQuotationInput([line1, line2], null, null), None)).ErrorCode);
         await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
         // The customer accepts the whole chargeable part: every item must be priced exactly once.
@@ -183,7 +183,7 @@ public sealed class FaultRequestTests
         var items = await ctx.InspectedAsync(h, request.RequestId, Later(3), Item("Cable"));
         await ctx.DecideAsync(h, request.RequestId, (items[0], ItemCoverages.Chargeable));
         await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
-        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 100_000, 0));
+        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 0, 100_000));
         Assert.Equal(ctx.Clock.GetUtcNow().AddDays(7), quotation.ExpiresAt);
 
         ctx.Clock.Now = quotation.ExpiresAt.ToUniversalTime().AddMinutes(1);
@@ -204,7 +204,7 @@ public sealed class FaultRequestTests
         var items = await ctx.InspectedAsync(h, request.RequestId, Later(3), Item("Cable"));
         await ctx.DecideAsync(h, request.RequestId, (items[0], ItemCoverages.Chargeable));
         await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
-        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 100_000, 0));
+        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 0, 100_000));
 
         var rejected = (await ctx.Quotations().RejectAsync(h.CustomerId, quotation.QuotationId, "Too expensive", None)).Value!;
         Assert.Equal(ServiceRequestStatuses.Cancelled, rejected.Status);
@@ -221,7 +221,7 @@ public sealed class FaultRequestTests
         var items = await ctx.InspectedAsync(h, request.RequestId, Later(3), Item("Cable"));
         await ctx.DecideAsync(h, request.RequestId, (items[0], ItemCoverages.Chargeable));
         await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
-        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 100_000, 0));
+        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(items[0], null, 0, 100_000));
         Assert.True((await ctx.Quotations().AcceptAsync(h.CustomerId, quotation.QuotationId, None)).Succeeded);
         await ctx.PayAsync((await ctx.Quotations().CheckoutAsync(h.CustomerId, quotation.QuotationId, None)).Value!);
         var repair = await ctx.VisitStartedAsync(h, request.RequestId, Later(6));
@@ -257,7 +257,7 @@ public sealed class FaultRequestTests
         var items = await ctx.InspectedAsync(h, paid.RequestId, Later(3), Item("Breaker"));
         await ctx.DecideAsync(h, paid.RequestId, (items[0], ItemCoverages.Chargeable));
         await ctx.ClaimQuotationTaskAsync(h, paid.RequestId);
-        var quotation = await ctx.IssueAsync(h, paid.RequestId, new QuotationLineInput(items[0], null, 500_000, 0));
+        var quotation = await ctx.IssueAsync(h, paid.RequestId, new QuotationLineInput(items[0], null, 0, 500_000));
         Assert.True((await ctx.Quotations().AcceptAsync(h.CustomerId, quotation.QuotationId, None)).Succeeded);
         await ctx.PayAsync((await ctx.Quotations().CheckoutAsync(h.CustomerId, quotation.QuotationId, None)).Value!);
 
@@ -293,7 +293,7 @@ public sealed class FaultRequestTests
             inspectionRequired: false)).Value!;
         await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
         // Legacy Sales-priced mode (inspectionRequired: false, explicit since 2026-11-18): no diagnosed items, free-text quotation lines.
-        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(null, "Yearly clean of 12 panels", 300_000, 0));
+        var quotation = await ctx.IssueAsync(h, request.RequestId, new QuotationLineInput(null, "Yearly clean of 12 panels", 0, 300_000));
         Assert.True((await ctx.Quotations().AcceptAsync(h.CustomerId, quotation.QuotationId, None)).Succeeded);
         await ctx.PayAsync((await ctx.Quotations().CheckoutAsync(h.CustomerId, quotation.QuotationId, None)).Value!);
 

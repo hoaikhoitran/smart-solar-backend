@@ -7635,9 +7635,17 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(30)")
                         .HasColumnName("contact_phone");
 
+                    b.Property<Guid?>("OriginAssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("origin_asset_id");
+
                     b.Property<Guid?>("OriginPickupItemId")
                         .HasColumnType("uuid")
                         .HasColumnName("origin_pickup_item_id");
+
+                    b.Property<Guid?>("OriginServiceItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("origin_service_item_id");
 
                     b.Property<Guid?>("OriginServiceRequestId")
                         .HasColumnType("uuid")
@@ -7690,6 +7698,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasIndex("AssignedSaleId", "Status")
                         .HasDatabaseName("ix_survey_request_assigned_sale_status");
 
+                    b.HasIndex(new[] { "OriginServiceItemId" }, "ix_survey_request_origin_service_item");
+
                     b.HasIndex(new[] { "PropertySiteId" }, "ix_survey_request_property_site");
 
                     b.HasIndex(new[] { "PropertySiteId" }, "ux_survey_request_one_open_direct_booking")
@@ -7700,6 +7710,10 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasFilter("origin_pickup_item_id IS NOT NULL AND status NOT IN ('Cancelled', 'Closed')");
 
+                    b.HasIndex(new[] { "OriginAssetId" }, "ux_survey_request_open_replacement_purchase_asset")
+                        .IsUnique()
+                        .HasFilter("origin_asset_id IS NOT NULL AND status NOT IN ('Cancelled', 'Closed')");
+
                     b.ToTable("survey_request", null, t =>
                         {
                             t.HasCheckConstraint("ck_survey_request_closed_fields", "status <> 'Closed' OR (closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL AND closure_reason_code IS NOT NULL)");
@@ -7708,7 +7722,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_survey_request_closure_terminal", "closed_at IS NULL OR status IN ('Cancelled', 'Closed')");
 
-                            t.HasCheckConstraint("ck_survey_request_replacement_origin", "(source = 'REPLACEMENT_PURCHASE') = (origin_pickup_item_id IS NOT NULL AND origin_service_request_id IS NOT NULL)");
+                            t.HasCheckConstraint("ck_survey_request_replacement_origin", "(source = 'REPLACEMENT_PURCHASE') = (origin_service_request_id IS NOT NULL AND origin_asset_id IS NOT NULL) AND (source = 'REPLACEMENT_PURCHASE' OR (origin_pickup_item_id IS NULL AND origin_asset_id IS NULL AND origin_service_item_id IS NULL))");
 
                             t.HasCheckConstraint("ck_survey_request_source", "source IN ('PRE_SURVEY', 'DIRECT_BOOKING', 'REPLACEMENT_PURCHASE')");
 
@@ -11881,11 +11895,23 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_survey_request_closed_by");
 
+                    b.HasOne("SmartSolar.Modules.Installations.InstalledAsset", null)
+                        .WithMany()
+                        .HasForeignKey("OriginAssetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_survey_request_origin_asset");
+
                     b.HasOne("SmartSolar.Modules.AfterSales.EquipmentPickupItem", null)
                         .WithMany()
                         .HasForeignKey("OriginPickupItemId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_survey_request_origin_pickup_item");
+
+                    b.HasOne("SmartSolar.Modules.AfterSales.ServiceItem", null)
+                        .WithMany()
+                        .HasForeignKey("OriginServiceItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_survey_request_origin_service_item");
 
                     b.HasOne("SmartSolar.Modules.AfterSales.ServiceRequest", null)
                         .WithMany()

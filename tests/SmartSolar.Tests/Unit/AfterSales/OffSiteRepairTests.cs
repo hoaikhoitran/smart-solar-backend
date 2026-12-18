@@ -39,7 +39,7 @@ public sealed class OffSiteRepairTests
         if (ItemCoverages.NeedsQuotation(coverage))
         {
             await ctx.ClaimQuotationTaskAsync(h, request.RequestId);
-            var quotation = await ctx.IssueAsync(h, request.RequestId, items.Select(i => new QuotationLineInput(i, null, 500_000, 200_000)).ToArray());
+            var quotation = await ctx.IssueAsync(h, request.RequestId, items.Select(i => new QuotationLineInput(i, null, 0, 700_000)).ToArray());
             Assert.True((await ctx.Quotations().AcceptAsync(h.CustomerId, quotation.QuotationId, None)).Succeeded);
             await ctx.PayAsync((await ctx.Quotations().CheckoutAsync(h.CustomerId, quotation.QuotationId, None)).Value!);
         }

@@ -88,7 +88,23 @@ public sealed record ServiceRequestSummary(Guid RequestId, string RequestNumber,
 public sealed record AssetView(Guid AssetId, string AssetType, string Manufacturer, string Model, string? SerialNumber, string? PositionCode, string Status,
     Guid? ReplacesAssetId, Guid? ServiceRequestId, string? Specifications, int? WarrantyMonths = null, string? WarrantySource = null,
     DateTimeOffset? WarrantyStartsAt = null, DateTimeOffset? WarrantyEndsAt = null, int Quantity = 1, string? OffSiteStatus = null, string? OffSiteLabel = null,
-    DateTimeOffset? NonOperationalSince = null, string? NonOperationalReason = null);
+    DateTimeOffset? NonOperationalSince = null, string? NonOperationalReason = null, Guid? ReplacedByAssetId = null,
+    AssetReplacementPurchaseView? ReplacementPurchase = null);
+
+/// <summary>
+/// The latest paid replacement purchase (REPLACEMENT_PURCHASE survey request) opened for a device, whatever its origin (2026-12-18): ON_SITE (damaged device
+/// found during a visit, <see cref="OriginPickupItemId"/> null) or OFF_SITE (unrepaired device returned from the workshop). <see cref="IsOpen"/>: still in
+/// progress; a CLOSED purchase whose contract was signed and installed replaced the device (<see cref="AssetView.ReplacedByAssetId"/>).
+/// </summary>
+public sealed record AssetReplacementPurchaseView(Guid SurveyRequestId, string Origin, string Status, bool IsOpen, Guid OriginServiceRequestId,
+    Guid? OriginPickupItemId, Guid? OriginServiceItemId, Guid? AppointmentId, string? AppointmentStatus, Guid? QuotationId, string? QuotationStatus,
+    Guid? ContractId, string? ContractNumber, string? ContractStatus, DateTimeOffset OpenedAt);
+
+public static class ReplacementPurchaseOrigins
+{
+    public const string OnSite = "ON_SITE";
+    public const string OffSite = "OFF_SITE";
+}
 
 /// <summary>Customer view of one installation's after-sales coverage. <see cref="WarrantyStatus"/> is one of <see cref="InstallationWarrantyStatuses"/>.</summary>
 public sealed record WarrantyView(Guid ProjectId, DateTimeOffset? HandoverAt, int? WarrantyMonths, DateTimeOffset? WarrantyEndsAt, bool UnderWarranty,
@@ -229,7 +245,7 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
         var openVisit = visits.Values.Any(v => v.Status is VisitStatuses.Scheduled or VisitStatuses.InProgress);
         // Paid replacement purchases (new contracts) opened from these devices: the latest one per device (traceability to the new Flow 2 lifecycle).
         var purchases = (await data.ListReplacementPurchasesAsync(items.SelectMany(g => g).Select(i => i.Id).ToList(), token))
-            .GroupBy(p => p.PickupItemId).ToDictionary(g => g.Key, g => g.First());
+            .Where(p => p.PickupItemId is not null).GroupBy(p => p.PickupItemId!.Value).ToDictionary(g => g.Key, g => g.First());
         var technicians = receipts.Select(x => visits.TryGetValue(x.VisitId, out var v) ? v.TechnicianUserId : null).OfType<Guid>().Distinct().ToList();
         var names = await data.GetUserNamesAsync(technicians, token);
         var address = await data.GetSiteAddressAsync(r.PropertySiteId, token);
@@ -296,11 +312,24 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             ? OffSiteLabels.IsWarranty(coverage) ? OffSiteLabels.UnderWarranty : OffSiteLabels.UnderRepair
             : null;
 
-    /// <summary>The assets with their off-site state (UNDER_REPAIR and its label) when a confirmed pickup holds them.</summary>
+    /// <summary>
+    /// The assets with their off-site state (UNDER_REPAIR and its label) when a confirmed pickup holds them, the device that replaced them and their latest
+    /// replacement purchase (on-site or off-site origin, 2026-12-18).
+    /// </summary>
     public async Task<IReadOnlyList<AssetView>> AssetsWithOffSiteAsync(IReadOnlyList<InstalledAsset> assets, CancellationToken token)
     {
-        var active = await data.ListActivePickupItemsForAssetsAsync(assets.Select(a => a.Id).ToList(), token);
-        if (active.Count == 0) return assets.Select(Asset).ToList();
+        if (assets.Count == 0) return [];
+        var ids = assets.Select(a => a.Id).ToList();
+        var replacedBy = await data.GetReplacedByAsync(ids, token);
+        var purchases = (await data.ListReplacementPurchasesForAssetsAsync(ids, token)).Where(p => p.AssetId is not null)
+            .GroupBy(p => p.AssetId!.Value).ToDictionary(g => g.Key, g => PurchaseView(g.OrderByDescending(p => p.OpenedAt).First()));
+        AssetView Row(InstalledAsset a) => Asset(a) with
+        {
+            ReplacedByAssetId = replacedBy.TryGetValue(a.Id, out var by) ? by : null,
+            ReplacementPurchase = purchases.GetValueOrDefault(a.Id),
+        };
+        var active = await data.ListActivePickupItemsForAssetsAsync(ids, token);
+        if (active.Count == 0) return assets.Select(Row).ToList();
         var labels = new Dictionary<Guid, string>();
         foreach (var item in active)
         {
@@ -310,9 +339,14 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
             labels[item.AssetId] = OffSiteLabel(item.Status, receipt.Status, coverage)!;
         }
         return assets.Select(a => labels.TryGetValue(a.Id, out var label)
-            ? Asset(a) with { OffSiteStatus = PickupItemStatuses.UnderRepair, OffSiteLabel = label }
-            : Asset(a)).ToList();
+            ? Row(a) with { OffSiteStatus = PickupItemStatuses.UnderRepair, OffSiteLabel = label }
+            : Row(a)).ToList();
     }
+
+    private AssetReplacementPurchaseView PurchaseView(ReplacementPurchaseFact p)
+        => new(p.SurveyRequestId, p.PickupItemId is null ? ReplacementPurchaseOrigins.OnSite : ReplacementPurchaseOrigins.OffSite, p.SurveyRequestStatus, p.IsOpen,
+            p.ServiceRequestId, p.PickupItemId, p.ServiceItemId, p.AppointmentId, p.AppointmentStatus, p.QuotationId, p.QuotationStatus, p.ContractId,
+            p.ContractNumber, p.ContractStatus, L(p.OpenedAt));
 
     /// <summary>One list row; <paramref name="inspected"/> = the inspection is over (same rule as the detail view), so the stage is always set.</summary>
     public ServiceRequestSummary Summary(ServiceRequest r, bool inspected)
@@ -393,7 +427,7 @@ public sealed class AfterSalesViews(IAfterSalesUnitOfWork data, Scheduling.Domai
     }
 
     public static PackageView Package(ServicePackage p)
-        => new(p.Id, p.Kind, p.Name, p.Description, p.Price, p.DurationMonths, AfterSalesRules.ParseMonths(p.VisitMonths), AfterSalesRules.ParseList(p.CoveredDisasterTypes),
+        => new(p.Id, p.Kind, p.Name, DisasterProtectionTerms.WithDisclosure(p.Kind, p.Description), p.Price, p.DurationMonths, AfterSalesRules.ParseMonths(p.VisitMonths), AfterSalesRules.ParseList(p.CoveredDisasterTypes),
             p.CoveragePercent, p.PerIncidentLimit, p.TermLimit, p.IsActive, p.Revision, p.ImageUrl, p.PricingUnit);
 
     public static WarrantyOptionView Option(WarrantyOption o) => new(o.Id, o.Kind, o.Months, o.IsDefault, o.IsActive);

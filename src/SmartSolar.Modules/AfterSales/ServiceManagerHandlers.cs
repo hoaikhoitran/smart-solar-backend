@@ -325,7 +325,7 @@ public sealed class ServiceManagerHandlers(
             // Work already on site (a supplementary item found during repair) does not change the request status until the report.
             if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
                 AfterSalesWorkflow.Move(data, request, AfterSalesWorkflow.NextStatus(items), managerUserId, "coverage decided", now);
-            if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open))
+            if (items.Any(ItemCoverages.AwaitsQuotation))
                 await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, requestId, "Prepare the repair quotation.", now, token);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "COVERAGE_DECIDED", $"The diagnosis of {request.RequestNumber} was reviewed.", now, requestId);
             return OperationResult<bool>.Ok(true);

@@ -51,8 +51,17 @@ public sealed class SurveyRequest
     /// <summary>The original after-sales request (service_request) whose device could not be repaired.</summary>
     public Guid? OriginServiceRequestId { get; set; }
 
-    /// <summary>The off-site pickup item of the irreparable device (its asset stays on the original contract).</summary>
+    /// <summary>The off-site pickup item of the irreparable device (its asset stays on the original contract); null for an on-site purchase (no pickup).</summary>
     public Guid? OriginPickupItemId { get; set; }
+
+    /// <summary>
+    /// The original installed device being replaced (2026-12-18): always set on a replacement purchase (on-site or off-site origin). One open purchase per
+    /// device across both origins; it becomes REPLACED only when the new installation is accepted by the customer.
+    /// </summary>
+    public Guid? OriginAssetId { get; set; }
+
+    /// <summary>The diagnosed after-sales item (fault, entitlement) the purchase was opened for.</summary>
+    public Guid? OriginServiceItemId { get; set; }
 
     public PreSurvey? PreSurvey { get; set; }
 
