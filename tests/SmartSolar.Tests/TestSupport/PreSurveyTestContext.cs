@@ -119,7 +119,7 @@ public sealed class PreSurveyTestContext : IAsyncDisposable
         => _regionalRuntime ??= RegionalTestSupport.Runtime(SimulationOptions.RegionalBaseline);
     public SmartSolar.Modules.SolarSimulation.Regional.RegionalSolarBaselineProvider RegionalProvider
         => RegionalTestSupport.Provider(PvEnergy, Climate, RegionalCache, RegionalRuntime, Time);
-    public SolarSimulationOptions SimulationOptions { get; } = new();
+    public SolarSimulationOptions SimulationOptions { get; } = new() { RegionalBaseline = new() { SampleRecoveryDelayMilliseconds = 1 } };
     public SimulationSingleFlight SingleFlight { get; } = new();
 
     /// <summary>Controllable clock for simulation results (cache expiry, selection time).</summary>

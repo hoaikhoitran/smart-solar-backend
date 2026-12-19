@@ -17,8 +17,12 @@ public sealed class RegionalBaselineOptions
     /// <summary>Dataset directory, relative to the application base directory (or absolute).</summary>
     public string DatasetDirectory { get; set; } = "ReferenceData/RegionalBaseline/hcm-79-2025-equal-area-20km-v1";
 
-    /// <summary>Process-wide cap on concurrent PVGIS sample requests (PVGIS resets connections under heavier parallel load).</summary>
-    public int MaxConcurrentPvgisRequests { get; set; } = 4;
+    /// <summary>
+    /// Process-wide cap on concurrent PVGIS sample requests. 6 lets a flush simulation's 2 × 26 samples, with the retries the PVGIS resets require,
+    /// finish well within the provider budget (measured: about 14 s at 6 against 21–23 s at 4); about 6 requests/s, far below the documented
+    /// PVGIS limit of 30 requests/s per IP. The share of reset requests did not grow with concurrency (2, 4, 6 and 8 measured).
+    /// </summary>
+    public int MaxConcurrentPvgisRequests { get; set; } = 6;
 
     /// <summary>Process-wide cap on concurrent NASA POWER sample requests.</summary>
     public int MaxConcurrentNasaRequests { get; set; } = 3;
@@ -40,6 +44,25 @@ public sealed class RegionalBaselineOptions
     /// waiting (for example the advisor's shorter timeout) does not cancel it; its successful COMPLETE result is cached for the next caller.
     /// </summary>
     public int ComputationBudgetSeconds { get; set; } = 25;
+
+    /// <summary>
+    /// Recovery of missing samples inside one computation: when at most this many samples failed with a transient provider error
+    /// (unavailable, rate limited or an attempt timeout, never an exhausted budget), only those are requested again, one at a time, heaviest
+    /// area weight first. More transient failures means a broad outage: no recovery (nothing extra is sent to a struggling provider).
+    /// </summary>
+    public int SampleRecoveryMaxSamples { get; set; } = 5;
+
+    /// <summary>Recovery rounds after the first pass (0 turns recovery off).</summary>
+    public int SampleRecoveryRounds { get; set; } = 2;
+
+    /// <summary>Pause before the first recovery round (milliseconds); it doubles for every further round.</summary>
+    public int SampleRecoveryDelayMilliseconds { get; set; } = 1000;
+
+    /// <summary>
+    /// Recovery stops this long (milliseconds) before the computation budget ends, so the aggregate of the samples obtained so far is still
+    /// returned within the callers' budgets; a recovery request cut off by this deadline keeps the sample's earlier result.
+    /// </summary>
+    public int SampleRecoveryDeadlineMarginMilliseconds { get; set; } = 2000;
 }
 
 public enum RegionMembershipStatus
@@ -187,21 +210,26 @@ public sealed class RegionalSolarBaselineProvider(
         var cached = await TryGetAsync<RegionalPvBaseline>(key, cancellationToken);
         if (cached is not null) return new(cached, null, cached.Coverage);
 
-        return (RegionalPvResult)await SharedAsync(key, async (pv, _, budget) =>
+        return (RegionalPvResult)await SharedAsync(key, async (pv, _, budget, recovery) =>
         {
-            var results = await Task.WhenAll(dataset.Samples.Select(sample => EstimateSampleAsync(pv, sample, request, budget)));
+            var results = await FetchSamplesAsync("PVGIS", dataset.Samples, (sample, token) => EstimateSampleAsync(pv, sample, request, token), r => r.Failure,
+                budget, recovery);
             var baseline = RegionalAggregationCalculator.AggregatePv(results, ReferenceKwp, runtime.Options.MinCoveredWeightFraction, time.GetUtcNow(), out var coverage);
             if (baseline is null)
             {
-                var codes = results.Where(r => r.Failure is not null).GroupBy(r => r.Failure!.Code).Select(g => $"{g.Key}×{g.Count()}");
-                logger.LogWarning("Regional PVGIS baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered} (failures: {Failures}).",
-                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", codes));
+                logger.LogWarning("Regional PVGIS baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
+                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
+                    FailureSummary(results.Select(r => r.Failure)));
                 var timedOut = results.Any(r => r.Failure?.Code == ProviderFailureCodes.Timeout);
                 return new RegionalPvResult(null, new ProviderFailure(timedOut ? ProviderFailureCodes.Timeout : RegionalFailureCodes.CoverageInsufficient,
                     $"Only {coverage.SucceededSampleCount} of {coverage.SampleCount} regional samples ({coverage.CoveredWeightFraction:P1} of the area) returned a PVGIS estimate."),
                     coverage);
             }
-            if (baseline.Coverage.Quality == RegionalQualities.Complete) await TrySetAsync(key, baseline, budget);
+            if (baseline.Coverage.Quality == RegionalQualities.Complete) await TrySetAsync(key, baseline);
+            else
+                logger.LogWarning("Regional PVGIS baseline degraded: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
+                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
+                    FailureSummary(results.Select(r => r.Failure)));
             return new RegionalPvResult(baseline, null, baseline.Coverage);
         }, cancellationToken);
     }
@@ -217,22 +245,92 @@ public sealed class RegionalSolarBaselineProvider(
         var cached = await TryGetAsync<RegionalClimateBaseline>(key, cancellationToken);
         if (cached is not null) return new(cached, null, cached.Coverage);
 
-        return (RegionalClimateResult)await SharedAsync(key, async (_, nasa, budget) =>
+        return (RegionalClimateResult)await SharedAsync(key, async (_, nasa, budget, recovery) =>
         {
-            var results = await Task.WhenAll(dataset.Samples.Select(sample => ClimateSampleAsync(nasa, sample, budget)));
+            var results = await FetchSamplesAsync("NASA POWER", dataset.Samples, (sample, token) => ClimateSampleAsync(nasa, sample, token), r => r.Failure,
+                budget, recovery);
             var baseline = RegionalAggregationCalculator.AggregateClimate(results, runtime.Options.MinCoveredWeightFraction, time.GetUtcNow(), out var coverage);
             if (baseline is null)
             {
-                logger.LogWarning("Regional NASA POWER baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered}.",
-                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction);
+                logger.LogWarning("Regional NASA POWER baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
+                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
+                    FailureSummary(results.Select(r => r.Failure)));
                 var timedOut = results.Any(r => r.Failure?.Code == ProviderFailureCodes.Timeout);
                 return new RegionalClimateResult(null, new ProviderFailure(timedOut ? ProviderFailureCodes.Timeout : RegionalFailureCodes.CoverageInsufficient,
                     $"Only {coverage.SucceededSampleCount} of {coverage.SampleCount} regional samples returned NASA POWER climatology."), coverage);
             }
-            if (baseline.Coverage.Quality == RegionalQualities.Complete) await TrySetAsync(key, baseline, budget);
+            if (baseline.Coverage.Quality == RegionalQualities.Complete) await TrySetAsync(key, baseline);
+            else
+                logger.LogWarning("Regional NASA POWER baseline degraded: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing}.",
+                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds));
             return new RegionalClimateResult(baseline, null, baseline.Coverage);
         }, cancellationToken);
     }
+
+    /// <summary>
+    /// All samples through the provider gate, then the recovery of the few transiently missing ones (see
+    /// <see cref="RegionalBaselineOptions.SampleRecoveryMaxSamples"/>). Results stay in sample order. A succeeded sample is never requested
+    /// again (here, and across computations through the clients' per-sample cache); a missing sample is only ever a provider result or a failure,
+    /// never a substitute value. Each recovery request runs under <paramref name="recovery"/>; if that deadline cuts it off, the earlier result
+    /// stands. <paramref name="fetch"/> never throws for provider problems and reports an exhausted token as a timeout.
+    /// </summary>
+    private async Task<TResult[]> FetchSamplesAsync<TResult>(string provider, IReadOnlyList<RegionalSample> samples,
+        Func<RegionalSample, CancellationToken, Task<TResult>> fetch, Func<TResult, ProviderFailure?> failureOf, CancellationToken budget,
+        CancellationToken recovery)
+    {
+        var results = await Task.WhenAll(samples.Select(sample => fetch(sample, budget)));
+        var options = runtime.Options;
+        var delay = TimeSpan.FromMilliseconds(Math.Max(0, options.SampleRecoveryDelayMilliseconds));
+        for (var round = 1; round <= options.SampleRecoveryRounds; round++)
+        {
+            // An exhausted budget is final: its timeouts are not provider errors and there is no time left to recover.
+            if (budget.IsCancellationRequested || recovery.IsCancellationRequested) break;
+            var retryable = Enumerable.Range(0, results.Length)
+                .Where(i => failureOf(results[i]) is { } failure && IsTransient(failure))
+                .OrderByDescending(i => samples[i].Weight).ThenBy(i => samples[i].LocationId, StringComparer.Ordinal)
+                .ToList();
+            if (retryable.Count == 0) break;
+            if (retryable.Count > options.SampleRecoveryMaxSamples)
+            {
+                if (round == 1)
+                    logger.LogWarning("Regional {Provider} baseline: {Count} samples failed transiently, more than the {Max} recovered per computation; not retried.",
+                        provider, retryable.Count, options.SampleRecoveryMaxSamples);
+                break;
+            }
+
+            try
+            {
+                await Task.Delay(delay, recovery);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            var recovered = new List<string>();
+            var attempted = new List<string>();
+            foreach (var i in retryable)
+            {
+                if (recovery.IsCancellationRequested) break;
+                var attempt = await fetch(samples[i], recovery);
+                if (recovery.IsCancellationRequested) break;   // cut off by the recovery deadline: the earlier failure stands
+                attempted.Add(samples[i].LocationId);
+                results[i] = attempt;
+                if (failureOf(attempt) is null) recovered.Add(samples[i].LocationId);
+            }
+            logger.LogInformation("Regional {Provider} baseline recovery round {Round}: recovered {Recovered} of {Attempted} missing samples ({RecoveredIds}).",
+                provider, round, recovered.Count, attempted.Count, string.Join(", ", recovered));
+            delay *= 2;
+        }
+        return results;
+    }
+
+    /// <summary>Failures worth one more request: the provider was unreachable, reset the connection, throttled, or an attempt timed out.</summary>
+    private static bool IsTransient(ProviderFailure failure)
+        => failure.Code is ProviderFailureCodes.Unavailable or ProviderFailureCodes.RateLimited or ProviderFailureCodes.Timeout;
+
+    private static string FailureSummary(IEnumerable<ProviderFailure?> failures)
+        => string.Join(", ", failures.Where(f => f is not null).GroupBy(f => f!.Code).Select(g => $"{g.Key}×{g.Count()}"));
 
     private async Task<RegionalPvSampleResult> EstimateSampleAsync(IPvEnergyEstimator pv, RegionalSample sample, RegionalPvRequest request, CancellationToken cancellationToken)
     {
@@ -292,8 +390,8 @@ public sealed class RegionalSolarBaselineProvider(
     /// (<see cref="RegionalBaselineOptions.ComputationBudgetSeconds"/>), independent of every caller; the entry is removed when it finishes
     /// (so a failure is recomputed next time). A caller's cancellation only stops that caller's wait.
     /// </summary>
-    private async Task<object> SharedAsync(string key, Func<IPvEnergyEstimator, IClimateContextProvider, CancellationToken, Task<object>> compute,
-        CancellationToken cancellationToken)
+    private async Task<object> SharedAsync(string key,
+        Func<IPvEnergyEstimator, IClimateContextProvider, CancellationToken, CancellationToken, Task<object>> compute, CancellationToken cancellationToken)
     {
         Lazy<Task<object>>? candidate = null;
         // On the thread pool: the shared computation never depends on (or blocks) the first caller's synchronisation context.
@@ -301,11 +399,16 @@ public sealed class RegionalSolarBaselineProvider(
         {
             try
             {
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(runtime.Options.ComputationBudgetSeconds, 5, 120)));
-                if (scopes is null) return await compute(pvgis, climate, budget.Token).ConfigureAwait(false);
+                var span = TimeSpan.FromSeconds(Math.Clamp(runtime.Options.ComputationBudgetSeconds, 5, 120));
+                using var budget = new CancellationTokenSource(span);
+                // The recovery deadline: the same clock as the budget, ending a margin earlier.
+                using var recovery = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                var margin = TimeSpan.FromMilliseconds(Math.Clamp(runtime.Options.SampleRecoveryDeadlineMarginMilliseconds, 0, (int)span.TotalMilliseconds));
+                recovery.CancelAfter(span - margin);
+                if (scopes is null) return await compute(pvgis, climate, budget.Token, recovery.Token).ConfigureAwait(false);
                 await using var scope = scopes.CreateAsyncScope();
                 return await compute(scope.ServiceProvider.GetRequiredService<IPvEnergyEstimator>(),
-                    scope.ServiceProvider.GetRequiredService<IClimateContextProvider>(), budget.Token).ConfigureAwait(false);
+                    scope.ServiceProvider.GetRequiredService<IClimateContextProvider>(), budget.Token, recovery.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -329,13 +432,14 @@ public sealed class RegionalSolarBaselineProvider(
         }
     }
 
-    private async Task TrySetAsync<T>(string key, T value, CancellationToken cancellationToken)
+    /// <summary>Stores a COMPLETE aggregate; never with the budget token, so an expiring budget cannot discard (or cancel) a result already computed.</summary>
+    private async Task TrySetAsync<T>(string key, T value)
     {
         try
         {
-            await cache.SetAsync(key, value, TimeSpan.FromHours(Math.Max(1, runtime.Options.CacheHours)), cancellationToken);
+            await cache.SetAsync(key, value, TimeSpan.FromHours(Math.Max(1, runtime.Options.CacheHours)), CancellationToken.None);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             logger.LogWarning(ex, "Regional baseline cache write failed.");
         }

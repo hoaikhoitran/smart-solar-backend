@@ -31,6 +31,7 @@ public static class ExternalProvidersRegistration
                 "Providers:Pvgis timeouts, retries and cache duration are out of range.")
             .Validate(o => !string.IsNullOrWhiteSpace(o.Technology) && !string.IsNullOrWhiteSpace(o.ProviderVersion),
                 "Providers:Pvgis:Technology and ProviderVersion are required.")
+            .Validate(o => IsValidUserAgent(o.UserAgent), "Providers:Pvgis:UserAgent must be a valid, non-empty User-Agent value.")
             .ValidateOnStart();
 
         var builder = services.AddHttpClient<IPvEnergyEstimator, PvgisV53Client>((sp, client) =>
@@ -38,7 +39,9 @@ public static class ExternalProvidersRegistration
             var options = sp.GetRequiredService<IOptions<PvgisOptions>>().Value;
             client.BaseAddress = new Uri(options.BaseUrl);
             client.Timeout = Timeout.InfiniteTimeSpan;
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(options.UserAgent);
         });
+        builder.ConfigurePrimaryHttpMessageHandler(PvgisPrimaryHandler);
 
         builder.AddResilienceHandler("pvgis", (pipeline, context) =>
         {
@@ -91,6 +94,17 @@ public static class ExternalProvidersRegistration
 
         pipeline.AddTimeout(TimeSpan.FromMilliseconds(attemptTimeoutMs));
     }
+
+    /// <summary>
+    /// The PVGIS primary handler: no cookie jar (hardening, not the cause of the resets: the reset share was the same with and without cookies).
+    /// PVcalc / seriescalc are stateless; the only cookies are the F5 load-balancer persistence cookie (jrc_cookie, honoured by the F5) and the
+    /// ASM cookie. With the default handler's shared jar every request of the handler's lifetime, retries included, is pinned to the one backend
+    /// member that issued the cookie; without it a retry's new connection is load-balanced again. Pool timeouts stay at the .NET defaults.
+    /// </summary>
+    internal static SocketsHttpHandler PvgisPrimaryHandler() => new() { UseCookies = false };
+
+    private static bool IsValidUserAgent(string? value)
+        => !string.IsNullOrWhiteSpace(value) && new HttpRequestMessage().Headers.UserAgent.TryParseAdd(value);
 
     private static bool IsHttpsUrl(string? value)
         => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;

@@ -136,14 +136,14 @@ public sealed class PvgisV53ClientTests
     }
 
     [Fact]
-    public async Task Server_errors_are_retried_twice_then_reported()
+    public async Task Server_errors_are_retried_four_times_then_reported()
     {
         var stub = new StubHttpMessageHandler().Always(HttpStatusCode.InternalServerError, "{}");
 
         var result = await ProviderTestHost.Pvgis(stub, new FakeCacheStore()).EstimateAsync(Request, CancellationToken.None);
 
         Assert.Equal(ProviderFailureCodes.Unavailable, result.Failure!.Code);
-        Assert.Equal(3, stub.Requests.Count);
+        Assert.Equal(5, stub.Requests.Count);   // 1 + MaxRetryAttempts (4, the PVGIS default since 2026-12-19)
     }
 
     [Fact]
