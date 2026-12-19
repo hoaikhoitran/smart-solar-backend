@@ -73,7 +73,7 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
                 return PvEnergyResult.Fail(ProviderFailureCodes.ResponseInvalid, "PVGIS response is missing monthly or annual energy values.");
             }
 
-            await TrySetCachedAsync(key, estimate, cancellationToken);
+            await TrySetCachedAsync(key, estimate);
             return PvEnergyResult.Success(estimate);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -86,7 +86,7 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogWarning(ex, "PVGIS request failed.");
+            _logger.LogWarning(ex, "PVGIS request failed ({HttpRequestError}).", ex.HttpRequestError);
             return PvEnergyResult.Fail(ProviderFailureCodes.Unavailable, "PVGIS could not be reached.");
         }
         catch (JsonException)
@@ -140,7 +140,7 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogWarning(ex, "PVGIS seriescalc request failed.");
+            _logger.LogWarning(ex, "PVGIS seriescalc request failed ({HttpRequestError}).", ex.HttpRequestError);
             return PvHourlyResult.Fail(ProviderFailureCodes.Unavailable, "PVGIS could not be reached.");
         }
         catch (JsonException)
@@ -301,13 +301,17 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
         }
     }
 
-    private async Task TrySetCachedAsync(string key, PvEnergyEstimate estimate, CancellationToken cancellationToken)
+    /// <summary>
+    /// Stores a successful result. Never with the caller's token: the result is already in hand, so a budget that expires during the write
+    /// must not turn it into a timeout (or cancel a complete regional aggregate). The store's own timeouts bound the write; failures are logged.
+    /// </summary>
+    private async Task TrySetCachedAsync(string key, PvEnergyEstimate estimate)
     {
         try
         {
-            await _cache.SetAsync(key, estimate, TimeSpan.FromHours(_options.CacheHours), cancellationToken);
+            await _cache.SetAsync(key, estimate, TimeSpan.FromHours(_options.CacheHours), CancellationToken.None);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             _logger.LogWarning(ex, "PVGIS cache write failed for key {CacheKey}.", key);
         }

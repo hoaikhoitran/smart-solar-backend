@@ -15,9 +15,24 @@ public sealed class PvgisOptions
     public bool UseHorizon { get; set; } = true;
 
     public int AttemptTimeoutMilliseconds { get; set; } = 10_000;
-    public int MaxRetryAttempts { get; set; } = 2;
-    public int RetryBaseDelayMilliseconds { get; set; } = 500;
+
+    /// <summary>
+    /// Retries after a transient failure (connection reset, timeout, 408/429/5xx). The PVGIS front end resets a large share of requests from
+    /// clients it does not classify as a known tool (measured 2026-12-19: about 35–50 %, independent of our concurrency, no load signal), and a
+    /// reset arrives within one round trip; 4 retries with a short backoff make a sample's failure rare (≈ 0.45⁵ ≈ 2 %) without holding the
+    /// regional gate for long. 429 and 503 still honour Retry-After.
+    /// </summary>
+    public int MaxRetryAttempts { get; set; } = 4;
+    public int RetryBaseDelayMilliseconds { get; set; } = 200;
     public int CacheHours { get; set; } = 168;
+
+    /// <summary>
+    /// User-Agent sent with every PVGIS request (an honest product token, no personal or contact data; .NET HttpClient sends none by default).
+    /// The PVGIS front end (F5 BIG-IP) classifies clients by User-Agent: well-known tool signatures were never reset in the 2026-12-19
+    /// measurements, while requests without one or with an unrecognised one were reset at about 35–50 % ("Connection reset by peer"). An identifier
+    /// agreed with the PVGIS operators (JRC) can be configured here; the retries and regional recovery are sized for the unrecognised case.
+    /// </summary>
+    public string UserAgent { get; set; } = "pvgis-api-client/1.0";
 }
 
 /// <summary>NASA POWER climatology point API. Section "Providers:NasaPower".</summary>

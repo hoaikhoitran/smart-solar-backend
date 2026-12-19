@@ -33,7 +33,8 @@ public static class RegionalTestSupport
 
     public static RegionalBaselineRuntime Runtime(RegionalBaselineOptions? options = null)
     {
-        var o = options ?? new RegionalBaselineOptions { WarmClimateOnStartup = false };
+        // Recovery of missing samples is on (production default rounds and cap) with a near-zero pause, so tests stay fast.
+        var o = options ?? new RegionalBaselineOptions { WarmClimateOnStartup = false, SampleRecoveryDelayMilliseconds = 1 };
         return new RegionalBaselineRuntime(o, o.Enabled ? Dataset : null);
     }
 

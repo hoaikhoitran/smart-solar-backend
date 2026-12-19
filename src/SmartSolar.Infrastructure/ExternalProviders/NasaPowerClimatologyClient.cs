@@ -94,7 +94,7 @@ public sealed class NasaPowerClimatologyClient : IClimateContextProvider
                 return ClimateContextResult.Fail(ProviderFailureCodes.ResponseInvalid, problem!);
             }
 
-            await TrySetCachedAsync(key, context, cancellationToken);
+            await TrySetCachedAsync(key, context);
             return ClimateContextResult.Success(context);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -210,13 +210,17 @@ public sealed class NasaPowerClimatologyClient : IClimateContextProvider
         }
     }
 
-    private async Task TrySetCachedAsync(string key, ClimateContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// Stores a successful result. Never with the caller's token: the result is already in hand, so a budget that expires during the write
+    /// must not turn it into a timeout (or cancel a complete regional aggregate). The store's own timeouts bound the write; failures are logged.
+    /// </summary>
+    private async Task TrySetCachedAsync(string key, ClimateContext context)
     {
         try
         {
-            await _cache.SetAsync(key, context, TimeSpan.FromHours(_options.CacheHours), cancellationToken);
+            await _cache.SetAsync(key, context, TimeSpan.FromHours(_options.CacheHours), CancellationToken.None);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             _logger.LogWarning(ex, "NASA POWER cache write failed for key {CacheKey}.", key);
         }

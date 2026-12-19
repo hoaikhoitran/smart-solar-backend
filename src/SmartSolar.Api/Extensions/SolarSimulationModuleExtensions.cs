@@ -83,6 +83,9 @@ public static class SolarSimulationModuleExtensions
         if (r.MinCoveredWeightFraction is <= 0m or > 1m) errors.Add("SolarSimulation:RegionalBaseline:MinCoveredWeightFraction must be in (0, 1].");
         if (r.CacheHours is < 1 or > 8760) errors.Add("SolarSimulation:RegionalBaseline:CacheHours must be between 1 and 8760.");
         if (r.ComputationBudgetSeconds is < 5 or > 120) errors.Add("SolarSimulation:RegionalBaseline:ComputationBudgetSeconds must be between 5 and 120.");
+        if (r.SampleRecoveryMaxSamples is < 0 or > 26 || r.SampleRecoveryRounds is < 0 or > 3 || r.SampleRecoveryDelayMilliseconds is < 0 or > 10_000
+            || r.SampleRecoveryDeadlineMarginMilliseconds < 0 || r.SampleRecoveryDeadlineMarginMilliseconds >= r.ComputationBudgetSeconds * 1000)
+            errors.Add("SolarSimulation:RegionalBaseline:SampleRecovery* is out of range (max samples 0–26, rounds 0–3, delay 0–10000 ms, margin below the computation budget).");
         if (r.Enabled && string.IsNullOrWhiteSpace(r.DatasetDirectory)) errors.Add("SolarSimulation:RegionalBaseline:DatasetDirectory is required.");
         if (o.Shading.StartSolarHour < 0 || o.Shading.EndSolarHour > 24 || o.Shading.StartSolarHour > o.Shading.EndSolarHour
             || o.Shading.StepMinutes <= 0 || o.Shading.DeclinationDegree is < 0 or > 23.5)
