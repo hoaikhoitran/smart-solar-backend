@@ -224,7 +224,8 @@ public static class PaymentPlanCalculator
         return text;
     }
 
-    /// <summary>Breakdown clauses of a contract with bundled per-panel service packages (every amount is inside the 30/70 total above).</summary>
+    /// <summary>Breakdown clauses of a contract with bundled per-panel service packages (every amount is inside the 30/70 total above). Wording of the template
+    /// before 2026-12-14, kept for reference only: no contract is generated with it (current text: <see cref="ContractTemplate.Terms"/>, clauses 3.2–3.4).</summary>
     public static string PackageClauses(decimal installationTotal, IReadOnlyCollection<ContractServicePackage> packages, InstallmentSplit split)
     {
         var items = string.Join("\n", packages.Select((p, i) =>

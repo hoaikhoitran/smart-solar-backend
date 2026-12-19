@@ -28,7 +28,10 @@ public sealed class ContractAndPaymentRulesTests
     {
         var terms = ContractTemplate.Terms(Split20M, 20_000_000m, [], null);
 
-        Assert.Contains("3.2. Tổng giá trị hợp đồng: 20.000.000 VNĐ.", terms);
+        Assert.Contains("\n3.2. Tổng giá trị hợp đồng là 20.000.000 VNĐ, đã bao gồm chiết khấu và thuế (nếu có).\n", terms);
+        Assert.True(ContractTemplate.HasConsolidatedPricing(terms));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(terms, "20\\.000\\.000 VNĐ"));   // the total is stated once
+        Assert.DoesNotContain("cung cấp và lắp đặt", terms);
         Assert.Contains("\n– Đợt 1: Bên B thanh toán 30% giá trị hợp đồng sau khi hai bên hoàn tất ký kết. Số tiền: 6.000.000 VNĐ.\n", terms);
         Assert.Contains("\n– Đợt 2: Bên B thanh toán 70% giá trị hợp đồng còn lại sau khi xác nhận nghiệm thu hệ thống. Số tiền: 14.000.000 VNĐ.\n", terms);
         Assert.Equal(Enumerable.Range(1, 10), ContractTemplate.Parse(terms).Articles.Select(a => a.Number));
@@ -59,7 +62,7 @@ public sealed class ContractAndPaymentRulesTests
 
         Assert.Contains($"9.3. Các thỏa thuận khác đã ghi trong báo giá:\n{string.Join("\n", lines)}\nĐIỀU 10.", terms);
         Assert.Contains("Số tiền: 1 VNĐ.", terms);
-        Assert.Contains("3.2. Tổng giá trị hợp đồng: 2 VNĐ.", terms);
+        Assert.Contains("3.2. Tổng giá trị hợp đồng là 2 VNĐ, đã bao gồm chiết khấu và thuế (nếu có).", terms);
     }
 
     [Fact]
@@ -67,9 +70,28 @@ public sealed class ContractAndPaymentRulesTests
     {
         var terms = ContractTemplate.Terms(new InstallmentSplit(57_000_000m, 30m, 17_100_000m, 39_900_000m), 50_000_000m, [Disaster(10)], null);
 
-        Assert.Contains("3.3. Tổng giá trị hợp đồng gồm giá trị cung cấp và lắp đặt 50.000.000 VNĐ và gói dịch vụ kèm theo 7.000.000 VNĐ:", terms);
-        Assert.Contains("– Gói bảo vệ thiên tai \"Bảo vệ thiên tai\": 700.000 VNĐ/tấm pin × 10 tấm = 7.000.000 VNĐ, thời hạn 12 tháng.", terms);
+        // 2026-12-19: one total (installation + packages) stated once; the package is listed per panel; the installation subtotal is not repeated.
+        Assert.Contains("\n3.2. Tổng giá trị hợp đồng là 57.000.000 VNĐ, đã bao gồm chiết khấu và thuế (nếu có) và các gói dịch vụ kèm theo tại khoản 3.3.\n"
+            + "3.3. Gói dịch vụ kèm theo (tính theo tấm pin):\n"
+            + "– Gói bảo vệ thiên tai \"Bảo vệ thiên tai\": 700.000 VNĐ/tấm pin × 10 tấm = 7.000.000 VNĐ, thời hạn 12 tháng.\n3.4. ", terms);
         Assert.Contains("3.4. Gói dịch vụ được thanh toán trong hai đợt tại Điều 4", terms);
+        Assert.Contains(DisasterProtectionDisclosure.Text, terms);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(terms, "57\\.000\\.000 VNĐ"));
+        foreach (var redundant in new[] { "50.000.000", "cung cấp và lắp đặt", "Tổng giá trị hợp đồng gồm" }) Assert.DoesNotContain(redundant, terms);
+        Assert.True(ContractTemplate.HasConsolidatedPricing(terms));
+    }
+
+    [Fact]
+    public void Pricing_A_only_the_pricing_clause_of_article_3_selects_the_single_total_layout()
+    {
+        var current = ContractTemplate.Terms(Split20M, 20_000_000m, [], "3.2. Tổng giá trị hợp đồng là 1 VNĐ (trích dẫn trong báo giá).");
+        var consolidated = current.Split('\n').First(l => l.StartsWith(ContractTemplate.ConsolidatedTotalClause, StringComparison.Ordinal));
+        // Earlier text keeps its layout even when the quotation terms quoted under article 9 contain the new wording.
+        var earlier = current.Replace(consolidated + "\n", "3.2. Tổng giá trị hợp đồng: 20.000.000 VNĐ.\n");
+        Assert.Contains(ContractTemplate.ConsolidatedTotalClause, earlier);
+        Assert.False(ContractTemplate.HasConsolidatedPricing(earlier));
+        Assert.True(ContractTemplate.HasConsolidatedPricing(current));
+        foreach (var other in new[] { null, "", "ĐIỀU KHOẢN THANH TOÁN\n" + consolidated }) Assert.False(ContractTemplate.HasConsolidatedPricing(other));
     }
 
     // ================================================================== ContractTemplate.Parse / IsCurrent / Money / PackageName

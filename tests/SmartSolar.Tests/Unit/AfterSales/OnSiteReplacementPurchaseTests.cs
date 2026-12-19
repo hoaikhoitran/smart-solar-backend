@@ -188,6 +188,17 @@ public sealed class OnSiteReplacementPurchaseTests
         var contractId = agreed.Value!.ContractId!.Value;
         Assert.NotEqual(v.H.ContractId, contractId);   // a new, independent contract
         await ContractSigningFlow.SignedAsync(flow, tech, v.H.CustomerId, v.H.ManagerId, contractId);
+        // Its signed text and PDF state one contract total (2026-12-19), split 30/70; no separate supply-and-installation row, no package clause.
+        var purchaseContract = await flow.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contractId);
+        var signed = await ContractRefinementTests.FinalModelAsync(flow, contractId);
+        Assert.Equal(purchaseContract.Terms, signed.Content.Terms);
+        Assert.True(ContractTemplate.HasConsolidatedPricing(signed.Content.Terms));
+        Assert.DoesNotContain("3.3.", signed.Content.Terms);
+        Assert.Equal(purchaseContract.TotalAmount, signed.Content.PaymentObligations.Sum(o => o.Amount));
+        Assert.Equal(PaymentPlanCalculator.Split(purchaseContract.TotalAmount)!.Deposit, signed.Content.PaymentObligations[0].Amount);
+        var totals = ContractRefinementTests.TotalRows(signed);
+        Assert.Equal(("TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{ContractTemplate.Money(purchaseContract.TotalAmount)}"), totals[^1]);
+        Assert.DoesNotContain(totals, r => r.Label == "Giá trị cung cấp và lắp đặt");
         var deposit = await flow.InstallmentPayments().StartAsync(InstallmentPayer.Technician, tech, contractId, 1, "CASH", None);
         Assert.True(deposit.Succeeded, deposit.ErrorCode + " " + deposit.Message);
         Assert.True((await flow.InstallmentPayments().ConfirmCashAsync(tech, contractId, 1, deposit.Value!.Current!.PaymentAttemptId,

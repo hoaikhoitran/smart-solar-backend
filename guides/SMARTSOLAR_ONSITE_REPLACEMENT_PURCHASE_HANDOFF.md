@@ -233,6 +233,19 @@ Otherwise the report is refused (409 `AFTER_SALES_REPAIR_METHOD_NOT_APPROVED`). 
 - Newly generated contract terms (clause 3.4) and payment-plan package clauses (clause 8) append the disclosure when a disaster package is bundled. Signed contracts keep their frozen terms.
 - No package description is seeded in code: existing catalog rows are admin data, and they already say "Hỗ trợ 50% chi phí sửa chữa đủ điều kiện", so no stored benefit is reduced.
 
+## Contract presentation (2026-12-19)
+
+The contract now shows a single total. This is a presentation change only: no amount, field or calculation changed.
+
+- **Price summary**: the separate "Giá trị cung cấp và lắp đặt" row is gone. The summary shows the subtotal (Tạm tính), discount, tax, the bundled packages (Gói dịch vụ kèm theo, only when bundled) and one authoritative **TỔNG GIÁ TRỊ HỢP ĐỒNG** that includes the packages. Equipment lines keep their quantity, unit price and amount.
+- **Clauses** (template `CONTRACT-TEMPLATE-VI-2026-12-19`):
+  - 3.2 states the total once: "Tổng giá trị hợp đồng là … VNĐ, đã bao gồm chiết khấu và thuế (nếu có)", plus "và các gói dịch vụ kèm theo tại khoản 3.3" when a package is bundled.
+  - 3.3 is now "Gói dịch vụ kèm theo (tính theo tấm pin)", listing each package without the installation subtotal.
+  - 3.4 and the disaster replacement exclusion are unchanged, and so are the 30/70 installments in article 4.
+- **Which contracts**: the change applies to new 30/70 contracts, including independent replacement purchase contracts. An unsigned draft gets the new text when the technician finalizes it, and the event `CONTRACT_TEMPLATE_UPGRADED` is recorded.
+- **Historical documents**: signed or approved text, frozen signing snapshots, document hashes and stored PDFs are never rewritten. The PDF renderer (`contract-pdf-v5`) drops the row only for text carrying the new clause 3.2, so earlier text keeps its row even if it is ever rendered again. A GENERATED PDF is never rendered again.
+- **API**: unchanged. `totalAmount`, `installationTotal`, `servicePackagesTotal`, the pricing snapshot (`subtotal`, `discountAmount`, `taxAmount`, `totalAmount`, `servicePackagesTotal`, `grandTotal`), the package commitments and the installments keep their names and values.
+
 ## Customer and Manager
 
 - **Customer**: receives the notification `REPLACEMENT_PURCHASE_OPENED`, then follows the usual Flow 2 screens: quotation, contract signature, deposit, installation acceptance and balance. The existing contract is untouched.
@@ -301,3 +314,7 @@ Otherwise the report is refused (409 `AFTER_SALES_REPAIR_METHOD_NOT_APPROVED`). 
   - Do not assume `pickupItemId` is set.
   - Display the disaster package description as returned (it includes the disclosure). The text "hỗ trợ chi phí sửa chữa" must not be presented as covering a new device.
 - **Admin package form**: the disclosure is appended on save, so show the saved description back to the Admin.
+- **Contract preview and signing screens (Web and Mobile)**:
+  - Remove the "Giá trị cung cấp và lắp đặt" display row. Show the subtotal, discount, tax, bundled packages (if any) and one "TỔNG GIÁ TRỊ HỢP ĐỒNG" taken from the contract's `totalAmount`. Keep the 30% / 70% amounts from the installments.
+  - Keep reading every pricing field: `installationTotal` and the pricing snapshot's `totalAmount` are still returned and must not be dropped from models or calculations, only from the display.
+  - Show the contract text (`terms`) as returned. Earlier contracts still contain the old clause 3.3 wording, and that text is correct as signed.

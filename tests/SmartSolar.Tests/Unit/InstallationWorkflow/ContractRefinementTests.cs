@@ -416,10 +416,20 @@ public sealed class ContractRefinementTests
         var model = await FinalModelAsync(ctx, flow.ContractId);
         AssertCurrentTemplate(model.Content.Terms!);
         var text = DocumentText(MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)));
-        Assert.Contains("3.3. Tổng giá trị hợp đồng gồm giá trị cung cấp và lắp đặt 50.000.000 VNĐ và gói dịch vụ kèm theo 7.000.000 VNĐ:", text);
-        Assert.Contains("Gói bảo vệ thiên tai", text);
-        Assert.Contains("Gói dịch vụ kèm theo", text);   // the price table states the package total
-        Assert.Contains("57.000.000 VNĐ", text);
+        // One authoritative total (2026-12-19): clause 3.2 states it once, including the package; 3.3 lists the package without the installation subtotal.
+        Assert.Contains("3.2. Tổng giá trị hợp đồng là 57.000.000 VNĐ, đã bao gồm chiết khấu và thuế (nếu có) và các gói dịch vụ kèm theo tại khoản 3.3.", text);
+        Assert.Contains("3.3. Gói dịch vụ kèm theo (tính theo tấm pin):", text);
+        Assert.Contains("– Gói bảo vệ thiên tai \"", text);
+        Assert.Contains(DisasterProtectionDisclosure.Text, text);   // the replacement exclusion stays in clause 3.4
+        Assert.DoesNotContain("giá trị cung cấp và lắp đặt", text);
+        Assert.DoesNotContain("Giá trị cung cấp và lắp đặt", text);
+        Assert.DoesNotContain("50.000.000", model.Content.Terms!);
+        // The price summary: the package total, then the contract total (installation + package); no separate supply-and-installation row.
+        var rows = TotalRows(model);
+        Assert.Equal([("Gói dịch vụ kèm theo", "7.000.000 VNĐ"), ("TỔNG GIÁ TRỊ HỢP ĐỒNG", "57.000.000 VNĐ")], rows.TakeLast(2));
+        Assert.DoesNotContain(rows, r => r.Label == "Giá trị cung cấp và lắp đặt");
+        Assert.Equal((50_000_000m, 7_000_000m, 57_000_000m), (model.Content.InstallationTotal!.Value, model.Content.ServicePackagesTotal!.Value, model.Content.TotalAmount));
+        Assert.Equal(57_000_000m, model.Content.PaymentObligations.Sum(o => o.Amount));
         var pdf = new MigraDocContractPdfRenderer().Render(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage));
         if (Environment.GetEnvironmentVariable("SMARTSOLAR_PDF_SAMPLES_DIR") is { Length: > 0 } dir)
         {
@@ -427,6 +437,138 @@ public sealed class ContractRefinementTests
             await File.WriteAllBytesAsync(Path.Combine(dir, "3-v4-disaster-protection-package.pdf"), pdf);
         }
         AssertEmbeddedTinos(pdf);
+    }
+
+    // ================================================================== one contract total (2026-12-19)
+
+    [Fact]
+    public async Task A_contract_without_packages_prints_one_contract_total_that_its_preview_signing_content_and_30_70_obligations_agree_with()
+    {
+        var (ctx, flow) = await PreparedAsync();
+        await using var _ = ctx;
+        await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+        var contract = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(x => x.Id == flow.ContractId);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        var c = model.Content;
+        var total = $"{contract.TotalAmount.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN"))} VNĐ";
+
+        // The text the customer previews (the contract's terms) is the signed text the PDF prints: one total in 3.2, no subtotal, no package clause.
+        Assert.Equal(contract.Terms, c.Terms);
+        Assert.True(ContractTemplate.HasConsolidatedPricing(c.Terms));
+        Assert.Contains($"\n3.2. Tổng giá trị hợp đồng là {total}, đã bao gồm chiết khấu và thuế (nếu có).\n", c.Terms);
+        Assert.DoesNotContain("3.3.", c.Terms);
+        Assert.DoesNotContain("giá trị cung cấp và lắp đặt", c.Terms);
+        // Amounts unchanged: the signed total is the contract total, split 30/70 into the two obligations.
+        Assert.Equal(contract.TotalAmount, c.TotalAmount);
+        Assert.Equal(["DEPOSIT", "BALANCE"], c.PaymentObligations.Select(o => o.Kind));
+        Assert.Equal(contract.TotalAmount, c.PaymentObligations.Sum(o => o.Amount));
+        Assert.Equal(PaymentPlanCalculator.Split(contract.TotalAmount)!.Deposit, c.PaymentObligations[0].Amount);
+
+        // The price summary: subtotal, discount and tax as before, then ONE authoritative total (the supply-and-installation row equalled it).
+        var rows = TotalRows(model);
+        Assert.Equal(("TỔNG GIÁ TRỊ HỢP ĐỒNG", total), rows[^1]);
+        Assert.Single(rows, r => r.Label == "TỔNG GIÁ TRỊ HỢP ĐỒNG");
+        Assert.DoesNotContain(rows, r => r.Label is "Giá trị cung cấp và lắp đặt" or "Gói dịch vụ kèm theo");
+        Assert.Contains(rows, r => r.Label == "Tạm tính");
+        var text = DocumentText(MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)));
+        Assert.DoesNotContain("Giá trị cung cấp và lắp đặt", text);
+        // Every equipment line keeps its quantity, unit price and amount.
+        foreach (var line in c.Pricing.GetProperty("lines").EnumerateArray())
+            Assert.Contains(line.GetProperty("name").GetString()!, text);
+        var lines = MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)).Sections[0].Elements.OfType<MigraDoc.DocumentObjectModel.Tables.Table>()
+            .First(t => t.Columns.Count == 6);
+        Assert.Equal(c.Pricing.GetProperty("lines").GetArrayLength() + 1, lines.Rows.Count);
+    }
+
+    [Fact]
+    public async Task Documents_signed_with_the_earlier_pricing_clauses_keep_their_layout_and_a_generated_PDF_is_never_rendered_again()
+    {
+        var (ctx, flow) = await PreparedAsync();
+        await using var _ = ctx;
+        await ContractSigningFlow.SignedAsync(ctx, flow.TechnicianId, flow.CustomerId, flow.Manager.Id, flow.ContractId);
+        var model = await FinalModelAsync(ctx, flow.ContractId);
+        var c = model.Content;
+        var installation = $"{c.Pricing.GetProperty("totalAmount").GetDecimal().ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN"))} VNĐ";
+
+        // Text signed with the 2026-12-14 pricing clauses ("3.2. Tổng giá trị hợp đồng: …") prints the price table it was signed with.
+        var consolidated = c.Terms!.Split('\n').Single(l => l.StartsWith(ContractTemplate.ConsolidatedTotalClause, StringComparison.Ordinal));
+        var earlierTerms = c.Terms.Replace(consolidated, $"3.2. Tổng giá trị hợp đồng: {ContractTemplate.Money(c.TotalAmount)}.");
+        Assert.True(ContractTemplate.IsCurrent(earlierTerms));
+        Assert.False(ContractTemplate.HasConsolidatedPricing(earlierTerms));
+        var earlier = TotalRows(model with { Content = c with { Terms = earlierTerms } });
+        Assert.Equal(("Giá trị cung cấp và lắp đặt", installation), earlier[^2]);
+        Assert.Equal("TỔNG GIÁ TRỊ HỢP ĐỒNG", earlier[^1].Label);
+        // Content signed before the article template (its own structure) also keeps the row.
+        var legacy = model with { Content = c with { Terms = "ĐIỀU KHOẢN THANH TOÁN\n1. Tổng giá trị hợp đồng: thanh toán 2 đợt." } };
+        Assert.Contains(("Giá trị cung cấp và lắp đặt", installation), TotalRows(legacy));
+        // The current text drops only that row; every other row is identical.
+        Assert.Equal(earlier.Where(r => r.Label != "Giá trị cung cấp và lắp đặt"), TotalRows(model));
+
+        // A GENERATED final document is returned as stored: its PDF, hash and renderer version are never re-rendered by a new renderer version.
+        var stored = await ctx.Db.ContractFinalDocuments.AsNoTracking().SingleAsync(d => d.ContractId == flow.ContractId);
+        var pdfFile = await ctx.VerifiedFileAsync(flow.TechnicianId, SmartSolar.Modules.Files.FilePurposes.FinalizedContract, "pdf");
+        await ctx.Db.ContractFinalDocuments.Where(d => d.Id == stored.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(d => d.Status, ContractFinalDocumentStatuses.Generated).SetProperty(d => d.PdfSha256, "a".PadLeft(64, 'a'))
+            .SetProperty(d => d.FileId, pdfFile).SetProperty(d => d.GeneratedAt, ctx.Clock.GetUtcNow())
+            .SetProperty(d => d.RendererVersion, "contract-pdf-v4 (PDFsharp-MigraDoc 6.2.4, Tinos)"));
+        var service = new ContractFinalDocumentService(new SmartSolar.Infrastructure.Persistence.InstallationWorkflow.ContractUnitOfWork(ctx.Db), null!, null!,
+            new SmartSolar.Modules.Files.StorageOptions(), new ContractDocumentOptions(), ctx.Clock,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ContractFinalDocumentService>.Instance, new ThrowingRenderer());
+        var result = await service.GenerateAsync(flow.ContractId, None);
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal((ContractFinalDocumentStatuses.Generated, "a".PadLeft(64, 'a'), "contract-pdf-v4 (PDFsharp-MigraDoc 6.2.4, Tinos)", stored.DocumentHash),
+            (result.Value!.Status, result.Value.PdfSha256, result.Value.RendererVersion, result.Value.DocumentHash));
+        Assert.Equal(stored.PackageJson, (await ctx.Db.ContractFinalDocuments.AsNoTracking().SingleAsync(d => d.Id == stored.Id)).PackageJson);
+        Assert.StartsWith("contract-pdf-v5", new MigraDocContractPdfRenderer().Version);
+    }
+
+    [Fact]
+    public async Task An_unsigned_draft_with_the_earlier_pricing_clauses_gets_the_single_total_at_finalization_with_unchanged_amounts()
+    {
+        var (ctx, flow) = await PreparedAsync();
+        await using var _ = ctx;
+        var draft = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(x => x.Id == flow.ContractId);
+        var consolidated = draft.Terms!.Split('\n').Single(l => l.StartsWith(ContractTemplate.ConsolidatedTotalClause, StringComparison.Ordinal));
+        var earlierTerms = draft.Terms.Replace(consolidated, $"3.2. Tổng giá trị hợp đồng: {ContractTemplate.Money(draft.TotalAmount)}.");
+        await ctx.Db.CustomerContracts.Where(x => x.Id == flow.ContractId).ExecuteUpdateAsync(s => s.SetProperty(x => x.Terms, earlierTerms));
+
+        await ContractSigningFlow.FinalizeAsync(ctx, flow.TechnicianId, flow.ContractId);
+
+        var upgraded = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(x => x.Id == flow.ContractId);
+        Assert.Equal(draft.Terms, upgraded.Terms);
+        Assert.Equal((draft.TotalAmount, draft.InstallationTotal, draft.ServicePackagesTotal, draft.PricingSnapshot),
+            (upgraded.TotalAmount, upgraded.InstallationTotal, upgraded.ServicePackagesTotal, upgraded.PricingSnapshot));
+        Assert.Equal(ContractHandlers.CanonicalHash(upgraded), upgraded.CanonicalHash);
+        Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_TEMPLATE_UPGRADED").ToListAsync());
+    }
+
+    /// <summary>The rows (label, amount) of the price summary table of the rendered contract, in order.</summary>
+    internal static IReadOnlyList<(string Label, string Amount)> TotalRows(FinalContractModel model)
+    {
+        static string CellText(MigraDoc.DocumentObjectModel.Tables.Cell cell)
+        {
+            var text = new System.Text.StringBuilder();
+            void Collect(MigraDoc.DocumentObjectModel.DocumentObject? o)
+            {
+                switch (o)
+                {
+                    case MigraDoc.DocumentObjectModel.Text t: text.Append(t.Content); break;
+                    case MigraDoc.DocumentObjectModel.FormattedText f: foreach (var e in f.Elements) Collect(e); break;
+                    case MigraDoc.DocumentObjectModel.Paragraph p: foreach (var e in p.Elements) Collect(e); break;
+                }
+            }
+            foreach (var e in cell.Elements) Collect(e);
+            return text.ToString();
+        }
+        var tables = MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)).Sections[0].Elements.OfType<MigraDoc.DocumentObjectModel.Tables.Table>();
+        var totals = tables.Single(t => t.Columns.Count == 2 && t.Rows.Count > 0 && CellText(t.Rows[t.Rows.Count - 1].Cells[0]) == "TỔNG GIÁ TRỊ HỢP ĐỒNG");
+        return totals.Rows.Cast<MigraDoc.DocumentObjectModel.Tables.Row>().Select(r => (CellText(r.Cells[0]), CellText(r.Cells[1]))).ToList();
+    }
+
+    private sealed class ThrowingRenderer : IContractPdfRenderer
+    {
+        public string Version => "contract-pdf-test";
+        public byte[] Render(FinalContractModel model, IReadOnlyDictionary<Guid, byte[]> signatureImages) => throw new InvalidOperationException("A generated document is never rendered again.");
     }
 
     // ================================================================== no length limit on the contract text (2026-12-14)
@@ -567,7 +709,7 @@ public sealed class ContractRefinementTests
         Assert.Equal(1024 * 1024, SmartSolar.Api.Contracts.InstallationWorkflow.ContractTermsRequest.MaxBodyBytes);
     }
 
-    private static async Task<FinalContractModel> FinalModelAsync(InstallationWorkflowTestContext ctx, Guid contractId)
+    internal static async Task<FinalContractModel> FinalModelAsync(InstallationWorkflowTestContext ctx, Guid contractId)
     {
         var document = await ctx.Db.ContractFinalDocuments.AsNoTracking().SingleAsync(d => d.ContractId == contractId);
         var package = JsonSerializer.Deserialize<FinalDocumentPackage>(document.PackageJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;

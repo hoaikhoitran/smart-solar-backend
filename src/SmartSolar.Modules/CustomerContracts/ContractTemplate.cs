@@ -16,12 +16,25 @@ namespace SmartSolar.Modules.CustomerContracts;
 public static class ContractTemplate
 {
     /// <summary>Template identifier (audit; the text itself is identified by <see cref="Marker"/>).</summary>
-    public const string Version = "CONTRACT-TEMPLATE-VI-2026-12-14";
+    /// <remarks>2026-12-19: consolidated pricing clauses 3.2–3.3 (one contract total, no separate supply-and-installation subtotal); otherwise the 2026-12-14 text.</remarks>
+    public const string Version = "CONTRACT-TEMPLATE-VI-2026-12-19";
 
     /// <summary>A line only the current template contains (the PDF uses the article layout when it is present).</summary>
     public const string Marker = "ĐIỀU 7. QUYỀN VÀ NGHĨA VỤ CỦA BÊN A";
 
     public static bool IsCurrent(string? terms) => terms?.Contains(Marker, StringComparison.Ordinal) == true;
+
+    /// <summary>Opening of clause 3.2 since 2026-12-19 (one authoritative contract total). Text generated earlier says "3.2. Tổng giá trị hợp đồng: …" and
+    /// keeps its own price-table layout when it is rendered (see <see cref="HasConsolidatedPricing"/>).</summary>
+    public const string ConsolidatedTotalClause = "3.2. Tổng giá trị hợp đồng là ";
+
+    /// <summary>Whether <paramref name="terms"/> were generated with the consolidated pricing clauses (2026-12-19): only then does the PDF omit the separate
+    /// supply-and-installation subtotal row. Checked on article 3 itself, so quotation terms quoted under article 9 can never switch the layout, and every
+    /// signed or earlier text keeps exactly the layout it was signed with.</summary>
+    public static bool HasConsolidatedPricing(string? terms)
+        => IsCurrent(terms)
+           && Parse(terms!).Articles.FirstOrDefault(a => a.Number == 3) is { } pricing
+           && pricing.Lines.Any(l => l.StartsWith(ConsolidatedTotalClause, StringComparison.Ordinal));
 
     public static readonly IReadOnlyDictionary<int, string> ArticleTitles = new Dictionary<int, string>
     {
@@ -74,10 +87,13 @@ public static class ContractTemplate
         Article(3);
         L("3.1. Thiết bị, dịch vụ, đơn giá, chiết khấu và thuế được nêu tại bảng của Điều này theo báo giá đã được Bên B đồng ý. Giá đã ký không thay đổi "
           + "theo giá danh mục sau thời điểm ký kết.");
-        L($"3.2. Tổng giá trị hợp đồng: {Money(split.Total)}.");
-        if (packages.Count > 0 && installationTotal is { } installation)
+        // 2026-12-19: one authoritative total (the "TỔNG GIÁ TRỊ HỢP ĐỒNG" row of the price table), stated once here; the installation subtotal is not repeated
+        // and 3.3 lists the bundled packages without restating the total. The amounts themselves are unchanged.
+        var breakdown = packages.Count > 0 && installationTotal is not null;
+        L($"{ConsolidatedTotalClause}{Money(split.Total)}, đã bao gồm chiết khấu và thuế (nếu có){(breakdown ? " và các gói dịch vụ kèm theo tại khoản 3.3" : "")}.");
+        if (breakdown)
         {
-            L($"3.3. Tổng giá trị hợp đồng gồm giá trị cung cấp và lắp đặt {Money(installation)} và gói dịch vụ kèm theo {Money(packages.Sum(p => p.TotalAmount))}:");
+            L("3.3. Gói dịch vụ kèm theo (tính theo tấm pin):");
             foreach (var p in packages)
                 L($"– {PackageName(p.Kind)} \"{p.PackageName}\": {Money(p.UnitPrice)}/tấm pin × {p.Quantity} tấm = {Money(p.TotalAmount)}, thời hạn {p.DurationMonths} tháng.");
             L("3.4. Gói dịch vụ được thanh toán trong hai đợt tại Điều 4 (không có khoản thu riêng) và chỉ có hiệu lực sau khi hợp đồng được thanh toán đủ, "
