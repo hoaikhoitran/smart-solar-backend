@@ -506,8 +506,10 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
 
     /// <summary>
     /// The customer agreed to buy a new device to replace this irreparable one (returned unrepaired): opens the paid purchase as a NEW contract (Flow 2) — a
-    /// REPLACEMENT_PURCHASE survey request with your on-site survey appointment (accepted, now). Continue with the existing on-site survey, quotation cart,
-    /// on-site decision, contract finalization, signatures, 30/70 payments and installation. Idempotent per device (200 with created = false).
+    /// REPLACEMENT_PURCHASE survey request with your on-site survey appointment (accepted, now). Continue with the compatibility confirmation on that
+    /// appointment (POST api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-compatibility; the full on-site survey only when a
+    /// reassessment is required), then the quotation cart, on-site decision, contract finalization, signatures, 30/70 payments and installation.
+    /// Idempotent per device (200 with created = false).
     /// </summary>
     [HttpPost("{visitId:guid}/pickup-items/{pickupItemId:guid}/replacement-purchase")]
     [ProducesResponseType(typeof(Contracts.ApiResponse<ReplacementPurchaseView>), StatusCodes.Status200OK)]
@@ -547,7 +549,9 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
     /// The customer agreed to buy a new device for this damaged one (replacement necessary, no free warranty replacement; disaster protection never subsidizes
     /// new equipment, so a disaster-damaged device is bought at full price here — a paid replacement is never quoted in the after-sales request): opens the paid purchase
     /// as a NEW contract (Flow 2) without any pickup — a REPLACEMENT_PURCHASE survey request with your accepted on-site survey appointment (now, or your next free hour when you already have one). Continue with
-    /// the existing on-site survey, quotation cart, on-site decision, contract finalization, signatures, 30/70 payments, installation and acceptance.
+    /// the compatibility confirmation on that appointment (POST api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-compatibility; the full
+    /// on-site survey only when a reassessment is required), then the quotation cart, on-site decision, contract finalization, signatures, 30/70 payments,
+    /// installation and acceptance.
     /// Idempotent per device (200 with created = false), whatever the purchase's origin.
     /// </summary>
     [HttpPost("{visitId:guid}/damaged-devices/{assetId:guid}/replacement-purchase")]

@@ -9,6 +9,13 @@ public sealed record SurveyAppointmentContext(
     DateTimeOffset StartsAt, DateTimeOffset EndsAt, Guid? AssignedSaleId, string SurveyRequestStatus,
     Guid PropertySiteId, decimal? SiteLatitude, decimal? SiteLongitude);
 
+/// <summary>
+/// A REPLACEMENT_PURCHASE survey request's original device and the survey request of the installation that device belongs to
+/// (<c>OriginAssetId → InstalledAsset.ProjectId → InstallationProject.SurveyRequestId</c>); <see cref="OriginalSurveyRequestId"/> is null when the device has
+/// no installation project.
+/// </summary>
+public sealed record ReplacementSurveyOrigin(Guid OriginAssetId, string? OriginalSerialNumber, Guid? OriginServiceRequestId, Guid? OriginalSurveyRequestId);
+
 /// <summary>What the bill-of-materials check needs about a catalog product (never its price).</summary>
 public sealed record SurveyCatalogProduct(Guid ProductId, string ProductType, string Unit, bool IsActive);
 
@@ -49,6 +56,18 @@ public interface IOnSiteSurveyUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
 
     /// <summary>True when a contract that is not SUPERSEDED exists for the survey request (the commercial deal is formed).</summary>
     Task<bool> HasLiveContractAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
+    /// <summary>The original device of a REPLACEMENT_PURCHASE survey request; null for every other request.</summary>
+    Task<ReplacementSurveyOrigin?> GetReplacementOriginAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
+    /// <summary>True when the report was completed by the replacement-purchase compatibility confirmation.</summary>
+    Task<bool> IsReplacementCompatibilityConfirmedAsync(Guid reportId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Audits the compatibility confirmation (after_sales_event, no event-type constraint): on the purchase's report (the marker that labels its facts
+    /// <see cref="TechnicalDataSources.ConfirmedOriginalSurvey"/>), on the original device and on the after-sales request that opened the purchase.
+    /// </summary>
+    void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string detail, DateTimeOffset now);
 
     void AddReport(OnSiteSurveyReport report);
     void AddAttachment(OnSiteSurveyAttachment attachment);

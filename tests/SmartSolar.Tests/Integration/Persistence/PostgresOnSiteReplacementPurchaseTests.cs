@@ -171,4 +171,41 @@ public sealed class PostgresOnSiteReplacementPurchaseTests
             Assert.Equal(((Guid?)assetId, (Guid?)serviceItemId), (purchase.OriginAssetId, purchase.OriginServiceItemId));
         }
     }
+
+    [PostgresFact]
+    public async Task The_survey_shortcut_satisfies_the_report_and_quotation_constraints_and_frees_the_rest_of_the_hour()
+    {
+        var database = await PostgresTestDatabase.CreateAsync();
+        await using var _ = database;
+        await using var ctx = AfterSalesTestContext.CreateOn(database.NewContext());
+        var v = await OnSiteReplacementPurchaseTests.MaintenanceVisitAsync(ctx, damaged: 2);
+        var tech = v.H.TechnicianId;
+        for (var i = 0; i < 2; i++) Assert.True((await ctx.OnSite().RecordDamageAsync(tech, v.VisitId, OnSiteReplacementPurchaseTests.Damage(v, i), None)).Succeeded);
+        var first = (await ctx.OnSite().StartAsync(tech, v.VisitId, v.Panels[0].Id, OnSiteReplacementPurchaseTests.Agreed(v), None)).Value!;
+        var firstSlot = await ctx.Db.TechnicianAppointments.AsNoTracking().SingleAsync(a => a.Id == first.AppointmentId);
+        ctx.Clock.Now = firstSlot.StartsAt.AddMinutes(10).ToUniversalTime();
+        var photo = await ctx.Installation.VerifiedFileAsync(tech, SmartSolar.Modules.Files.FilePurposes.OnSiteSurveyEvidence);
+
+        // ck_onsite_survey_report_completed and the report → appointment composite key accept the purchase's own completed report.
+        var confirmed = await ctx.Installation.OnSite().ConfirmReplacementCompatibilityAsync(tech, first.AppointmentId, ReplacementPurchaseSurveyShortcutTests.Compatible(photo), None);
+        Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
+
+        // The quotation → report composite key (same survey request) accepts the cart built on it.
+        var catalog = await AutomaticQuotationFixture.SeedCatalogAsync(ctx.Installation);
+        var quotations = ctx.Installation.Quotations();
+        var cart = (await quotations.CreateCartAsync(tech, first.SurveyRequestId, "Replacement panel", None)).Value!;
+        cart = (await quotations.AddCartLineAsync(tech, cart.QuotationId, cart.Revision, catalog.Panel.Id, 1m, None)).Value!;
+        var issued = await quotations.IssueCartAsync(tech, cart.QuotationId, cart.Revision, None);
+        Assert.True(issued.Succeeded, issued.ErrorCode + " " + issued.Message);
+
+        // The next purchase of the visit starts now, inside the first purchase's hour: the no-overlap exclusion counts a completed appointment only until it completed.
+        var second = await ctx.OnSite().StartAsync(tech, v.VisitId, v.Panels[1].Id, OnSiteReplacementPurchaseTests.Agreed(v, 1), None);
+        Assert.True(second.Succeeded, second.ErrorCode + " " + second.Message);
+        await using var check = database.NewContext();
+        var report = await check.OnSiteSurveyReports.AsNoTracking().SingleAsync(r => r.SurveyRequestId == first.SurveyRequestId);
+        Assert.Equal((first.AppointmentId, 1), (report.AppointmentId, report.Version));
+        Assert.Equal(report.Id, (await check.Quotations.AsNoTracking().SingleAsync(q => q.Id == cart.QuotationId)).OnSiteSurveyReportId);
+        var secondSlot = await check.TechnicianAppointments.AsNoTracking().SingleAsync(a => a.Id == second.Value!.AppointmentId);
+        Assert.True(secondSlot.StartsAt < firstSlot.EndsAt);
+    }
 }

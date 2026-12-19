@@ -906,6 +906,8 @@ public static class EventSubjects
     /// <summary>Money received but not applied (<see cref="Payments.UnappliedPayment"/>). Older history rows use the subject "REFUND".</summary>
     public const string UnappliedPayment = "UNAPPLIED_PAYMENT";
     public const string Asset = "ASSET";
+    /// <summary>An on-site survey report (onsite_survey_report.id): the replacement-purchase compatibility confirmation (2026-12-19).</summary>
+    public const string SurveyReport = "SURVEY_REPORT";
     public const string Claim = "CLAIM";
     /// <summary>A per-panel package bundled into an installation contract (contract_service_package).</summary>
     public const string BundledPackage = "BUNDLED_PACKAGE";

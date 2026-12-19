@@ -24,7 +24,8 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     private static readonly object FontLock = new();
 
     /// <summary>
-    /// v5 (2026-12-19): text generated with the consolidated pricing clauses (<see cref="ContractTemplate.HasConsolidatedPricing"/>) gets one authoritative
+    /// v5 (2026-12-19): a replacement purchase whose survey was carried over from the existing installation (survey source
+    /// <c>CONFIRMED_ORIGINAL_SURVEY</c>) states that basis in article 2; text generated with the consolidated pricing clauses (<see cref="ContractTemplate.HasConsolidatedPricing"/>) gets one authoritative
     /// "TỔNG GIÁ TRỊ HỢP ĐỒNG" row, without the separate supply-and-installation subtotal; every other text keeps the v4 price table unchanged.
     /// v4 (2026-12-14): Tinos (Times New Roman metrics), A4 portrait, body 12 pt, title 16 pt, articles 13 pt, tables 11 pt, footer 10 pt, black-and-white;
     /// formal Vietnamese article layout for the current template; VNĐ; Vietnamese device labels. v3 (2026-12-13): customer identity, per-item warranty and free
@@ -199,6 +200,11 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         var tech = Grid(section, 5.0);
         if (c.TechnicalSurvey is { } s)
         {
+            // Replacement purchase (2026-12-19): the measurements were carried over from the existing installation's survey and confirmed on site — stated as
+            // such, never as a new measurement. Content frozen with any other source prints exactly as before.
+            if (s.Source == SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey)
+                Row(tech, "Cơ sở số liệu khảo sát", "Kế thừa biên bản khảo sát kỹ thuật của hệ thống hiện hữu; kỹ thuật viên xác nhận tại chỗ thiết bị thay thế không cần "
+                    + "thay đổi kết cấu, đấu nối điện hay cấu hình hệ thống và đánh giá lại ba tiêu chí");
             Row(tech, "Kết luận khảo sát", $"{ContractPresentation.Feasibility(s.Feasibility)}{(s.FeasibilityReasons is { } why ? $" — {why}" : "")}");
             Row(tech, "Kết cấu mái", ContractPresentation.Suitability(s.StructuralSuitability));
             Row(tech, "Khả năng đấu nối điện", ContractPresentation.Suitability(s.ElectricalSuitability));

@@ -64,7 +64,7 @@ public sealed class OnSiteSurveyOptions
 /// Completion locks the report, moves the appointment to COMPLETED and the survey request to Completed in the same transaction and
 /// makes it available to the same technician for the cart quotation (no approval step, no automatic quotation since 2026-11-17).
 /// </summary>
-public sealed class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, FileService files, OnSiteSurveyOptions options,
+public sealed partial class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfWork, FileService files, OnSiteSurveyOptions options,
     SmartSolar.Modules.SystemSettings.ISchedulingPolicyProvider policies, TimeProvider time,
     Quotations.QuotationHandlers? quotations = null, Microsoft.Extensions.Logging.ILogger<OnSiteSurveyHandlers>? logger = null,
     IPreSurveyEstimateQuery? estimates = null)

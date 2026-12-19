@@ -13,11 +13,11 @@ public sealed class QuotationUnitOfWork(AppDbContext db) : TransactionalUnitOfWo
             .Where(s => s.Id == surveyRequestId)
             .Select(s => new
             {
-                s.Id, s.AssignedSaleId, s.Status, User = s.PropertySite.Customer.User, Property = s.PropertySite,
+                s.Id, s.AssignedSaleId, s.Status, s.Source, User = s.PropertySite.Customer.User, Property = s.PropertySite,
             })
             .Select(x => new
             {
-                x.Id, x.AssignedSaleId, x.Status, UserId = x.User.Id, x.User.FullName, x.User.Phone, x.User.Email,
+                x.Id, x.AssignedSaleId, x.Status, x.Source, UserId = x.User.Id, x.User.FullName, x.User.Phone, x.User.Email,
                 PropertyName = x.Property.Name, x.Property.Province, x.Property.District, x.Property.StreetLine,
             })
             .FirstOrDefaultAsync(cancellationToken);
@@ -25,7 +25,8 @@ public sealed class QuotationUnitOfWork(AppDbContext db) : TransactionalUnitOfWo
         var report = await Db.OnSiteSurveyReports.AsNoTracking().Where(r => r.SurveyRequestId == surveyRequestId)
             .Select(r => new { r.Id, r.Status, r.Version }).FirstOrDefaultAsync(cancellationToken);
         return new QuotationSource(row.Id, row.AssignedSaleId, row.Status.ToString(), row.UserId, row.FullName, row.Phone, row.Email,
-            row.PropertyName, row.Province, row.District, row.StreetLine, report?.Id, report?.Status, report?.Version ?? 0);
+            row.PropertyName, row.Province, row.District, row.StreetLine, report?.Id, report?.Status, report?.Version ?? 0,
+            row.Source == SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase);
     }
 
     public async Task<CatalogProductSnapshot?> GetProductAsync(Guid productId, CancellationToken cancellationToken)

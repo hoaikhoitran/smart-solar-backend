@@ -43,9 +43,10 @@ public sealed record ReturnBookingInput(IReadOnlyList<Guid>? PickupItemIds, Date
 
 /// <summary>
 /// The paid replacement purchase opened from the equipment-return visit (2026-12-13): a REPLACEMENT_PURCHASE survey request with the technician's on-site
-/// survey appointment. Next steps are the existing Flow 2 endpoints with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: on-site survey
-/// (start → save → complete with the three criteria), quotation cart → issue → customer's on-site decision (AGREED creates the new contract), contract
-/// finalization, customer signature, Manager countersignature, 30% deposit, installation, acceptance, 70% balance.
+/// survey appointment. Next steps with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: the compatibility confirmation reusing the existing
+/// installation's survey (2026-12-19; the full on-site survey start → save → complete when a reassessment is required), then the existing Flow 2: quotation
+/// cart → issue → customer's on-site decision (AGREED creates the new contract), contract finalization, customer signature, Manager countersignature, 30%
+/// deposit, installation, acceptance, 70% balance.
 /// </summary>
 public sealed record ReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginPickupItemId,
     Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId);
@@ -386,8 +387,9 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     /// Technician, during their own started return visit of the request: the customer agreed to BUY a new device to replace one that could not be repaired
     /// and is being (or was) returned unrepaired. Opens the new commercial transaction as the existing Flow 2 — a REPLACEMENT_PURCHASE survey request for
     /// the same site, linked to the original request and pickup item, with an on-site survey appointment accepted by this technician for now (no customer
-    /// re-booking: the technician is on site). Nothing is copied from the earlier survey: the technician completes the required assessment (three criteria,
-    /// photos, bill of materials) through the existing on-site survey endpoints. The original contract, its quantity, warranty and payments are never
+    /// re-booking: the technician is on site). The technician then confirms compatibility from the existing installation's verified survey (the three criteria
+    /// re-assessed and one new photo; the measurements carried over and labelled as such, never the bill of materials), or completes the full on-site survey
+    /// when a reassessment is required. The original contract, its quantity, warranty and payments are never
     /// changed; the new device belongs to the new contract. Idempotent: an open replacement purchase of the device is returned (one per device; a declined /
     /// withdrawn one can be followed by a new one). A free warranty replacement is never sold this way.
     /// </summary>

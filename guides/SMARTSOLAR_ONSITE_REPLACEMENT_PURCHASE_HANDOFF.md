@@ -1,6 +1,6 @@
 # On-site damaged device and replacement purchase: handoff
 
-Backend only. This document covers behavior as implemented on 2026-12-18: migration `20261218075528_OnSiteReplacementPurchaseOrigin`, plus the disaster-protection replacement exclusion (no migration). Web and Mobile were not changed; what they need is listed in [Web and Mobile requirements](#web-and-mobile-requirements).
+Backend only. This document covers behavior as implemented on 2026-12-18: migration `20261218075528_OnSiteReplacementPurchaseOrigin`, plus the disaster-protection replacement exclusion (no migration). The [survey shortcut](#survey-shortcut-2026-12-19) of 2026-12-19 needs no migration either. Web and Mobile were not changed; what they need is listed in [Web and Mobile requirements](#web-and-mobile-requirements).
 
 ## What it does
 
@@ -30,7 +30,8 @@ The original device and its contract are not changed until the new installation 
 | Record the damage | **new** | `POST /api/technicians/me/after-sales/visits/{visitId}/damaged-devices` |
 | Customer agrees: open the purchase | **new** | `POST …/visits/{visitId}/damaged-devices/{assetId}/replacement-purchase` |
 | Customer declines | **new** | `POST …/visits/{visitId}/damaged-devices/{assetId}/replacement-purchase/decline` |
-| Continue the purchase | existing Flow 2 | on-site survey (`appointmentId`), cart, on-site decision AGREED, contract finalization, customer signature, Manager countersignature, 30% deposit, schedule, installation, acceptance, 70% balance |
+| Confirm compatibility instead of a full survey | **new (2026-12-19)** | `GET …/appointments/{appointmentId}/onsite-survey/replacement-basis`, then `POST …/onsite-survey/replacement-compatibility` (see [Survey shortcut](#survey-shortcut-2026-12-19)) |
+| Continue the purchase | existing Flow 2 | cart, on-site decision AGREED, contract finalization, customer signature, Manager countersignature, 30% deposit, schedule, installation, acceptance, 70% balance |
 
 All new endpoints:
 
@@ -124,7 +125,7 @@ A partial warranty that replaces the device free and leaves only the labour paya
 Effects:
 
 - Creates the survey request with `status = Scheduled`, `origin_service_request_id`, `origin_asset_id` and `origin_service_item_id`. `origin_pickup_item_id` is null.
-- Creates the technician's ACCEPTED, SELF_ACCEPTED pre-survey appointment of 60 minutes. It starts now, or at the technician's next free hour when they already have an appointment then; consecutive devices get consecutive hours. The on-site survey may start up to 120 minutes early, which is the existing policy.
+- Creates the technician's ACCEPTED, SELF_ACCEPTED pre-survey appointment of 60 minutes. It starts now, or at the technician's next free hour when they already have an appointment then; consecutive devices get consecutive hours. A purchase whose survey is completed early (for example by the compatibility confirmation) frees the rest of its hour, so the next device's appointment can start right away. The full on-site survey may start up to 120 minutes early, which is the existing policy.
 - Sets the item to DECLINED, with a `workResult` that names the purchase, so it is never repaired or sold twice.
 - Sends the customer the notification `REPLACEMENT_PURCHASE_OPENED`.
 - Records the history event `REPLACEMENT_PURCHASE_STARTED` on the request and the asset.
@@ -144,6 +145,125 @@ A paid replacement item (REPLACEMENT method, CHARGEABLE or DISASTER_PROTECTION c
 - A request whose only remaining open item is a paid replacement is `READY_FOR_WORK`, never `AWAITING_QUOTATION`: the technician offers the purchase during the visit.
 
 **Repair**: when a work report repairs an item of a damaged device without replacing it (method other than REPLACEMENT), the condition is cleared and `ASSET_OPERATIONAL_AGAIN` is recorded.
+
+## Survey shortcut (2026-12-19)
+
+Once the customer agrees to buy, the technician does **not** repeat the on-site survey. The purchase reuses the existing installation's verified survey and the technician confirms, on site, that the replacement device fits. This applies only to `REPLACEMENT_PURCHASE` survey requests, from either origin:
+
+- **On site**: `POST /api/technicians/me/after-sales/visits/{visitId}/damaged-devices/{assetId}/replacement-purchase` (body above).
+- **Off site** (equipment returned unrepaired, during the reinstallation visit): `POST /api/technicians/me/after-sales/visits/{visitId}/pickup-items/{pickupItemId}/replacement-purchase` (no body).
+
+Both return the purchase's `surveyRequestId` and `appointmentId`; everything below uses that `appointmentId`. Normal new-installation surveys are unchanged: both new endpoints answer 409 `ONSITE_SURVEY_NOT_REPLACEMENT_PURCHASE` for any other appointment.
+
+### Navigation (Technician app)
+
+1. **Damaged device → Open purchase** (on site), or **Pickup item → Replacement purchase** (off site). Keep `appointmentId` and `surveyRequestId`.
+2. **Compatibility screen**: call `GET …/onsite-survey/replacement-basis`.
+   - `canConfirm = true`: show the original survey (read-only) and the confirmation form (step 3).
+   - `canConfirm = false` with `reassessmentReasons`: show the reasons and open the **normal on-site survey** screen on the same appointment.
+   - `confirmed = true`: the survey is already done; go to step 4.
+3. **Upload one photo** of the replacement position (`purpose = ONSITE_SURVEY_EVIDENCE`, existing upload flow), then `POST …/onsite-survey/replacement-compatibility`.
+   - 200: go to step 4.
+   - 409 `ONSITE_SURVEY_REASSESSMENT_REQUIRED`: show `details.reasons` and open the normal on-site survey screen (start, save, attachments, complete) on the same appointment. Nothing was written.
+4. **Quotation cart** for `surveyRequestId` (existing screens): add only the new device, its installation labour and related charges, issue, record the customer's decision AGREED. The response carries the new `contractId`.
+5. **Contract** (existing screens): finalize, customer signature, Manager countersignature, 30% deposit, installation schedule, installation start, customer acceptance, 70% balance.
+
+Customer, Sales and Manager screens need no new navigation.
+
+### `GET /api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-basis`
+
+Role `TECHNICIAN`, the appointment's technician. Response `data` (`ReplacementSurveyBasisView`):
+
+```jsonc
+{
+  "surveyRequestId": "<purchase request>", "appointmentId": "<purchase appointment>",
+  "originalAssetId": "<damaged device>", "originalSerialNumber": "PAN-…-001",
+  "canConfirm": true,                       // false when reassessmentReasons is not empty, or the purchase survey is already completed
+  "reassessmentReasons": [],                // ORIGINAL_SURVEY_NOT_FOUND | ORIGINAL_SURVEY_INCOMPLETE | ORIGINAL_SURVEY_NOT_FEASIBLE
+  "originalSurveyRequestId": "<survey request of the existing installation>",
+  "originalReportId": "<its report>", "originalVersion": 2, "originalCompletedAt": "2026-…",
+  "originalData": { /* OnSiteSurveyData of the original report; billOfMaterials is always null */ },
+  "originalObstacles": [ { "kind": "TREE_SHADE", "description": "…", "heightM": 4.0, "areaM2": null } ],
+  "purchaseSurveyStatus": null,             // null | IN_PROGRESS | COMPLETED: the purchase's own survey
+  "confirmed": false                        // true once completed by the compatibility confirmation
+}
+```
+
+The original survey is reusable only if it is COMPLETED, FEASIBLE, has all three criteria (fire safety, structural, electrical) SUITABLE and passes the completion validation. A legacy survey without fire safety, a FEASIBLE_WITH_CONDITIONS / SUITABLE_WITH_CONDITIONS survey, or an unfinished one is never reused or filled in.
+
+### `POST /api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-compatibility`
+
+Role `TECHNICIAN`, the appointment's technician; the appointment must be confirmed (it is, from the moment the purchase opens). Body:
+
+```jsonc
+{
+  "changesRequired": [],                    // REQUIRED. [] = no change. Any of STRUCTURAL, ELECTRICAL, CONFIGURATION → 409 REASSESSMENT_REQUIRED
+  "fireSafetySuitability": "SUITABLE",      // REQUIRED, re-assessed now: SUITABLE | NOT_SUITABLE
+  "structuralSuitability": "SUITABLE",      // REQUIRED, same values
+  "electricalSuitability": "SUITABLE",      // REQUIRED, same values
+  "feasibilityReasons": null,               // required when any criterion is NOT_SUITABLE
+  "evidenceFileId": "<verified ONSITE_SURVEY_EVIDENCE file>", // required unless the purchase survey already has an attachment
+  "evidenceCategory": "SITE",               // optional, default SITE (same categories as survey attachments)
+  "notes": "Same mounting rail and string connection", // optional, ≤ 1000 characters, appended to the provenance note
+  "revision": null                          // only when a purchase-survey draft already exists: its revision
+}
+```
+
+Response `data`: the purchase's `OnSiteSurveyView` (same shape as `GET …/onsite-survey`), with `status = COMPLETED`, `version = 1`, `revision`, `data`, `obstacles`, `attachments`.
+
+What the backend writes, in one transaction:
+
+| Record | Before | After |
+|---|---|---|
+| Purchase survey report (`onsite_survey_report` of the purchase request and appointment) | none, or an IN_PROGRESS draft | COMPLETED, version 1, `startedAt` (kept if a draft existed) and `completedAt` = now, technician = caller |
+| Its measurements | — | **carried over** from the original report: roof type, material, length, width, usable area, tilt, azimuth, condition, cabinet and connection notes, structural notes, safety requirements, inverter location, layout notes, measured coordinates, obstacles |
+| Its criteria and result | — | the three criteria from the body; `installationFeasibility` derived: FEASIBLE, or NOT_FEASIBLE with `feasibilityReasons` |
+| Its bill of materials | — | **null**: the original cart and equipment are never copied |
+| Its notes | — | provenance, in Vietnamese: "Khảo sát kế thừa … biên bản khảo sát kỹ thuật lần {version} của công trình hiện hữu (hoàn tất ngày …), không đo lại. …", then the technician's notes |
+| Attachment | — | the new photo |
+| Purchase appointment | ACCEPTED | COMPLETED |
+| Purchase survey request | Scheduled | Completed |
+| History (`after_sales_event`) | — | `REPLACEMENT_COMPATIBILITY_CONFIRMED` on the report (`SURVEY_REPORT`), the original device (`ASSET`) and, on site, the originating request (`REQUEST`), naming the original report and version |
+| Customer notification | — | `SURVEY_NOT_FEASIBLE` only when the result is NOT_FEASIBLE (as after a full survey) |
+
+The original installation's survey, contract, warranty and packages are not changed. Repeating the call after a confirmation returns the same report (200).
+
+When a change is reported or the original cannot be reused, the response is 409 `ONSITE_SURVEY_REASSESSMENT_REQUIRED` and **nothing** is written; the appointment stays ACCEPTED:
+
+```jsonc
+{ "isSuccess": false, "traceId": "…", "error": { "code": "ONSITE_SURVEY_REASSESSMENT_REQUIRED", "message": "…",
+  "details": { "reasons": ["STRUCTURAL_CHANGE_REQUIRED", "CONFIGURATION_CHANGE_REQUIRED"],
+               "originalSurveyRequestId": "…", "originalReportId": "…", "missing": [] } } }
+```
+
+`reasons` values: `STRUCTURAL_CHANGE_REQUIRED`, `ELECTRICAL_CHANGE_REQUIRED`, `CONFIGURATION_CHANGE_REQUIRED`, `ORIGINAL_SURVEY_NOT_FOUND`, `ORIGINAL_SURVEY_INCOMPLETE` (`missing` lists the absent assessments), `ORIGINAL_SURVEY_NOT_FEASIBLE`.
+
+The reassessment is the **unchanged** on-site survey on the same appointment: `POST …/onsite-survey/start`, `PUT …/onsite-survey`, `POST …/onsite-survey/attachments`, `POST …/onsite-survey/complete`. A purchase survey completed that way is a normal on-site measurement and can never be relabelled by a later confirmation (409 `ONSITE_SURVEY_ALREADY_COMPLETED`).
+
+### Errors of the two endpoints
+
+| Code | Status | Meaning |
+|---|---|---|
+| `VALIDATION_FAILED` | 400 | `changesRequired` missing or with an unknown value, a criterion missing or not SUITABLE / NOT_SUITABLE, `feasibilityReasons` missing for NOT_SUITABLE, notes over 1000 characters, invalid category. |
+| `ONSITE_APPOINTMENT_NOT_FOUND` | 404 | Not this technician's appointment. |
+| `ONSITE_SURVEY_NOT_REPLACEMENT_PURCHASE` | 409 | The appointment is not a replacement purchase: use the normal survey. |
+| `ONSITE_SURVEY_REASSESSMENT_REQUIRED` | 409 | Full survey needed; see `details.reasons`. Nothing written. |
+| `ONSITE_SURVEY_EVIDENCE_REQUIRED` | 409 | No photo sent and none attached. |
+| `ONSITE_SURVEY_ALREADY_COMPLETED` | 409 | The purchase survey was completed by the full survey. |
+| `ONSITE_SURVEY_STALE_REVISION` | 409 | A draft exists and `revision` is missing or stale. |
+| file errors (`FILE_…`) | 400/404/409 | The photo is not a verified ONSITE_SURVEY_EVIDENCE upload of this technician. |
+
+### Quotation, contract and installation
+
+- **Cart** (unchanged endpoints, `TECHNICIAN`):
+  - `POST /api/technician/survey-requests/{surveyRequestId}/quotation` — body `{ "notes": "Replacement panel" }` (optional). The cart starts **empty**: nothing of the original installation's equipment, cart or price is copied.
+  - `POST /api/technician/quotations/{quotationId}/lines` — `{ "revision": 1, "productId": "<new device or labour product>", "quantity": 1 }`.
+  - `POST /api/technician/quotations/{quotationId}/issue` — `{ "revision": 3 }`.
+  - `POST /api/technician/quotations/{quotationId}/on-site-decision` — `{ "decision": "AGREED", "revision": 4, "note": "…" }`; the response has the new `contractId`.
+  - A NOT_FEASIBLE purchase survey blocks the cart (409 `QUOTATION_SURVEY_NOT_FEASIBLE`), as for any survey.
+- **No service packages on a replacement purchase**: `PUT /api/technician/quotations/{quotationId}/service-packages/{kind}` returns 409 `QUOTATION_SERVICE_PACKAGE_INCOMPATIBLE`. The quotation carries only the new device, its installation and related charges, and the original contract's warranty or disaster package is never transferred.
+- **Contract**: a new, independent 30/70 contract on the purchase's survey request, through the existing finalize, customer signature, Manager countersignature, deposit, schedule, installation start (`POST /api/technicians/me/installation-projects/{projectId}/start`) and acceptance (`POST /api/customers/me/installation-projects/{projectId}/acceptance`). The survey facts in the contract carry `technicalSurvey.source = "CONFIRMED_ORIGINAL_SURVEY"` (otherwise `ON_SITE_MEASUREMENT`), and the contract PDF adds one row, "Cơ sở số liệu khảo sát", stating that the existing installation's survey was reused and confirmed on site. Contracts with an on-site measurement, and all historical PDFs, are unchanged. The pricing presentation of 2026-12-19 (single **TỔNG GIÁ TRỊ HỢP ĐỒNG**) applies.
+- **Original device**: stays damaged (ACTIVE with `nonOperationalSince`) until the new installation is accepted, then becomes REPLACED ([Finalization](#finalization)). Duplicate-purchase prevention, warranty entitlement and the disaster replacement exclusion are unchanged.
 
 ## Finalization
 
@@ -264,6 +384,7 @@ The contract now shows a single total. This is a presentation change only: no am
   - `pickupItemId` is now **nullable**: it is null for a purchase opened on site, so clients must not assume a pickup;
   - new fields `assetId` and `serviceItemId`.
 - **Changed `AssetView`**: trailing optional fields `replacedByAssetId` and `replacementPurchase` (`AssetReplacementPurchaseView`). They are additive, so older clients ignore them.
+- **Survey shortcut (2026-12-19, additive)**: new endpoints `GET …/onsite-survey/replacement-basis` and `POST …/onsite-survey/replacement-compatibility`; new codes `ONSITE_SURVEY_NOT_REPLACEMENT_PURCHASE` and `ONSITE_SURVEY_REASSESSMENT_REQUIRED`; new value `CONFIRMED_ORIGINAL_SURVEY` of `technicalSurvey.source` in contract content; `PUT …/service-packages/{kind}` now returns `QUOTATION_SERVICE_PACKAGE_INCOMPATIBLE` on a replacement purchase cart. No schema change.
 - **New error codes**: `AFTER_SALES_DISASTER_REPLACEMENT_EXCLUDED`, `AFTER_SALES_REPLACEMENT_REQUIRES_PURCHASE` and `AFTER_SALES_PARTS_REQUIRE_CATALOG_PRICING`. A custom component of kind PARTS now returns 400. Deprecated and no longer returned: `AFTER_SALES_DISASTER_PROTECTION_APPLICABLE` and nextAction `DISASTER_SUPPORTED_WORK`.
 - **Changed decline behavior**: a declined paid replacement item becomes DECLINED.
 - **Changed request routing**: a request left only with a paid replacement is READY_FOR_WORK.
@@ -294,8 +415,17 @@ The contract now shows a single total. This is a presentation change only: no am
 
   None of this needs a data fix: the rules apply only when a quotation is issued or a device is swapped.
 
+- **Survey shortcut during rollout**: an older API pod does not know the two new endpoints (404). Until every pod runs this build, the technician can still complete the normal on-site survey.
+- **Survey shortcut and later amendments**: the purchase survey is a copy taken at confirmation. An amendment of the original survey made afterwards does not change it.
+- **Unclaimed queue**: a purchase survey request is visible in the Sales unclaimed queue like any request (unchanged role permissions). Sales does not need to act on it; the technician completes it.
+
 ## Web and Mobile requirements
 
+- **Technician app (survey shortcut)**:
+  - After opening a purchase (on site or off site), go to the compatibility screen (`replacement-basis`) instead of the full survey; show the original survey read-only and ask for `changesRequired`, the three criteria and one photo.
+  - On 409 `ONSITE_SURVEY_REASSESSMENT_REQUIRED` or `canConfirm = false`, show the reasons and open the existing on-site survey screen on the same appointment.
+  - Hide the service-package picker on a replacement purchase cart and handle 409 `QUOTATION_SERVICE_PACKAGE_INCOMPATIBLE`.
+- **Contract screens**: show `technicalSurvey.source = CONFIRMED_ORIGINAL_SURVEY` as "Kế thừa khảo sát hệ thống hiện hữu, xác nhận tại chỗ". Unknown values must not break parsing.
 - **Technician app**:
   - Stop showing `DISASTER_SUPPORTED_WORK`. A disaster-damaged device that must be replaced shows `OFFER_REPLACEMENT_PURCHASE`.
   - Show `AFTER_SALES_REPLACEMENT_REQUIRES_PURCHASE` from the quotation screen with a shortcut to the damaged-device screen.

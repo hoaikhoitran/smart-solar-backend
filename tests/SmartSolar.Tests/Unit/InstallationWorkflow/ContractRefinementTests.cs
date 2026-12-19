@@ -542,6 +542,10 @@ public sealed class ContractRefinementTests
         Assert.Single(await ctx.Db.ContractEvents.AsNoTracking().Where(e => e.ContractId == flow.ContractId && e.EventType == "CONTRACT_TEMPLATE_UPGRADED").ToListAsync());
     }
 
+    /// <summary>Every text of the rendered contract (paragraphs and table cells), for assertions outside this class.</summary>
+    internal static string PdfText(FinalContractModel model)
+        => DocumentText(MigraDocContractPdfRenderer.Compose(model, model.Signatures.ToDictionary(x => x.SignatureFileId, _ => SignatureImage)));
+
     /// <summary>The rows (label, amount) of the price summary table of the rendered contract, in order.</summary>
     internal static IReadOnlyList<(string Label, string Amount)> TotalRows(FinalContractModel model)
     {

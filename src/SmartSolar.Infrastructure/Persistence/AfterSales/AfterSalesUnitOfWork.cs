@@ -119,11 +119,15 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     public async Task<IReadOnlyList<(DateTimeOffset StartsAt, DateTimeOffset EndsAt)>> ListTechnicianAppointmentsAfterAsync(Guid technicianUserId,
         DateTimeOffset from, CancellationToken cancellationToken)
     {
+        // A completed appointment is busy only until it was completed (the same effective interval as the database no-overlap exclusion), so a purchase
+        // whose survey was confirmed early frees the rest of its hour for the next purchase of the visit.
         var rows = await Db.TechnicianAppointments.AsNoTracking()
             .Where(a => a.ReservedTechnicianUserId == technicianUserId && a.Status != SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Cancelled
                         && a.EndsAt > from)
-            .Select(a => new { a.StartsAt, a.EndsAt }).ToListAsync(cancellationToken);
-        return rows.OrderBy(a => a.StartsAt).Select(a => (a.StartsAt, a.EndsAt)).ToList();
+            .Select(a => new { a.StartsAt, a.EndsAt, a.Status, a.CompletedAt }).ToListAsync(cancellationToken);
+        return rows.Select(a => (a.StartsAt, EndsAt: a.Status == SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Completed && a.CompletedAt is { } done
+                && done < a.EndsAt ? (done > a.StartsAt ? done : a.StartsAt) : a.EndsAt))
+            .Where(a => a.EndsAt > from).OrderBy(a => a.StartsAt).ToList();
     }
 
     private async Task<IReadOnlyList<ReplacementPurchaseFact>> ReplacementPurchasesAsync(

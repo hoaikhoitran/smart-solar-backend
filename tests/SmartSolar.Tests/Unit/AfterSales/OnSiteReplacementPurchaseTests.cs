@@ -163,15 +163,11 @@ public sealed class OnSiteReplacementPurchaseTests
             v.WorkItems.Select(i => new ItemResultInput(i, "done", null)).ToList(), [], null, None)).Succeeded);
         var flow = ctx.Installation;
 
-        // Flow 2 on the purchase: on-site survey on the opened appointment, technician cart, AGREED (new 30/70 contract), signatures, deposit.
-        var onSite = flow.OnSite();
-        var surveyStarted = await onSite.StartAsync(tech, purchase.AppointmentId, None);
-        Assert.True(surveyStarted.Succeeded, surveyStarted.Message);
-        Assert.True((await onSite.SaveAsync(new SaveOnSiteSurveyCommand(tech, purchase.AppointmentId, surveyStarted.Value!.Revision, OnSiteSurveyTests.FullData()), None)).Succeeded);
+        // Flow 2 on the purchase (2026-12-19): the compatibility confirmation on the opened appointment reuses the existing installation's survey (no full
+        // survey is repeated), then the technician cart, AGREED (new 30/70 contract), signatures, deposit.
         var photo = await flow.VerifiedFileAsync(tech, FilePurposes.OnSiteSurveyEvidence);
-        var attached = await onSite.AddAttachmentAsync(new AddOnSiteSurveyAttachmentCommand(tech, purchase.AppointmentId, photo, "ROOF", "Broken panel position"), None);
-        Assert.True(attached.Succeeded, attached.Message);
-        Assert.True((await onSite.CompleteAsync(new CompleteOnSiteSurveyCommand(tech, purchase.AppointmentId, attached.Value!.Revision), None)).Succeeded);
+        var confirmed = await flow.OnSite().ConfirmReplacementCompatibilityAsync(tech, purchase.AppointmentId, ReplacementPurchaseSurveyShortcutTests.Compatible(photo), None);
+        Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
         var catalog = await AutomaticQuotationFixture.SeedCatalogAsync(flow);
         var cart = (await flow.Quotations().CreateCartAsync(tech, purchase.SurveyRequestId, "Replacement panel", None)).Value!;
         foreach (var (product, quantity) in new[] { (catalog.Panel.Id, 1m), (catalog.Labor.Id, 1m) })
@@ -180,6 +176,10 @@ public sealed class OnSiteReplacementPurchaseTests
             Assert.True(added.Succeeded, added.Message);
             cart = added.Value!;
         }
+        // Only the new device and its installation: no service package is bundled with a replacement purchase (nothing of the original contract either).
+        Assert.Equal(QuotationErrorCodes.ServicePackageIncompatible, (await flow.Quotations().SetCartServicePackageAsync(tech, cart.QuotationId,
+            QuotationPackageRules.DisasterProtection, Guid.NewGuid(), cart.Revision, None)).ErrorCode);
+        Assert.Equal(new Guid?[] { catalog.Panel.Id, catalog.Labor.Id }, cart.Lines.Select(l => l.ProductId));
         var issued = await flow.Quotations().IssueCartAsync(tech, cart.QuotationId, cart.Revision, None);
         Assert.True(issued.Succeeded, issued.Message);
         var agreed = await flow.QuotationsWithPaymentPlan().RecordOnSiteDecisionAsync(tech, cart.QuotationId,
@@ -196,6 +196,9 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.DoesNotContain("3.3.", signed.Content.Terms);
         Assert.Equal(purchaseContract.TotalAmount, signed.Content.PaymentObligations.Sum(o => o.Amount));
         Assert.Equal(PaymentPlanCalculator.Split(purchaseContract.TotalAmount)!.Deposit, signed.Content.PaymentObligations[0].Amount);
+        // The signed survey facts say they were carried over and confirmed, never a new measurement (article 2 of the PDF states it).
+        Assert.Equal(SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey, signed.Content.TechnicalSurvey!.Source);
+        Assert.Contains("Cơ sở số liệu khảo sát", ContractRefinementTests.PdfText(signed));
         var totals = ContractRefinementTests.TotalRows(signed);
         Assert.Equal(("TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{ContractTemplate.Money(purchaseContract.TotalAmount)}"), totals[^1]);
         Assert.DoesNotContain(totals, r => r.Label == "Giá trị cung cấp và lắp đặt");

@@ -54,7 +54,8 @@ public sealed record DamagedDeviceView(Guid AssetId, string AssetType, string Ma
 
 /// <summary>
 /// The paid replacement purchase opened on site (no pickup): a REPLACEMENT_PURCHASE survey request with the technician's accepted on-site survey appointment.
-/// Continue with the existing Flow 2 endpoints using <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>.
+/// Next (2026-12-19): the compatibility confirmation on <see cref="AppointmentId"/> (<c>…/onsite-survey/replacement-compatibility</c>, reusing the existing
+/// installation's survey) — or the full on-site survey when a reassessment is required — then the existing Flow 2 endpoints with <see cref="SurveyRequestId"/>.
 /// </summary>
 public sealed record OnSiteReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginServiceItemId,
     Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId, string RequestStatus);
@@ -261,7 +262,7 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
             await SettleRequestAsync(request, visit, items, technicianUserId, "item replaced by a purchase under a new contract", now, token);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "REPLACEMENT_PURCHASE_OPENED",
                 $"{request.RequestNumber}: đã mở yêu cầu mua thiết bị mới thay cho {asset.SerialNumber} (hợp đồng mới; hợp đồng hiện tại không thay đổi). "
-                + "Kỹ thuật viên khảo sát và lập báo giá ngay tại chỗ.", now, request.Id);
+                + "Kỹ thuật viên xác nhận tương thích dựa trên khảo sát hiện có và lập báo giá ngay tại chỗ.", now, request.Id);
             view = new OnSiteReplacementPurchaseView(survey.Id, appointment.Id, true, request.Id, item.Id, asset.Id, asset.SerialNumber!, installation.ContractId,
                 request.PropertySiteId, request.Status);
             return OperationResult<bool>.Ok(true);
