@@ -143,6 +143,29 @@ public static class ServicePackageKinds
     public static readonly IReadOnlyList<string> Sellable = [DisasterProtection, WarrantyExtension];
 }
 
+/// <summary>
+/// Disaster protection benefit terms (2026-12-18): the package supports eligible REPAIR costs of equipment damaged by a covered disaster, within the registered
+/// limits; it never subsidizes the purchase of new replacement equipment (bought through the REPLACEMENT_PURCHASE workflow at full price, with its own contract
+/// and warranty). Manufacturer-warranty free replacement is a separate entitlement and is unaffected. The disclosure is added to every disaster package
+/// description shown or snapshotted from now on; quotations, contracts and terms already issued, signed or purchased keep their own text and limits.
+/// </summary>
+public static class DisasterProtectionTerms
+{
+    public const string Disclosure = CustomerContracts.DisasterProtectionDisclosure.Text;
+
+    /// <summary>Why a replacement is never decided or priced under disaster protection (decision reasons, refusals).</summary>
+    public const string ReplacementExclusionReason =
+        "Disaster protection supports eligible repair costs only and never subsidizes new replacement equipment: a replacement the customer pays for is bought "
+        + "through the REPLACEMENT_PURCHASE workflow (new quotation and contract).";
+
+    /// <summary>The key sentence that must be present in a disaster package description.</summary>
+    public const string ReplacementExclusion = CustomerContracts.DisasterProtectionDisclosure.ReplacementExclusion;
+
+    /// <summary>The description with the disclosure appended once (only for DISASTER_PROTECTION), within <paramref name="max"/> characters.</summary>
+    public static string? WithDisclosure(string kind, string? description, int max = 2000)
+        => CustomerContracts.DisasterProtectionDisclosure.WithDisclosure(kind, description, max);
+}
+
 public static class DisasterTypes
 {
     public const string Storm = "STORM";
@@ -359,6 +382,11 @@ public static class ServiceOutcomes
     public const string CustomerAbsent = "CUSTOMER_ABSENT";
     /// <summary>An off-site repair failed and the customer refused the replacement: the original device was returned unrepaired (never "repaired").</summary>
     public const string ReturnedUnrepaired = "RETURNED_UNREPAIRED";
+    /// <summary>
+    /// 2026-12-18: nothing of the request was repaired because the customer buys a new device for the damaged one under a NEW contract (on-site replacement
+    /// purchase). Never "repaired"; the damaged device stays recorded non-operational until the new installation is accepted.
+    /// </summary>
+    public const string ReplacementPurchase = "REPLACEMENT_PURCHASE";
 }
 
 /// <summary>
@@ -434,9 +462,11 @@ public sealed class ServiceItem
     /// <summary>The earlier item whose repair warranty this item was decided under (REPAIR_WARRANTY coverage).</summary>
     public Guid? RepairWarrantySourceItemId { get; set; }
     /// <summary>
-    /// Partial warranty (Business V3): the remedy components of the approved method that the item's contractual policy does NOT cover (comma list of PARTS,
-    /// LABOR, TRANSPORT), computed by the server at the coverage decision. Non-empty = the item keeps its warranty coverage for the rest, and only these
-    /// components are quoted and paid. Null for fully covered, chargeable, disaster and legacy items.
+    /// Partial warranty (Business V3): the remedies of the approved method that the item's contractual policy does NOT cover (comma list of REPAIR,
+    /// REPLACEMENT, PARTS, LABOR, TRANSPORT), computed by the server at the coverage decision. Non-empty = the item keeps its warranty coverage for the rest,
+    /// and only these components are quoted and paid. For the REPLACEMENT method it is LABOR (device replaced free) or REPLACEMENT (the device itself is
+    /// payable: a commercial sale through REPLACEMENT_PURCHASE since 2026-12-18, see ItemCoverages.PaysForNewDevice). Null for fully covered, chargeable,
+    /// disaster and legacy items.
     /// </summary>
     public string? ChargeableRemedies { get; set; }
 
@@ -491,6 +521,33 @@ public static class ItemCoverages
 
     public static IReadOnlyList<string> ChargeableOf(ServiceItem item)
         => string.IsNullOrEmpty(item.ChargeableRemedies) ? [] : item.ChargeableRemedies.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// A partial warranty whose policy covers the labor of a REPLACEMENT but not the device itself (chargeable remedy REPLACEMENT, priced as PARTS): the
+    /// customer pays for the new device, so it is a commercial sale, not a warranty entitlement (2026-12-18). The other partial state of a REPLACEMENT
+    /// (chargeable remedy LABOR: the warranty replaces the device free, the customer pays the labor) stays a warranty replacement.
+    /// </summary>
+    public static bool PaysForNewDevice(ServiceItem item)
+        => item.RepairMethod == RepairMethods.Replacement && ChargeableOf(item).Contains(Warranty.RemedyScopes.Replacement);
+
+    /// <summary>
+    /// 2026-12-18: a NEW device the customer pays for — REPLACEMENT method decided CHARGEABLE, or DISASTER_PROTECTION (a historical decision, since disaster
+    /// protection never subsidizes new equipment), or a partial warranty that leaves the device payable (<see cref="PaysForNewDevice"/>). It is sold only
+    /// through the REPLACEMENT_PURCHASE workflow (independent quotation and new contract), never quoted in the after-sales request. A warranty replacement
+    /// (free device, possibly with payable labor) is not a sale.
+    /// </summary>
+    public static bool IsReplacementSale(ServiceItem item)
+        => item.RepairMethod == RepairMethods.Replacement
+           && (item.Coverage is Chargeable or DisasterProtection && string.IsNullOrEmpty(item.ChargeableRemedies) || PaysForNewDevice(item));
+
+    /// <summary>
+    /// An OPEN item waiting for an after-sales quotation: it needs one and is not a replacement sale. Items already QUOTED / AUTHORIZED / DONE (historical
+    /// quotations, paid work) are never affected by the replacement-sale rule.
+    /// </summary>
+    public static bool AwaitsQuotation(ServiceItem item) => NeedsQuotation(item) && item.Status == ItemStatuses.Open && !IsReplacementSale(item);
+
+    /// <summary>An OPEN replacement sale waiting for the customer's decision on the replacement purchase, offered by the technician during a visit.</summary>
+    public static bool AwaitsReplacementPurchase(ServiceItem item) => IsReplacementSale(item) && item.Status == ItemStatuses.Open;
 }
 
 /// <summary>
@@ -657,8 +714,10 @@ public sealed class ServiceQuotation
     public string IssuedByRole { get; set; } = QuotationIssuers.Sales;
 
     /// <summary>
-    /// Lines as JSON: [{ itemId, description, partsAmount, laborAmount }]; TECHNICIAN quotations add <c>components</c>: the catalog snapshot of each
-    /// priced product (productId, sku, name, productType, unit, unitPrice, quantity, amount, kind PARTS/LABOR) at the time of issue.
+    /// Lines as JSON: [{ itemId, description, partsAmount, laborAmount, transportAmount, coveredRemedies, chargeableRemedies }]; TECHNICIAN quotations add
+    /// <c>components</c>: the snapshot of each priced component (productId, sku, name, productType, unit, unitPrice, quantity, amount, kind PARTS / LABOR /
+    /// TRANSPORT, source CATALOG or CUSTOM) at the time of issue. Since 2026-12-18 a CUSTOM component is LABOR or TRANSPORT (older versions may hold CUSTOM
+    /// PARTS) and SALES versions carry no parts amount unless re-pricing a historical one.
     /// </summary>
     public string LinesJson { get; set; } = null!;
 
@@ -847,6 +906,8 @@ public static class EventSubjects
     /// <summary>Money received but not applied (<see cref="Payments.UnappliedPayment"/>). Older history rows use the subject "REFUND".</summary>
     public const string UnappliedPayment = "UNAPPLIED_PAYMENT";
     public const string Asset = "ASSET";
+    /// <summary>An on-site survey report (onsite_survey_report.id): the replacement-purchase compatibility confirmation (2026-12-19).</summary>
+    public const string SurveyReport = "SURVEY_REPORT";
     public const string Claim = "CLAIM";
     /// <summary>A per-panel package bundled into an installation contract (contract_service_package).</summary>
     public const string BundledPackage = "BUNDLED_PACKAGE";
@@ -929,6 +990,28 @@ public static class AfterSalesErrorCodes
     public const string ReplacementPurchaseExists = "AFTER_SALES_REPLACEMENT_PURCHASE_EXISTS";
     /// <summary>Internal: a concurrent request opened the purchase first (the caller re-reads it).</summary>
     public const string ReplacementPurchaseRace = "AFTER_SALES_REPLACEMENT_PURCHASE_RACE";
+    /// <summary>On-site replacement purchase (2026-12-18): the device's damaged condition was not recorded on this visit yet.</summary>
+    public const string DamageNotRecorded = "AFTER_SALES_DAMAGE_NOT_RECORDED";
+    /// <summary>The diagnosed item's proposed method is a repair (ON_SITE / OFF_SITE): the existing repair workflow applies, nothing is sold.</summary>
+    public const string RepairPossible = "AFTER_SALES_REPAIR_POSSIBLE";
+    /// <summary>The automatic warranty / disaster entitlement of the item is not decided yet (missing facts, pending claim, legacy decision).</summary>
+    public const string EntitlementUnresolved = "AFTER_SALES_ENTITLEMENT_UNRESOLVED";
+    /// <summary>A warranty covers the item (free replacement through the existing warranty workflow): never sold.</summary>
+    public const string FreeReplacementApplicable = "AFTER_SALES_FREE_REPLACEMENT_APPLICABLE";
+    /// <summary>
+    /// DEPRECATED (2026-12-18, no longer returned): disaster protection used to keep a replacement in the after-sales item with the claim's support. It never
+    /// subsidizes new equipment now; the value stays known to clients.
+    /// </summary>
+    public const string DisasterProtectionApplicable = "AFTER_SALES_DISASTER_PROTECTION_APPLICABLE";
+    /// <summary>Disaster protection supports repair costs only: a REPLACEMENT (new device) is never decided DISASTER_PROTECTION (2026-12-18).</summary>
+    public const string DisasterReplacementExcluded = "AFTER_SALES_DISASTER_REPLACEMENT_EXCLUDED";
+    /// <summary>
+    /// A new device the customer pays for is sold only through the REPLACEMENT_PURCHASE workflow (new quotation, new contract), never through an after-sales
+    /// quotation, a coverage decision or a whole-device quotation component (2026-12-18).
+    /// </summary>
+    public const string ReplacementRequiresPurchase = "AFTER_SALES_REPLACEMENT_REQUIRES_PURCHASE";
+    /// <summary>2026-12-18: a Sales (free-amount) quotation priced parts; parts are priced only from the catalog by the technician (classified by product type).</summary>
+    public const string PartsRequireCatalogPricing = "AFTER_SALES_PARTS_REQUIRE_CATALOG_PRICING";
     /// <summary>Retired: a replacement the customer buys is a new contract (Flow 2), not a chargeable after-sales item (410 on the old route).</summary>
     public const string ChargeableReplacementRetired = "AFTER_SALES_CHARGEABLE_REPLACEMENT_RETIRED";
 

@@ -24,11 +24,14 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
     private static readonly object FontLock = new();
 
     /// <summary>
+    /// v5 (2026-12-19): a replacement purchase whose survey was carried over from the existing installation (survey source
+    /// <c>CONFIRMED_ORIGINAL_SURVEY</c>) states that basis in article 2; text generated with the consolidated pricing clauses (<see cref="ContractTemplate.HasConsolidatedPricing"/>) gets one authoritative
+    /// "TỔNG GIÁ TRỊ HỢP ĐỒNG" row, without the separate supply-and-installation subtotal; every other text keeps the v4 price table unchanged.
     /// v4 (2026-12-14): Tinos (Times New Roman metrics), A4 portrait, body 12 pt, title 16 pt, articles 13 pt, tables 11 pt, footer 10 pt, black-and-white;
     /// formal Vietnamese article layout for the current template; VNĐ; Vietnamese device labels. v3 (2026-12-13): customer identity, per-item warranty and free
     /// replacement, no internal identifiers. Integrity data stays in the stored package, the signing content and the PDF metadata.
     /// </summary>
-    public string Version => "contract-pdf-v4 (PDFsharp-MigraDoc 6.2.4, Tinos)";
+    public string Version => "contract-pdf-v5 (PDFsharp-MigraDoc 6.2.4, Tinos)";
 
     private const double ContentWidthCm = 16.0;   // A4 21 cm − left 3 cm − right 2 cm
 
@@ -137,7 +140,7 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             switch (article.Number)
             {
                 case 2: SurveyTable(section, c); break;
-                case 3: PricingTable(section, c); break;
+                case 3: PricingTable(section, c, ContractTemplate.HasConsolidatedPricing(c.Terms)); break;
                 case 4: PaymentTable(section, c, current: true); break;
             }
             Clauses(section, article.Lines, afterTable: article.Number is 2 or 3 or 4);
@@ -173,7 +176,7 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         ArticleHeading(section, "2. Khảo sát kỹ thuật và cấu hình hệ thống");
         SurveyTable(section, c);
         ArticleHeading(section, "3. Thiết bị, dịch vụ và giá trị hợp đồng");
-        PricingTable(section, c);
+        PricingTable(section, c, consolidated: false);
         ArticleHeading(section, "4. Điều khoản thanh toán");
         PaymentTable(section, c, current: false);
         ArticleHeading(section, "5. Bảo hành và đổi mới miễn phí");
@@ -197,6 +200,11 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         var tech = Grid(section, 5.0);
         if (c.TechnicalSurvey is { } s)
         {
+            // Replacement purchase (2026-12-19): the measurements were carried over from the existing installation's survey and confirmed on site — stated as
+            // such, never as a new measurement. Content frozen with any other source prints exactly as before.
+            if (s.Source == SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey)
+                Row(tech, "Cơ sở số liệu khảo sát", "Kế thừa biên bản khảo sát kỹ thuật của hệ thống hiện hữu; kỹ thuật viên xác nhận tại chỗ thiết bị thay thế không cần "
+                    + "thay đổi kết cấu, đấu nối điện hay cấu hình hệ thống và đánh giá lại ba tiêu chí");
             Row(tech, "Kết luận khảo sát", $"{ContractPresentation.Feasibility(s.Feasibility)}{(s.FeasibilityReasons is { } why ? $" — {why}" : "")}");
             Row(tech, "Kết cấu mái", ContractPresentation.Suitability(s.StructuralSuitability));
             Row(tech, "Khả năng đấu nối điện", ContractPresentation.Suitability(s.ElectricalSuitability));
@@ -221,7 +229,10 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         KeepHead(tech);
     }
 
-    private static void PricingTable(Section section, ContractSigningContent c)
+    /// <param name="consolidated">The signed text states one contract total (<see cref="ContractTemplate.HasConsolidatedPricing"/>): the frozen installation
+    /// amount ("totalAmount" of the pricing snapshot) is not printed as its own row, since the contract total already includes it. Lines, subtotal, discount,
+    /// tax and the bundled packages are printed in both layouts; earlier signed text keeps its "Giá trị cung cấp và lắp đặt" row.</param>
+    private static void PricingTable(Section section, ContractSigningContent c, bool consolidated)
     {
         var currency = Currency(c.Currency);
         var lines = section.AddTable();
@@ -243,7 +254,7 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
         totals.AddColumn(Unit.FromCentimeter(4.5));
         foreach (var (key, label) in new[] { ("subtotal", "Tạm tính"), ("discountAmount", "Chiết khấu"), ("taxAmount", "Thuế"), ("totalAmount", "Giá trị cung cấp và lắp đặt"),
                      ("servicePackagesTotal", "Gói dịch vụ kèm theo") })
-            if (c.Pricing.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number) Row(totals, label, $"{v.GetDecimal().ToString("N0", Vi)} {currency}", right: true);
+            if (!(consolidated && key == "totalAmount") && c.Pricing.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number) Row(totals, label, $"{v.GetDecimal().ToString("N0", Vi)} {currency}", right: true);
         Row(totals, "TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{c.TotalAmount.ToString("N0", Vi)} {currency}", bold: true, right: true);
         KeepAll(totals);
     }

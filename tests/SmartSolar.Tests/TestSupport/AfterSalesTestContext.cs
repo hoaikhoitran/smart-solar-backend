@@ -103,6 +103,9 @@ public sealed class AfterSalesTestContext : IAsyncDisposable
             new WarrantyDiagnosisService(data, new SmartSolar.Infrastructure.Persistence.Warranty.WarrantyUnitOfWork(db ?? Db), Installation.Scheduling.Calendar, Clock));
     }
 
+    /// <summary>On-site damaged device and replacement purchase (2026-12-18), wired as in production (diagnosis service injected).</summary>
+    public OnSiteReplacementPurchaseHandlers OnSite(AppDbContext? db = null) => new(Data(db), Clock, Diagnosis(db));
+
     public ServiceQuotationHandlers Quotations(AppDbContext? db = null)
     {
         var data = Data(db);

@@ -16,6 +16,11 @@ public static class CoverageApplication
     public static async Task<OperationResult<bool>?> ApplyAsync(IAfterSalesUnitOfWork data, WarrantyDiagnosisService? diagnosis, ServiceRequest request, ServiceItem item,
         CoverageDecision decision, DisasterClaim? claim, Guid? actorUserId, DateTimeOffset now, CancellationToken token)
     {
+        // 2026-12-18: disaster protection supports repair costs only; a new replacement device is never subsidized (any decision path, legacy included).
+        if (decision.Coverage == ItemCoverages.DisasterProtection
+            && (decision.RepairMethod?.Trim().ToUpperInvariant() ?? item.RepairMethod) == RepairMethods.Replacement)
+            return OperationResult<bool>.Fail(AfterSalesErrorCodes.DisasterReplacementExcluded,
+                $"Item {item.Id}: {DisasterProtectionTerms.ReplacementExclusionReason}");
         var problem = decision.Coverage switch
         {
             ItemCoverages.InstallationWarranty when request.InstallationWarrantyEndsAt is null
@@ -238,7 +243,10 @@ public static class AutomaticCoverage
             return Outcome(EntitlementOutcomes.InsufficientInformation, string.Join(" ", problems), reasons, problems);
 
         // 2. Disaster protection of a claim the backend found eligible; a claim still missing the visit evidence of the damage waits for it.
-        var disaster = evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection);
+        // 2026-12-18: disaster protection supports REPAIR costs only — a REPLACEMENT (new device) is never subsidized, so the claim plays no part in its
+        // decision: it is decided on the remaining facts (a replacement the customer pays for is then sold through the REPLACEMENT_PURCHASE workflow).
+        var replacement = item.RepairMethod == RepairMethods.Replacement;
+        var disaster = replacement ? null : evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection);
         if (disaster?.Result == EligibilityResults.Eligible)
         {
             var applied = await CoverageApplication.ApplyAsync(data, diagnosis, request, item,
@@ -251,7 +259,8 @@ public static class AutomaticCoverage
             return Outcome(EntitlementOutcomes.InsufficientInformation, disaster.Explanation, reasons, disaster.MissingConditions.Select(m => $"{disaster.WarrantyType}: {m}").ToList());
 
         // 3. Data genuinely missing (warranty start, required evidence, an unlinked device…): supplied, then re-evaluated (never charged meanwhile).
-        var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview).ToList();
+        var review = evaluation.Candidates.Where(c => c.Result == EligibilityResults.RequiresReview
+                                                     && !(replacement && c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection)).ToList();
         var factual = review.Where(c => !WarrantyDiagnosisService.IsLegacyOnly(c)).ToList();
         if (factual.Count > 0)
             return Outcome(EntitlementOutcomes.InsufficientInformation, string.Join(" ", factual.Select(c => c.Explanation)), reasons,
@@ -263,8 +272,12 @@ public static class AutomaticCoverage
                     "Historical contract without a warranty schedule: a Manager decides it under the legacy rules with a recorded reason.", reasons)
                 : Outcome(EntitlementOutcomes.InsufficientInformation, WarrantyDiagnosisService.UnlinkedDevice, reasons, [WarrantyDiagnosisService.UnlinkedDevice]);
 
-        // 4. Not eligible for any warranty (explicit reasons): chargeable, quoted and agreed before any work.
-        var why = evaluation.Candidates.Count == 0 ? evaluation.Explanation : string.Join(" ", evaluation.Candidates.Select(c => $"{c.WarrantyType}: {c.Explanation}"));
+        // 4. Not eligible for any warranty (explicit reasons): chargeable, quoted and agreed before any work — or, for a REPLACEMENT, bought through the
+        // REPLACEMENT_PURCHASE workflow (never quoted in the after-sales request).
+        var why = evaluation.Candidates.Count == 0 ? evaluation.Explanation : string.Join(" ", evaluation.Candidates
+            .Where(c => !(replacement && c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection)).Select(c => $"{c.WarrantyType}: {c.Explanation}"));
+        if (replacement && evaluation.Candidates.Any(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection))
+            why = Text.Trim($"{why} {DisasterProtectionTerms.ReplacementExclusionReason}", 1000)!;
         var chargeable = await CoverageApplication.ApplyAsync(data, diagnosis, request, item, new CoverageDecision(item.Id, ItemCoverages.Chargeable, why, item.RepairMethod),
             claim, null, now, token);
         return chargeable is null
@@ -284,7 +297,7 @@ public static class AutomaticCoverage
         request.UpdatedAt = now;
         if (request.Status is not (ServiceRequestStatuses.InProgress or ServiceRequestStatuses.Scheduled))
             AfterSalesWorkflow.Move(data, request, AfterSalesWorkflow.NextStatus(items), actorUserId, "automatic warranty entitlement evaluation", now);
-        if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open))
+        if (items.Any(ItemCoverages.AwaitsQuotation))
             await AfterSalesWorkflow.OpenTaskAsync(data, SalesTaskTypes.RepairQuotation, request.CustomerUserId, request.Id, "Prepare the repair quotation.", now, token);
         foreach (var o in outcomes)
             AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "ENTITLEMENT_EVALUATED", actorUserId,
@@ -363,7 +376,7 @@ public static class DisasterClaimEvaluation
         AfterSalesHistory.Record(data, EventSubjects.Claim, claim.Id, eventType, null, reason, now);
         AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, eventType, null, reason, now);
         AfterSalesHistory.Notify(data, request.CustomerUserId, "CLAIM_DECIDED", status == ClaimStatuses.Approved
-            ? $"{request.RequestNumber}: yêu cầu bảo vệ thiên tai đủ điều kiện theo gói đã mua; phần hỗ trợ được áp dụng vào chi phí sửa chữa."
+            ? $"{request.RequestNumber}: yêu cầu bảo vệ thiên tai đủ điều kiện theo gói đã mua; phần hỗ trợ được áp dụng vào chi phí sửa chữa (không áp dụng cho chi phí mua thiết bị mới để thay thế)."
             : $"{request.RequestNumber}: yêu cầu bảo vệ thiên tai không đủ điều kiện: {reason}", now, request.Id);
     }
 }

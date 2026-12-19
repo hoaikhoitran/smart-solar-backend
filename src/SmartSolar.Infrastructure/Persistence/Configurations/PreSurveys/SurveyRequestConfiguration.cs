@@ -29,9 +29,11 @@ public sealed class SurveyRequestConfiguration
                 $"source IN ({string.Join(", ", SurveyRequestSources.All.Select(r => $"'{r}'"))})");
             t.HasCheckConstraint("ck_survey_request_source_pre_survey",
                 $"(source = '{SurveyRequestSources.PreSurvey}') = (pre_survey_id IS NOT NULL)");
-            // A replacement purchase always names its after-sales origin; no other source does.
+            // A replacement purchase always names its after-sales request and the original device (2026-12-18: the pickup is optional — an on-site purchase
+            // has none); no other source carries any origin.
             t.HasCheckConstraint("ck_survey_request_replacement_origin",
-                $"(source = '{SurveyRequestSources.ReplacementPurchase}') = (origin_pickup_item_id IS NOT NULL AND origin_service_request_id IS NOT NULL)");
+                $"(source = '{SurveyRequestSources.ReplacementPurchase}') = (origin_service_request_id IS NOT NULL AND origin_asset_id IS NOT NULL) "
+                + $"AND (source = '{SurveyRequestSources.ReplacementPurchase}' OR (origin_pickup_item_id IS NULL AND origin_asset_id IS NULL AND origin_service_item_id IS NULL))");
         });
 
         builder.HasKey(x => x.Id);
@@ -65,6 +67,16 @@ public sealed class SurveyRequestConfiguration
             .HasConstraintName("fk_survey_request_origin_service_request");
         builder.HasOne<SmartSolar.Modules.AfterSales.EquipmentPickupItem>().WithMany().HasForeignKey(x => x.OriginPickupItemId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("fk_survey_request_origin_pickup_item");
+        builder.Property(x => x.OriginAssetId).HasColumnName("origin_asset_id");
+        builder.Property(x => x.OriginServiceItemId).HasColumnName("origin_service_item_id");
+        // One open replacement purchase per original device across the on-site and off-site origins (the database decides concurrent requests).
+        builder.HasIndex(x => x.OriginAssetId, "ux_survey_request_open_replacement_purchase_asset").IsUnique()
+            .HasFilter($"origin_asset_id IS NOT NULL AND status NOT IN ('{nameof(SurveyRequestStatus.Cancelled)}', '{nameof(SurveyRequestStatus.Closed)}')");
+        builder.HasIndex(x => x.OriginServiceItemId, "ix_survey_request_origin_service_item");
+        builder.HasOne<SmartSolar.Modules.Installations.InstalledAsset>().WithMany().HasForeignKey(x => x.OriginAssetId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_survey_request_origin_asset");
+        builder.HasOne<SmartSolar.Modules.AfterSales.ServiceItem>().WithMany().HasForeignKey(x => x.OriginServiceItemId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_survey_request_origin_service_item");
 
         builder.Property(x => x.AssignedSaleId)
             .HasColumnName("assigned_sale_id")

@@ -68,6 +68,12 @@ public sealed partial class QuotationHandlers
             if (q.Status != QuotationStatuses.Draft)
                 return OperationResult<bool>.Fail(QuotationErrorCodes.NotDraft, "Issued, accepted or closed quotations cannot be edited; create a revision.");
             if (q.Revision != revision) return Stale(q);
+            // A replacement purchase (2026-12-19) prices only the new device, its installation and related charges: no package is bundled, and the original
+            // contract's packages are never transferred to the new device.
+            if ((await unitOfWork.GetSourceAsync(q.SurveyRequestId, token))?.IsReplacementPurchase == true)
+                return OperationResult<bool>.Fail(QuotationErrorCodes.ServicePackageIncompatible,
+                    "A replacement purchase quotation carries only the new device, its installation and related charges; service packages are not bundled with it.",
+                    new { packageId, kind });
             var catalog = await unitOfWork.GetServicePackageAsync(packageId, token);
             if (PackageProblem(catalog, kind) is { } problem) return OperationResult<bool>.Fail(problem.Code, problem.Message, new { packageId, kind });
 
@@ -137,7 +143,8 @@ public sealed partial class QuotationHandlers
     {
         target.PackageId = package.PackageId;
         target.PackageName = package.Name;
-        target.Description = package.Description;
+        // 2026-12-18: the snapshot of a disaster package states the repair-only benefit (an issued / signed snapshot is never rewritten).
+        target.Description = CustomerContracts.DisasterProtectionDisclosure.WithDisclosure(target.Kind, package.Description);
         target.ImageUrl = package.ImageUrl;
         target.PricingUnit = package.PricingUnit;
         target.UnitPrice = package.Price;

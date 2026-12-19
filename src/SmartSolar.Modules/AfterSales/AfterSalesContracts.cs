@@ -39,10 +39,17 @@ public sealed record SubscriptionFilter(Guid? CustomerUserId, Guid? ContractId, 
 public sealed record StaffSubscriptionRow(ServiceSubscription Subscription, string? ContractNumber, string? ContractStatus, string? CustomerName, string? CustomerEmail,
     PaymentAttemptItem? PaymentItem, PaymentAttempt? PaymentAttempt);
 
-/// <summary>One paid replacement purchase (a new installation contract lifecycle) started from an irreparable off-site device.</summary>
-public sealed record ReplacementPurchaseFact(Guid SurveyRequestId, Guid PickupItemId, Guid ServiceRequestId, string SurveyRequestStatus, Guid? AppointmentId,
+/// <summary>
+/// One paid replacement purchase (a new installation contract lifecycle) of an original device: started from an irreparable off-site device
+/// (<see cref="PickupItemId"/> set) or on site during a visit (2026-12-18, no pickup). <see cref="AssetId"/> is the original device.
+/// </summary>
+public sealed record ReplacementPurchaseFact(Guid SurveyRequestId, Guid? PickupItemId, Guid ServiceRequestId, string SurveyRequestStatus, Guid? AppointmentId,
     Guid? AppointmentTechnicianUserId, string? AppointmentStatus, Guid? QuotationId, string? QuotationStatus, Guid? ContractId, string? ContractNumber,
-    string? ContractStatus, DateTimeOffset OpenedAt);
+    string? ContractStatus, DateTimeOffset OpenedAt, Guid? AssetId = null, Guid? ServiceItemId = null)
+{
+    /// <summary>Still in progress (not withdrawn / closed): at most one per device.</summary>
+    public bool IsOpen => SurveyRequestStatus is not ("Cancelled" or "Closed");
+}
 
 public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 {
@@ -110,6 +117,17 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     /// appointment and the latest quotation / contract of the new Flow 2 lifecycle (traceability; null where not reached yet).
     /// </summary>
     Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesAsync(IReadOnlyCollection<Guid> pickupItemIds, CancellationToken cancellationToken);
+    /// <summary>Replacement purchases (any origin, newest first) of these original devices.</summary>
+    Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesForAssetsAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken);
+    /// <summary>Replacement purchases (any origin, newest first) opened for these diagnosed after-sales items.</summary>
+    Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesForItemsAsync(IReadOnlyCollection<Guid> serviceItemIds, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The technician's survey appointments that are not cancelled and end after <paramref name="from"/> (start, end), ordered by start: the
+    /// no-overlap exclusion of technician_appointment counts every one of them.
+    /// </summary>
+    Task<IReadOnlyList<(DateTimeOffset StartsAt, DateTimeOffset EndsAt)>> ListTechnicianAppointmentsAfterAsync(Guid technicianUserId, DateTimeOffset from,
+        CancellationToken cancellationToken);
 
     // ---- equipment identity and lookup (2026-12-08)
     /// <summary>Takes one unit off a count-based lot atomically (only while it still holds <paramref name="expectedQuantity"/> &gt; 1 units); rows changed (0 = raced).</summary>

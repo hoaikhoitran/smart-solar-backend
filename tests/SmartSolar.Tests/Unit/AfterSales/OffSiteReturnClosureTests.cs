@@ -29,7 +29,7 @@ public sealed class OffSiteReturnClosureTests
     }
 
     /// <summary>The failed device's unrepaired return authorized by the Manager (it is then ready to be booked).</summary>
-    private static async Task<(OffSiteRepairTests.OffSite O, Guid Item)> UnrepairedReturnAuthorizedAsync(AfterSalesTestContext ctx)
+    internal static async Task<(OffSiteRepairTests.OffSite O, Guid Item)> UnrepairedReturnAuthorizedAsync(AfterSalesTestContext ctx)
     {
         var (o, item) = await FailedChargeableRepairAsync(ctx);
         var authorized = await ctx.Pickups().AuthorizeUnrepairedReturnAsync(o.H.ManagerId, item, "Customer keeps the original panel", None);

@@ -95,14 +95,48 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
         => Db.EquipmentPickupItems.AsNoTracking().Join(Db.EquipmentPickupReceipts.AsNoTracking().Where(r => r.RequestId == requestId), i => i.ReceiptId, r => r.Id, (i, _) => i)
             .AnyAsync(i => i.Status == PickupItemStatuses.UnderRepair, cancellationToken);
 
-    public async Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesAsync(IReadOnlyCollection<Guid> pickupItemIds,
-        CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesAsync(IReadOnlyCollection<Guid> pickupItemIds, CancellationToken cancellationToken)
     {
         var ids = pickupItemIds.Distinct().ToList();
-        if (ids.Count == 0) return [];
+        return ids.Count == 0 ? Task.FromResult<IReadOnlyList<ReplacementPurchaseFact>>([])
+            : ReplacementPurchasesAsync(s => s.OriginPickupItemId != null && ids.Contains(s.OriginPickupItemId.Value), cancellationToken);
+    }
+
+    public Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesForAssetsAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken cancellationToken)
+    {
+        var ids = assetIds.Distinct().ToList();
+        return ids.Count == 0 ? Task.FromResult<IReadOnlyList<ReplacementPurchaseFact>>([])
+            : ReplacementPurchasesAsync(s => s.OriginAssetId != null && ids.Contains(s.OriginAssetId.Value), cancellationToken);
+    }
+
+    public Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesForItemsAsync(IReadOnlyCollection<Guid> serviceItemIds, CancellationToken cancellationToken)
+    {
+        var ids = serviceItemIds.Distinct().ToList();
+        return ids.Count == 0 ? Task.FromResult<IReadOnlyList<ReplacementPurchaseFact>>([])
+            : ReplacementPurchasesAsync(s => s.OriginServiceItemId != null && ids.Contains(s.OriginServiceItemId.Value), cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<(DateTimeOffset StartsAt, DateTimeOffset EndsAt)>> ListTechnicianAppointmentsAfterAsync(Guid technicianUserId,
+        DateTimeOffset from, CancellationToken cancellationToken)
+    {
+        // A completed appointment is busy only until it was completed (the same effective interval as the database no-overlap exclusion), so a purchase
+        // whose survey was confirmed early frees the rest of its hour for the next purchase of the visit.
+        var rows = await Db.TechnicianAppointments.AsNoTracking()
+            .Where(a => a.ReservedTechnicianUserId == technicianUserId && a.Status != SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Cancelled
+                        && a.EndsAt > from)
+            .Select(a => new { a.StartsAt, a.EndsAt, a.Status, a.CompletedAt }).ToListAsync(cancellationToken);
+        return rows.Select(a => (a.StartsAt, EndsAt: a.Status == SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Completed && a.CompletedAt is { } done
+                && done < a.EndsAt ? (done > a.StartsAt ? done : a.StartsAt) : a.EndsAt))
+            .Where(a => a.EndsAt > from).OrderBy(a => a.StartsAt).ToList();
+    }
+
+    private async Task<IReadOnlyList<ReplacementPurchaseFact>> ReplacementPurchasesAsync(
+        System.Linq.Expressions.Expression<Func<SmartSolar.Modules.PreSurvey.Entities.SurveyRequest, bool>> origin, CancellationToken cancellationToken)
+    {
         var requests = await Db.SurveyRequests.AsNoTracking()
-            .Where(s => s.OriginPickupItemId != null && ids.Contains(s.OriginPickupItemId.Value))
-            .Select(s => new { s.Id, PickupItemId = s.OriginPickupItemId!.Value, ServiceRequestId = s.OriginServiceRequestId!.Value, s.Status, s.SubmittedAt })
+            .Where(s => s.Source == SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase).Where(origin)
+            .Select(s => new { s.Id, PickupItemId = s.OriginPickupItemId, ServiceRequestId = s.OriginServiceRequestId!.Value, s.Status, s.SubmittedAt,
+                AssetId = s.OriginAssetId, ServiceItemId = s.OriginServiceItemId })
             .ToListAsync(cancellationToken);
         if (requests.Count == 0) return [];
         var requestIds = requests.Select(r => r.Id).ToList();
@@ -122,7 +156,7 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             var contract = quotation is null ? null
                 : contracts.Where(c => quotations.Any(q => q.SurveyRequestId == r.Id && q.Id == c.QuotationId)).OrderByDescending(c => c.CreatedAt).FirstOrDefault();
             return new ReplacementPurchaseFact(r.Id, r.PickupItemId, r.ServiceRequestId, r.Status.ToString(), appointment?.Id, appointment?.AssignedTechnicianUserId,
-                appointment?.Status, quotation?.Id, quotation?.Status, contract?.Id, contract?.ContractNumber, contract?.Status, r.SubmittedAt);
+                appointment?.Status, quotation?.Id, quotation?.Status, contract?.Id, contract?.ContractNumber, contract?.Status, r.SubmittedAt, r.AssetId, r.ServiceItemId);
         }).ToList();
     }
 

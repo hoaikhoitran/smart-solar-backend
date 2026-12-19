@@ -4,11 +4,12 @@ using SmartSolar.Modules.Common.Results;
 
 namespace SmartSolar.Modules.Quotations;
 
-/// <summary>What quotation creation needs from Flow 1 and the on-site survey.</summary>
+/// <summary>What quotation creation needs from Flow 1 and the on-site survey. <see cref="IsReplacementPurchase"/>: the request buys a replacement for one
+/// damaged device (REPLACEMENT_PURCHASE): its quotation carries only the new device, its installation and related charges, never a service package.</summary>
 public sealed record QuotationSource(
     Guid SurveyRequestId, Guid? AssignedSaleId, string SurveyRequestStatus, Guid CustomerUserId, string CustomerName,
     string? CustomerPhone, string CustomerEmail, string PropertyName, string Province, string? District, string? StreetLine,
-    Guid? OnSiteSurveyReportId, string? OnSiteSurveyStatus, int OnSiteSurveyVersion);
+    Guid? OnSiteSurveyReportId, string? OnSiteSurveyStatus, int OnSiteSurveyVersion, bool IsReplacementPurchase = false);
 
 public sealed record CatalogProductSnapshot(Guid ProductId, string Sku, string Name, string Brand, string? Model, string Unit, decimal UnitPrice, string Currency, bool IsActive,
     string ProductType = "", decimal? RatedPowerW = null);

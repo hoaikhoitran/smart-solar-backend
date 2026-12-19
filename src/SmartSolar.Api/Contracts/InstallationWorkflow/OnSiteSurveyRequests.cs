@@ -18,6 +18,15 @@ public sealed record BillOfMaterialsRequest(IReadOnlyList<BillOfMaterialsItemReq
 
 public sealed record OnSiteSurveyAttachmentRequest(Guid FileId, string? Category, string? Caption);
 
+/// <summary>
+/// Replacement purchase compatibility confirmation. <c>changesRequired</c> (required): <c>[]</c> when the replacement needs no change, otherwise any of
+/// STRUCTURAL, ELECTRICAL, CONFIGURATION (the full survey is then required). The three criteria (SUITABLE / NOT_SUITABLE) are assessed now;
+/// <c>feasibilityReasons</c> is required when one is NOT_SUITABLE. <c>evidenceFileId</c>: a verified ON_SITE_SURVEY_EVIDENCE photo of the replacement
+/// position (category default SITE). <c>revision</c>: the purchase survey's revision when a draft exists.
+/// </summary>
+public sealed record ReplacementCompatibilityRequest(IReadOnlyList<string>? ChangesRequired, string? FireSafetySuitability, string? StructuralSuitability,
+    string? ElectricalSuitability, string? FeasibilityReasons, Guid? EvidenceFileId, string? EvidenceCategory, string? Notes, int? Revision);
+
 public sealed record RevisionRequest(int Revision);
 
 public sealed record OnSiteSurveyAmendmentRequest(int Revision, string? Reason, OnSiteSurveyRequest? Changes, IReadOnlyList<Guid>? AdditionalFileIds);

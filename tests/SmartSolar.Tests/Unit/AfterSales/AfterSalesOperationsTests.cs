@@ -89,7 +89,7 @@ public sealed class AfterSalesOperationsTests
         var task = await QuotationTaskAsync(ctx, h);
         Assert.True((await ctx.Tasks().ClaimAsync(h.SalesId, task.TaskId, None)).Succeeded);
         var item = (await ctx.Data().ListItemsAsync(task.RequestId!.Value, false, None)).Single().Id;
-        var v1 = await ctx.IssueAsync(h, task.RequestId.Value, new QuotationLineInput(item, null, 100_000, 0));
+        var v1 = await ctx.IssueAsync(h, task.RequestId.Value, new QuotationLineInput(item, null, 0, 100_000));
 
         var settings = new SystemSettingsService(new SystemSettingsUnitOfWork(ctx.Db), SchedulingPolicyDefinitions.Default, ctx.Installation.Scheduling.Policies,
             new SchedulingPolicyCache(TimeSpan.Zero), ctx.Clock, NullLogger<SystemSettingsService>.Instance);
@@ -98,7 +98,7 @@ public sealed class AfterSalesOperationsTests
         Assert.True(updated.Succeeded, updated.Message);
         Assert.Equal(1, await ctx.Db.Set<SystemSettingRevision>().CountAsync(r => r.Key == AfterSalesSettingKeys.QuotationValidityDays));   // audited
 
-        var v2 = await ctx.IssueAsync(h, task.RequestId.Value, new QuotationLineInput(item, null, 90_000, 0));
+        var v2 = await ctx.IssueAsync(h, task.RequestId.Value, new QuotationLineInput(item, null, 0, 90_000));
         Assert.Equal(ctx.Clock.GetUtcNow().AddDays(3), v2.ExpiresAt);
         Assert.Equal(v1.IssuedAt.AddDays(7), (await ctx.Db.ServiceQuotations.AsNoTracking().SingleAsync(q => q.Id == v1.QuotationId)).ExpiresAt);
     }

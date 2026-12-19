@@ -82,6 +82,31 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
                 request.AdditionalFileIds, request.Revision), cancellationToken))
             : UnauthorizedFailure();
 
+    /// <summary>
+    /// Replacement purchase only: whether the existing installation's verified survey can be reused for this purchase appointment (<c>canConfirm</c>, or the
+    /// <c>reassessmentReasons</c>), with the original survey's measurements and obstacles to show before confirming. 409
+    /// ONSITE_SURVEY_NOT_REPLACEMENT_PURCHASE for any other appointment.
+    /// </summary>
+    [HttpGet("replacement-basis")]
+    [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyReadPolicy)]
+    public async Task<IActionResult> ReplacementBasis(Guid appointmentId, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user ? Respond(await handlers.GetReplacementBasisAsync(user, appointmentId, cancellationToken)) : UnauthorizedFailure();
+
+    /// <summary>
+    /// Replacement purchase only: completes the purchase's survey from the existing installation's verified survey and your on-site confirmation
+    /// (<c>changesRequired: []</c>, the three criteria re-assessed, one new verified photo), and completes the appointment and the request; then build the
+    /// quotation cart. 409 ONSITE_SURVEY_REASSESSMENT_REQUIRED (nothing written, <c>details.reasons</c>) when the original survey cannot be reused or a change
+    /// is reported: complete the normal on-site survey on this appointment instead.
+    /// </summary>
+    [HttpPost("replacement-compatibility")]
+    [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
+    public async Task<IActionResult> ConfirmReplacementCompatibility(Guid appointmentId, [FromBody] ReplacementCompatibilityRequest request, CancellationToken cancellationToken)
+        => CurrentUserId() is { } user
+            ? Respond(await handlers.ConfirmReplacementCompatibilityAsync(user, appointmentId, new ReplacementCompatibilityInput(request.ChangesRequired,
+                request.FireSafetySuitability, request.StructuralSuitability, request.ElectricalSuitability, request.FeasibilityReasons, request.EvidenceFileId,
+                request.EvidenceCategory, request.Notes, request.Revision), cancellationToken))
+            : UnauthorizedFailure();
+
     internal static OnSiteSurveyData ToData(OnSiteSurveyRequest r) => new(
         r.RoofType, r.RoofMaterial, r.RoofLengthM, r.RoofWidthM, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.RoofCondition,
         r.ElectricalCabinetNotes, r.ElectricalConnectionNotes, r.InstallationFeasibility, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes,

@@ -180,4 +180,35 @@ public static class OnSiteSurveyErrorCodes
     public const string CommerciallyLocked = "ONSITE_SURVEY_COMMERCIALLY_LOCKED";
     /// <summary>The survey request was withdrawn or closed (409).</summary>
     public const string RequestClosed = "ONSITE_SURVEY_REQUEST_CLOSED";
+    /// <summary>The compatibility confirmation applies only to a REPLACEMENT_PURCHASE survey request (409).</summary>
+    public const string NotReplacementPurchase = "ONSITE_SURVEY_NOT_REPLACEMENT_PURCHASE";
+    /// <summary>
+    /// The original installation's survey cannot be reused (missing, incomplete, not FEASIBLE) or the technician reported structural, electrical or
+    /// configuration changes: nothing was written; run the normal on-site survey on the same appointment (409, <c>details.reasons</c> =
+    /// <see cref="ReplacementSurveyReasons"/>).
+    /// </summary>
+    public const string ReassessmentRequired = "ONSITE_SURVEY_REASSESSMENT_REQUIRED";
+}
+
+/// <summary>Why a replacement purchase needs the full on-site survey instead of the compatibility confirmation (2026-12-19).</summary>
+public static class ReplacementSurveyReasons
+{
+    /// <summary>after_sales_event type of the confirmation (on the purchase's report, the original device and the originating after-sales request).</summary>
+    public const string ConfirmedEvent = "REPLACEMENT_COMPATIBILITY_CONFIRMED";
+
+    /// <summary>The original device's installation has no completed on-site survey (for example a legacy installation).</summary>
+    public const string OriginalSurveyNotFound = "ORIGINAL_SURVEY_NOT_FOUND";
+    /// <summary>The original survey misses a mandatory measurement or one of the three criteria (fire safety, roof structure, electrical connection).</summary>
+    public const string OriginalSurveyIncomplete = "ORIGINAL_SURVEY_INCOMPLETE";
+    /// <summary>The original survey is not FEASIBLE, or carries a criterion NOT_SUITABLE / an older conditional value.</summary>
+    public const string OriginalSurveyNotFeasible = "ORIGINAL_SURVEY_NOT_FEASIBLE";
+    public const string StructuralChange = "STRUCTURAL_CHANGE_REQUIRED";
+    public const string ElectricalChange = "ELECTRICAL_CHANGE_REQUIRED";
+    public const string ConfigurationChange = "CONFIGURATION_CHANGE_REQUIRED";
+
+    /// <summary>The changes a technician can report (<c>changesRequired</c>) and the reason each one gives.</summary>
+    public static readonly IReadOnlyDictionary<string, string> Changes = new Dictionary<string, string>
+    {
+        ["STRUCTURAL"] = StructuralChange, ["ELECTRICAL"] = ElectricalChange, ["CONFIGURATION"] = ConfigurationChange,
+    };
 }

@@ -43,9 +43,10 @@ public sealed record ReturnBookingInput(IReadOnlyList<Guid>? PickupItemIds, Date
 
 /// <summary>
 /// The paid replacement purchase opened from the equipment-return visit (2026-12-13): a REPLACEMENT_PURCHASE survey request with the technician's on-site
-/// survey appointment. Next steps are the existing Flow 2 endpoints with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: on-site survey
-/// (start → save → complete with the three criteria), quotation cart → issue → customer's on-site decision (AGREED creates the new contract), contract
-/// finalization, customer signature, Manager countersignature, 30% deposit, installation, acceptance, 70% balance.
+/// survey appointment. Next steps with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: the compatibility confirmation reusing the existing
+/// installation's survey (2026-12-19; the full on-site survey start → save → complete when a reassessment is required), then the existing Flow 2: quotation
+/// cart → issue → customer's on-site decision (AGREED creates the new contract), contract finalization, customer signature, Manager countersignature, 30%
+/// deposit, installation, acceptance, 70% balance.
 /// </summary>
 public sealed record ReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginPickupItemId,
     Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId);
@@ -386,8 +387,9 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     /// Technician, during their own started return visit of the request: the customer agreed to BUY a new device to replace one that could not be repaired
     /// and is being (or was) returned unrepaired. Opens the new commercial transaction as the existing Flow 2 — a REPLACEMENT_PURCHASE survey request for
     /// the same site, linked to the original request and pickup item, with an on-site survey appointment accepted by this technician for now (no customer
-    /// re-booking: the technician is on site). Nothing is copied from the earlier survey: the technician completes the required assessment (three criteria,
-    /// photos, bill of materials) through the existing on-site survey endpoints. The original contract, its quantity, warranty and payments are never
+    /// re-booking: the technician is on site). The technician then confirms compatibility from the existing installation's verified survey (the three criteria
+    /// re-assessed and one new photo; the measurements carried over and labelled as such, never the bill of materials), or completes the full on-site survey
+    /// when a reassessment is required. The original contract, its quantity, warranty and payments are never
     /// changed; the new device belongs to the new contract. Idempotent: an open replacement purchase of the device is returned (one per device; a declined /
     /// withdrawn one can be followed by a new one). A free warranty replacement is never sold this way.
     /// </summary>
@@ -405,7 +407,9 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                 return NotFound(AfterSalesErrorCodes.PickupItemNotFound, "Pickup item was not found.");
             var installation = await data.GetInstallationAsync(request.ProjectId, token);
             if (installation is null) return Bad("The request has no installation.");
-            if ((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.SurveyRequestStatus is not ("Cancelled" or "Closed")) is { } open)
+            // One open purchase per device, whatever its origin (this pickup, or opened on site during another visit — 2026-12-18).
+            if (((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.IsOpen)
+                 ?? (await data.ListReplacementPurchasesForAssetsAsync([item.AssetId], token)).FirstOrDefault(p => p.IsOpen)) is { } open)
             {
                 view = new ReplacementPurchaseView(open.SurveyRequestId, open.AppointmentId ?? Guid.Empty, false, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber,
                     installation.ContractId, request.PropertySiteId);
@@ -423,28 +427,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     "A replacement of this device was already agreed and paid in the previous replacement flow: it is completed there, not sold again.");
 
             var now = time.GetUtcNow();
-            var surveyRequest = new PreSurvey.Entities.SurveyRequest
-            {
-                Id = Guid.NewGuid(), PreSurveyId = null, PropertySiteId = request.PropertySiteId, Source = PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase,
-                Status = PreSurvey.Enums.SurveyRequestStatus.Scheduled, SubmittedAt = now, AssignedAt = now, ScheduledAt = now,
-                OriginServiceRequestId = request.Id, OriginPickupItemId = item.Id,
-            };
-            data.Add(surveyRequest);
-            await data.SaveChangesAsync(token);   // the open-purchase unique index decides a concurrent second request before the appointment is written
-            var appointment = new Scheduling.Entities.TechnicianAppointment
-            {
-                Id = Guid.NewGuid(), AppointmentType = Scheduling.Constants.AppointmentTypes.PreSurvey, SurveyRequestId = surveyRequest.Id,
-                PropertySiteId = request.PropertySiteId, OperationalZoneId = installation.OperationalZoneId, StartsAt = now, EndsAt = now.AddMinutes(ReplacementSurveyMinutes),
-                ReservedTechnicianUserId = technicianUserId, AssignedTechnicianUserId = technicianUserId, Status = Scheduling.Constants.AppointmentStatuses.Accepted,
-                AssignmentSource = Scheduling.Constants.AssignmentSources.SelfAccepted, CustomerNote = Text.Trim($"Mua thiết bị thay thế cho {item.OriginalSerialNumber} ({request.RequestNumber})", 1000),
-                BookedByUserId = technicianUserId, BookedAt = now, AcceptedAt = now, AssignedAt = now, CreatedAt = now, UpdatedAt = now,
-            };
-            data.Add(appointment);
-            Touch(request, now);
-            AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
-                $"{receipt.ReceiptNumber}: {item.OriginalSerialNumber} — new purchase survey request {surveyRequest.Id} (new contract; original contract {installation.ContractId} unchanged)", now);
-            AfterSalesHistory.Record(data, EventSubjects.Asset, item.AssetId, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
-                $"survey request {surveyRequest.Id} (paid replacement under a new contract)", now);
+            var (surveyRequest, appointment) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, item.AssetId,
+                item.OriginalSerialNumber, item.ServiceItemId, item.Id, receipt.ReceiptNumber, now, token);
             view = new ReplacementPurchaseView(surveyRequest.Id, appointment.Id, true, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber, installation.ContractId,
                 request.PropertySiteId);
             return OperationResult<bool>.Ok(true);
@@ -455,9 +439,6 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             return await StartReplacementPurchaseAsync(technicianUserId, visitId, pickupItemId, cancellationToken);
         return result.As<ReplacementPurchaseView>();
     }
-
-    /// <summary>Length of the on-site survey appointment opened during the return visit (the survey itself ends when the technician completes it).</summary>
-    private const int ReplacementSurveyMinutes = 60;
 
     // ================================================================== customer
 

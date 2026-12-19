@@ -79,14 +79,44 @@ public sealed partial class ServiceQuotationHandlers(
                 return Invalid("lines", "Amounts are whole VND, not negative, and every line costs something.");
         }
         var items = await data.ListItemsAsync(requestId, false, cancellationToken);
+        // 2026-12-18: the open version being superseded — a line it already carried (necessarily issued before these rules) may be re-priced on its terms.
+        var previous = StoredQuotationLines.Parse(open);
+        // Physical parts are classified by their catalog product type (technician pricing). The Sales free amounts cannot be classified, so they price labor
+        // and transport only; a Sales version that already carried parts may keep them at most at the same amount (historical, re-priced).
+        if (componentsByItem is null && input.Lines.Any(l => l.PartsAmount > 0))
+        {
+            var salesBefore = open?.IssuedByRole == QuotationIssuers.Sales ? previous : null;
+            var keeps = salesBefore is not null
+                        && input.Lines.Where(l => l.ItemId is not null && l.PartsAmount > 0).All(l => salesBefore.PartsOf(l.ItemId!.Value) >= l.PartsAmount)
+                        && salesBefore.ItemlessParts >= input.Lines.Where(l => l.ItemId is null).Sum(l => l.PartsAmount);
+            if (!keeps)
+                return Fail(AfterSalesErrorCodes.PartsRequireCatalogPricing,
+                    "Parts are priced only from the catalog by the technician of the request (POST /api/technicians/me/after-sales/requests/{requestId}/quotations), "
+                    + "which classifies every physical product; a Sales quotation prices labor and transport only. A new device the customer pays for is bought "
+                    + "through the REPLACEMENT_PURCHASE workflow.");
+        }
+        // A whole device (panel, inverter, battery, meter) is never sold as a part of an after-sales repair — diagnosed or legacy item, whatever its status:
+        // replacing it is a replacement purchase. Only a device line the superseded version already carried (same product, no higher quantity) is kept.
+        if (componentsByItem is not null && input.Lines.FirstOrDefault(l => l.ItemId is { } id
+                && componentsByItem.GetValueOrDefault(id)?.Any(c => IsWholeDevice(c) && !previous.CarriedDevice(id, c)) == true) is { } devicePart)
+            return Fail(AfterSalesErrorCodes.ReplacementRequiresPurchase,
+                $"Item {devicePart.ItemId}: a whole device is never sold as a repair part. A device that must be replaced at the customer's cost is diagnosed as a "
+                + "REPLACEMENT and bought through the REPLACEMENT_PURCHASE workflow offered by the technician during a visit.");
         // Business V3: an unresolved diagnosis (or one returned for correction) never becomes chargeable work.
         if (items.Any(i => DiagnosisStates.BlocksDecision(i.DiagnosisState)))
             return Fail(AfterSalesErrorCodes.DiagnosisUnresolved, "An item's diagnosis is unresolved or waits for correction; it must be classified and decided before any quotation.");
         // FAULT requests and inspected one-time maintenance price their diagnosed items; a legacy one-time maintenance (no inspection) has free lines.
         if (request.Kind == ServiceRequestKinds.Fault || items.Count > 0)
         {
+            // 2026-12-18: a new device the customer pays for is sold only through the REPLACEMENT_PURCHASE workflow (independent quotation and new contract),
+            // never through an after-sales quotation — with or without disaster support. Items already QUOTED in an open quotation (historical) stay priceable.
+            if (input.Lines.Select(l => items.FirstOrDefault(i => i.Id == l.ItemId)).FirstOrDefault(i => i is not null && ItemCoverages.AwaitsReplacementPurchase(i)) is { } sale)
+                return Fail(AfterSalesErrorCodes.ReplacementRequiresPurchase,
+                    $"Item {sale.Id} is a replacement the customer pays for: it is bought through the REPLACEMENT_PURCHASE workflow offered by the technician during a "
+                    + "visit (POST /api/technicians/me/after-sales/visits/{visitId}/damaged-devices/{assetId}/replacement-purchase), never quoted here.");
             // The customer accepts the WHOLE chargeable part: every open chargeable / disaster item must be priced exactly once.
-            var quotable = items.Where(i => ItemCoverages.NeedsQuotation(i) && i.Status is ItemStatuses.Open or ItemStatuses.Quoted).Select(i => i.Id).ToHashSet();
+            var quotable = items.Where(i => ItemCoverages.AwaitsQuotation(i) || ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Quoted)
+                .Select(i => i.Id).ToHashSet();
             var priced = input.Lines.Select(l => l.ItemId).ToList();
             if (priced.Any(id => id is null) || priced.Distinct().Count() != priced.Count || !quotable.SetEquals(priced.Select(id => id!.Value)))
                 return Invalid("lines", "Price every chargeable item of the diagnosis once (and nothing else).");
@@ -182,9 +212,16 @@ public sealed partial class ServiceQuotationHandlers(
                 };
                 quotation.TotalAmount = quotation.PartsAmount + quotation.LaborAmount + quotation.TransportAmount;
 
-                // Disaster support for the protected items, capped by the incident's and the term's remaining limits; reserved now.
+                // Disaster support for the protected items, capped by the incident's and the term's remaining limits; reserved now. 2026-12-18: it supports
+                // REPAIR costs only — the price of new replacement equipment (a whole device component, or a historical replacement-sale item re-priced) is
+                // never subsidized. A historical open version that subsidized equipment keeps that support when re-priced, never more than it carried.
                 var disasterAmount = input.Lines.Where(l => trackedItems.FirstOrDefault(i => i.Id == l.ItemId)?.Coverage == ItemCoverages.DisasterProtection)
-                    .Sum(l => l.PartsAmount + l.LaborAmount + l.TransportAmount);
+                    .Sum(l =>
+                    {
+                        var equipment = NewEquipmentAmount(l, componentsByItem, items);
+                        var kept = open is { DisasterSupportAmount: > 0 } ? Math.Min(equipment, previous.EquipmentOf(l.ItemId!.Value, items)) : 0m;
+                        return l.PartsAmount + l.LaborAmount + l.TransportAmount - equipment + kept;
+                    });
                 if (disasterAmount > 0)
                 {
                     var claim = await data.FindClaimForRequestAsync(requestId, true, token);
@@ -229,6 +266,63 @@ public sealed partial class ServiceQuotationHandlers(
         {
             // Another quotation reserved support from the same balance at the same time: re-read and issue again.
             return Fail(AfterSalesErrorCodes.StaleRevision, "The request or its protection balance changed meanwhile. Reload and try again.");
+        }
+    }
+
+    /// <summary>A catalog component that is a whole tracked device (panel, inverter, battery, meter) sold as a part.</summary>
+    internal static bool IsWholeDevice(QuotationComponentSnapshot c)
+        => c.Kind == "PARTS" && c.ProductType is { } type && Catalog.Constants.ProductTypes.TrackedEquipmentTypes.Contains(type);
+
+    /// <summary>
+    /// The part of a line that is new replacement equipment (never subsidized by disaster protection): the whole line of a replacement-sale item, or the
+    /// whole-device components of a technician-priced line.
+    /// </summary>
+    private static decimal NewEquipmentAmount(QuotationLineInput line, IReadOnlyDictionary<Guid, IReadOnlyList<QuotationComponentSnapshot>>? componentsByItem,
+        IReadOnlyList<ServiceItem> items)
+    {
+        if (line.ItemId is not { } itemId) return 0m;
+        if (items.FirstOrDefault(i => i.Id == itemId) is { } item && ItemCoverages.IsReplacementSale(item))
+            return line.PartsAmount + line.LaborAmount + line.TransportAmount;
+        return componentsByItem?.GetValueOrDefault(itemId)?.Where(IsWholeDevice).Sum(c => c.Amount) ?? 0m;
+    }
+
+    /// <summary>
+    /// The lines of a stored quotation version (service_quotation.lines), read to decide what a new version may keep from the version it supersedes
+    /// (2026-12-18) and what a paid version sold.
+    /// </summary>
+    internal sealed class StoredQuotationLines
+    {
+        private sealed record Line(Guid? ItemId, decimal PartsAmount, decimal LaborAmount, decimal TransportAmount, IReadOnlyList<QuotationComponentSnapshot>? Components);
+
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+        private readonly IReadOnlyList<Line> lines;
+
+        private StoredQuotationLines(IReadOnlyList<Line> lines) => this.lines = lines;
+
+        public static StoredQuotationLines Parse(ServiceQuotation? quotation)
+            => new(quotation is null ? [] : JsonSerializer.Deserialize<List<Line>>(quotation.LinesJson, Json) ?? []);
+
+        private Line? Of(Guid itemId) => lines.FirstOrDefault(l => l.ItemId == itemId);
+
+        public decimal PartsOf(Guid itemId) => Of(itemId)?.PartsAmount ?? 0m;
+
+        public decimal ItemlessParts => lines.Where(l => l.ItemId is null).Sum(l => l.PartsAmount);
+
+        /// <summary>The version already sold this whole device for the item (same catalog product, at least this quantity).</summary>
+        public bool CarriedDevice(Guid itemId, QuotationComponentSnapshot device)
+            => Of(itemId)?.Components?.Any(c => IsWholeDevice(c) && c.ProductId == device.ProductId && c.Quantity >= device.Quantity) == true;
+
+        /// <summary>The item's line sold a whole device: a whole-device catalog component, or (Sales free amounts, before 2026-12-18) any parts amount.</summary>
+        public bool SoldDevice(Guid itemId)
+            => Of(itemId) is { } line && (line.Components?.Any(IsWholeDevice) == true || line.Components is null && line.PartsAmount > 0);
+
+        /// <summary>The new equipment the version priced for the item (the whole line of a replacement-sale item, else its whole-device components).</summary>
+        public decimal EquipmentOf(Guid itemId, IReadOnlyList<ServiceItem> items)
+        {
+            if (Of(itemId) is not { } line) return 0m;
+            if (items.FirstOrDefault(i => i.Id == itemId) is { } item && ItemCoverages.IsReplacementSale(item))
+                return line.PartsAmount + line.LaborAmount + line.TransportAmount;
+            return line.Components?.Where(IsWholeDevice).Sum(c => c.Amount) ?? 0m;
         }
     }
 

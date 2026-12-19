@@ -365,8 +365,11 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
         Store(item, evaluation);
         var hasReason = !string.IsNullOrWhiteSpace(reason);
         var eligibleFree = evaluation.Candidates.FirstOrDefault(c => c.Result == EligibilityResults.Eligible && FreeTypes.Contains(c.WarrantyType));
+        // 2026-12-18: disaster protection never subsidizes a new replacement device, so a claim (approved or pending) plays no part in a REPLACEMENT decision.
+        var replacementMethod = method == RepairMethods.Replacement;
         var disaster = evaluation.Candidates.FirstOrDefault(c => c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection);
-        var unresolvedReview = evaluation.Candidates.FirstOrDefault(c => c.Result == EligibilityResults.RequiresReview && !LegacyOnly(c));
+        var unresolvedReview = evaluation.Candidates.FirstOrDefault(c => c.Result == EligibilityResults.RequiresReview && !LegacyOnly(c)
+                                                                         && !(replacementMethod && c.WarrantyType == EvaluatedWarrantyTypes.DisasterProtection));
         var type = WarrantyTypeOf(coverage);
 
         OperationResult<bool> Refuse(string code, string message) => OperationResult<bool>.Fail(code, $"Item {item.Id}: {message}", new { evaluation });
@@ -386,7 +389,7 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
                 if (replacement is { Basis: ReplacementBases.Independent } && replacement.Result != EligibilityResults.Eligible)
                     return OperationResult<bool>.Fail(WarrantyErrorCodes.ReplacementNotEligible,
                         $"Item {item.Id}: the device is not eligible for a free manufacturer replacement ({replacement?.Explanation ?? "no device"}): decide a repair method, "
-                        + "or confirm the missing replacement facts, or decide the replacement as CHARGEABLE.", new { replacement });
+                        + "or confirm the missing replacement facts; a new device the customer pays for is bought through the REPLACEMENT_PURCHASE workflow.", new { replacement });
             }
             if (candidate.Result == EligibilityResults.Eligible && Uncovered(candidate) is { Count: > 0 } notCovered)
             {
@@ -419,10 +422,13 @@ public sealed class WarrantyDiagnosisService(IAfterSalesUnitOfWork data, IWarran
                 $"the {eligibleFree.WarrantyType} warranty is ELIGIBLE: decide that coverage — any component its remedy scope does not cover is computed as payable by the "
                 + "server. The covered work is never charged; if the diagnosis is wrong, correct the fault code and re-evaluate.");
         if (coverage == ItemCoverages.DisasterProtection)
+        {
+            if (replacementMethod) return Refuse(AfterSalesErrorCodes.DisasterReplacementExcluded, DisasterProtectionTerms.ReplacementExclusionReason);
             return disaster?.Result == EligibilityResults.Eligible ? null
                 : Refuse(AfterSalesErrorCodes.CoverageNotSupported, disaster?.Explanation ?? "no disaster-protection claim applies.");
-        // CHARGEABLE (non-coverage).
-        if (disaster?.Result == EligibilityResults.Eligible)
+        }
+        // CHARGEABLE (non-coverage). A REPLACEMENT is never subsidized: it is chargeable (bought through REPLACEMENT_PURCHASE) whatever the claim.
+        if (disaster?.Result == EligibilityResults.Eligible && !replacementMethod)
             return Refuse(AfterSalesErrorCodes.CoverageNotSupported, "an approved disaster-protection claim applies: decide the item as DISASTER_PROTECTION.");
         if (unresolvedReview is not null)
             return Refuse(AfterSalesErrorCodes.EvaluationFactsMissing,

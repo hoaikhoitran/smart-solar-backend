@@ -9,6 +9,12 @@ public static class TechnicalDataSources
     public const string OnSiteMeasurement = "ON_SITE_MEASUREMENT";
     /// <summary>The equipment configuration of the agreed quotation / contract.</summary>
     public const string ApprovedConfiguration = "APPROVED_CONFIGURATION";
+    /// <summary>
+    /// Replacement purchase (2026-12-19): the measurements of the original installation's verified on-site survey, carried over to the purchase's own
+    /// survey after the technician confirmed on site that the replacement needs no structural, electrical or configuration change and re-assessed the three
+    /// criteria. Not a new measurement; the purchase survey's notes name the original survey and its version.
+    /// </summary>
+    public const string ConfirmedOriginalSurvey = "CONFIRMED_ORIGINAL_SURVEY";
 }
 
 /// <summary>The customer's selected pre-survey simulation, labelled as an estimate.</summary>

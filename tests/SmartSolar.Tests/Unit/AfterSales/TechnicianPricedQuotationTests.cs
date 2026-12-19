@@ -148,7 +148,8 @@ public sealed class TechnicianPricedQuotationTests
         // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var stormItems = await storm.InspectedAsync(hs, fault.RequestId, storm.Clock.GetUtcNow().AddDays(2), Item("Panels"));
         await storm.DecideAsync(hs, fault.RequestId, (stormItems[0], ItemCoverages.DisasterProtection));
-        var panel = await CatalogAsync(storm, "PNL-REPL", ProductTypes.SolarPanel, 2_000_000m);
+        // A repair material (2026-12-18: a whole device is new equipment, never part of a disaster-supported repair).
+        var panel = await CatalogAsync(storm, "JBX-REPAIR", "JUNCTION_BOX", 2_000_000m);
         var supported = await storm.Quotations().IssueByTechnicianAsync(hs.TechnicianId, fault.RequestId,
             new TechnicianQuotationInput([Line(stormItems[0], (panel.Id, 2))], null, null), None);
         var sq = Assert.Single(supported.Value!.Quotations);

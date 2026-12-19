@@ -51,16 +51,17 @@ public static class AfterSalesWorkflow
     /// <summary>
     /// Where a FAULT (or one-time maintenance) request goes once nobody is working on site, derived from its items:
     /// a coverage decision is missing → AWAITING_DECISION; chargeable items without an open quotation → AWAITING_QUOTATION;
-    /// a quotation waits for the customer → AWAITING_CUSTOMER; authorized work is left → READY_FOR_WORK;
+    /// a quotation waits for the customer → AWAITING_CUSTOMER; authorized work is left, or a replacement the customer pays for waits for the decision on the
+    /// REPLACEMENT_PURCHASE offered by the technician during a visit (2026-12-18: never quoted here) → READY_FOR_WORK;
     /// every item was declined (the customer rejected all paid work) → CANCELLED; otherwise the work is done →
     /// PENDING_CUSTOMER_ACCEPTANCE (one final acceptance for the whole request).
     /// </summary>
     public static string NextStatus(IReadOnlyList<ServiceItem> items)
     {
         if (items.Any(i => i.Coverage == ItemCoverages.Pending && i.Status == ItemStatuses.Open)) return ServiceRequestStatuses.AwaitingDecision;
-        if (items.Any(i => ItemCoverages.NeedsQuotation(i) && i.Status == ItemStatuses.Open)) return ServiceRequestStatuses.AwaitingQuotation;
+        if (items.Any(ItemCoverages.AwaitsQuotation)) return ServiceRequestStatuses.AwaitingQuotation;
         if (items.Any(i => i.Status == ItemStatuses.Quoted)) return ServiceRequestStatuses.AwaitingCustomer;
-        if (items.Any(i => i.Status == ItemStatuses.Authorized)) return ServiceRequestStatuses.ReadyForWork;
+        if (items.Any(i => i.Status == ItemStatuses.Authorized || ItemCoverages.AwaitsReplacementPurchase(i))) return ServiceRequestStatuses.ReadyForWork;
         if (items.Count > 0 && items.All(i => i.Status == ItemStatuses.Declined)) return ServiceRequestStatuses.Cancelled;
         return ServiceRequestStatuses.PendingCustomerAcceptance;
     }

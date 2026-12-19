@@ -63,7 +63,8 @@ public sealed class AfterSalesTechnicianCashE2ETests
         // 2026-12-14: no Manager claim approval — evaluated automatically when the inspected item's coverage is decided.
         var items = await ctx.InspectedAsync(h, fault.RequestId, ctx.Clock.GetUtcNow().AddDays(2), new DiagnosedItemInput(null, "Panels", "cracked", null));
         await ctx.DecideAsync(h, fault.RequestId, (items[0], ItemCoverages.DisasterProtection));
-        var panel = await CatalogAsync(ctx, "PNL-E2E", ProductTypes.SolarPanel, 2_000_000m);
+        // A repair material (2026-12-18: a whole device is new equipment, never part of a disaster-supported repair).
+        var panel = await CatalogAsync(ctx, "JBX-E2E", "JUNCTION_BOX", 2_000_000m);
         var q = Assert.Single((await ctx.Quotations().IssueByTechnicianAsync(h.TechnicianId, fault.RequestId,
             new TechnicianQuotationInput([Line(items[0], (panel.Id, 2))], null, null), None)).Value!.Quotations);
         var attemptId = await AfterSalesTechnicianCashTests.CashOpenedAsync(ctx, h.TechnicianId, q.QuotationId);

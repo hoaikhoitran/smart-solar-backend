@@ -32,8 +32,8 @@ public sealed class PostgresSelectedSimulationAlgorithmVersionTests
         await using var database = await PostgresTestDatabase.CreateAsync();
         await using var ctx = PreSurveyTestContext.ForExisting(database.NewContext());
         await using var db = database.NewContext();
-        Assert.Equal(Migration, (await db.Database.GetAppliedMigrationsAsync()).Last());
-        Assert.Equal(PostgresTestDatabase.LatestMigration, Migration);
+        Assert.Contains(Migration, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(PostgresTestDatabase.LatestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
         Assert.Equal(64, await ColumnLengthAsync(db));
 
         // The production path: create a simulation, then select it as its owner. Under varchar(30) this failed with 22001 (HTTP 500).
@@ -56,6 +56,7 @@ public sealed class PostgresSelectedSimulationAlgorithmVersionTests
         Assert.Contains("selected_simulation.algorithm_version holds values longer than 30 characters", refused?.ToString());
         await using (var after = database.NewContext())
         {
+            // EF steps the newer migrations down first, each in its own transaction: the head is this migration after the refusal.
             Assert.Equal(Migration, (await after.Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(64, await ColumnLengthAsync(after));
             Assert.Equal(AlgorithmVersions.Current, (await after.SelectedSimulations.AsNoTracking().SingleAsync(s => s.PreSurveyId == draft.Id)).AlgorithmVersion);

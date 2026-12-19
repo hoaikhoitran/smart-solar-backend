@@ -122,6 +122,15 @@ public sealed record ReturnVerificationRequest(string? ReturnedSerialNumber, Gui
 public sealed record OffSiteOutcomeRequest(string? RepairOutcome, DateTimeOffset? ReceivedBackAt, string? Note, Guid? EvidenceFileId = null, string? OriginalDisposition = null);
 public sealed record DeviceIdentificationRequest(Guid LotAssetId, string? SerialNumber, Guid? DevicePhotoFileId, Guid? SerialLabelPhotoFileId);
 public sealed record SerialCheckRequest(string? SerialNumber, string? Manufacturer);
+
+/// <summary>On-site damaged device record (2026-12-18): serial read on the device, its diagnosed item, condition, cause and photos of this visit.</summary>
+public sealed record DamagedDeviceRequest(string? SerialNumber, Guid? ItemId, string? PhysicalCondition, string? Reason, IReadOnlyList<Guid>? EvidenceIds);
+
+/// <summary>The customer agreed on site to buy a new device for the damaged one (<c>customerAgreed</c> must be true).</summary>
+public sealed record OnSiteReplacementPurchaseRequest(Guid? ItemId, bool CustomerAgreed, string? Note);
+
+/// <summary>The customer declined the replacement purchase offered on site.</summary>
+public sealed record ReplacementPurchaseDeclineRequest(Guid? ItemId, string? Reason);
 public sealed record OffSiteTrackingRequest(string? ManufacturerReference, DateTimeOffset? ExpectedReturnAt, int ExpectedRevision);
 public sealed record ReplacementApprovalRequest(string? Manufacturer, string? Model, string? SerialNumber, string? Specifications, string? Reason, Guid? EvidenceFileId,
     Guid? ProductId = null, bool? ReadyForReturn = null);

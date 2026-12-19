@@ -28,7 +28,10 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
             .Select(r => new SmartSolar.Modules.CustomerContracts.SurveyConclusion(r.Id, r.Version, r.Status, r.InstallationFeasibility, r.CompletedAt, r.TechnicianUserId,
                 r.RoofType, r.RoofMaterial, r.RoofCondition, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.ElectricalConnectionNotes, r.ProposedInverterLocation,
                 r.ProposedPanelLayoutNotes, r.Notes, r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
-                SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement, r.FireSafetySuitability))
+                Db.AfterSalesEvents.Any(e => e.SubjectType == SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport && e.SubjectId == r.Id
+                        && e.EventType == SmartSolar.Modules.OnSiteSurveys.ReplacementSurveyReasons.ConfirmedEvent)
+                    ? SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey
+                    : SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement, r.FireSafetySuitability))
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<SurveyEvidenceRef>> ListSurveyEvidenceAsync(Guid surveyRequestId, CancellationToken cancellationToken)
@@ -221,11 +224,17 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
     public Task<InstalledAsset?> FindAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken)
         => (track ? Db.InstalledAssets : Db.InstalledAssets.AsNoTracking()).FirstOrDefaultAsync(a => a.Id == assetId, cancellationToken);
 
+    public Task<Guid?> GetReplacementPurchaseOriginAssetAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => Db.SurveyRequests.AsNoTracking()
+            .Where(s => s.Id == surveyRequestId && s.Source == SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase)
+            .Select(s => s.OriginAssetId).FirstOrDefaultAsync(cancellationToken);
+
     public async Task<bool> IsAssetReferencedAsync(Guid assetId, CancellationToken cancellationToken)
         => await Db.ServiceCoverageAllocations.AsNoTracking().AnyAsync(a => a.InstalledAssetId == assetId, cancellationToken)
            || await Db.ServiceRequests.AsNoTracking().AnyAsync(r => r.SuspectedAssetId == assetId, cancellationToken)
            || await Db.ServiceItems.AsNoTracking().AnyAsync(i => i.AssetId == assetId, cancellationToken)
-           || await Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.ReplacesAssetId == assetId, cancellationToken);
+           || await Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.ReplacesAssetId == assetId, cancellationToken)
+           || await Db.SurveyRequests.AsNoTracking().AnyAsync(s => s.OriginAssetId == assetId, cancellationToken);
 
     public async Task<ContractedEquipmentSource?> GetContractedEquipmentSourceAsync(Guid contractId, CancellationToken cancellationToken)
     {

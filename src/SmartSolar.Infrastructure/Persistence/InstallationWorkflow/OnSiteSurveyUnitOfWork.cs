@@ -74,6 +74,39 @@ public sealed class OnSiteSurveyUnitOfWork(AppDbContext db) : TransactionalUnitO
                 .SetProperty(a => a.UpdatedAt, completedAt)
                 .SetProperty(a => a.Revision, a => a.Revision + 1), cancellationToken) == 1;
 
+    public async Task<ReplacementSurveyOrigin?> GetReplacementOriginAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+    {
+        var purchase = await Db.SurveyRequests.AsNoTracking()
+            .Where(s => s.Id == surveyRequestId && s.Source == SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase && s.OriginAssetId != null)
+            .Select(s => new { AssetId = s.OriginAssetId!.Value, s.OriginServiceRequestId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (purchase is null) return null;
+        var asset = await Db.InstalledAssets.AsNoTracking().Where(a => a.Id == purchase.AssetId)
+            .Select(a => new
+            {
+                a.SerialNumber,
+                SurveyRequestId = Db.InstallationProjects.Where(p => p.Id == a.ProjectId).Select(p => (Guid?)p.SurveyRequestId).FirstOrDefault(),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        return new ReplacementSurveyOrigin(purchase.AssetId, asset?.SerialNumber, purchase.OriginServiceRequestId, asset?.SurveyRequestId);
+    }
+
+    public Task<bool> IsReplacementCompatibilityConfirmedAsync(Guid reportId, CancellationToken cancellationToken)
+        => Db.AfterSalesEvents.AsNoTracking().AnyAsync(e => e.SubjectType == SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport && e.SubjectId == reportId
+            && e.EventType == ReplacementSurveyReasons.ConfirmedEvent, cancellationToken);
+
+    public void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string detail, DateTimeOffset now)
+    {
+        void Add(string subject, Guid id) => Db.AfterSalesEvents.Add(new SmartSolar.Modules.AfterSales.AfterSalesEvent
+        {
+            Id = Guid.NewGuid(), SubjectType = subject, SubjectId = id, EventType = ReplacementSurveyReasons.ConfirmedEvent, ActorUserId = actorUserId,
+            Detail = detail.Length <= 2000 ? detail : detail[..2000], CreatedAt = now,
+        });
+        Add(SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport, reportId);
+        Add(SmartSolar.Modules.AfterSales.EventSubjects.Asset, origin.OriginAssetId);
+        if (origin.OriginServiceRequestId is { } request) Add(SmartSolar.Modules.AfterSales.EventSubjects.Request, request);
+    }
+
     public Task<bool> HasLiveContractAsync(Guid surveyRequestId, CancellationToken cancellationToken)
         => Db.CustomerContracts.AsNoTracking()
             .AnyAsync(c => c.SurveyRequestId == surveyRequestId && c.Status != SmartSolar.Modules.CustomerContracts.ContractStatuses.Superseded && c.Status != SmartSolar.Modules.CustomerContracts.ContractStatuses.Discarded, cancellationToken);

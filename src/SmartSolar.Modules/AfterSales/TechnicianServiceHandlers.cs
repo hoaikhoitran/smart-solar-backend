@@ -304,15 +304,36 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                 item.UpdatedAt = now;
                 repairedPaidWork |= ItemCoverages.NeedsQuotation(item);
             }
-            // Business V3: on a request diagnosed with fault codes, a device is replaced only under an accepted REPLACEMENT method of an authorized item for that device
-            // (accepted with the automatic coverage decision since 2026-12-14).
-            if (items.Any(i => i.DiagnosisState is not null)
-                && replacements.FirstOrDefault(r => !items.Any(i => i.AssetId == r.ReplacedAssetId && i.RepairMethod == RepairMethods.Replacement
-                    && i.RepairMethodApprovedAt is not null && i.Status is ItemStatuses.Authorized or ItemStatuses.Done)) is { } unapproved)
-                return OperationResult<bool>.Fail(AfterSalesErrorCodes.RepairMethodNotApproved,
-                    $"Asset {unapproved.ReplacedAssetId}: replacement is not an approved, authorized repair method of a diagnosed item of this request.");
+            // Business V3: a device is replaced only under an accepted REPLACEMENT method of an authorized item for that device (accepted with the automatic
+            // coverage decision since 2026-12-14). 2026-12-18: on every request — a request without such an item (legacy items only, maintenance without
+            // inspection) no longer registers a device swap, except the legacy cases recorded before structured diagnosis (LegacyReplacementAsync).
+            if (replacements.Count > 0)
+            {
+                var paid = (await data.ListQuotationsAsync(request.Id, false, token)).Where(q => q.Status == QuotationStatuses.Paid).ToList();
+                foreach (var replacement in replacements)
+                {
+                    if (items.Any(i => i.AssetId == replacement.ReplacedAssetId && i.DiagnosisState is not null && i.RepairMethod == RepairMethods.Replacement
+                                       && i.RepairMethodApprovedAt is not null && i.Status is ItemStatuses.Authorized or ItemStatuses.Done))
+                        continue;
+                    if (items.Any(i => i.AssetId == replacement.ReplacedAssetId && LegacyReplacement(i, paid))) continue;
+                    return OperationResult<bool>.Fail(AfterSalesErrorCodes.RepairMethodNotApproved,
+                        $"Asset {replacement.ReplacedAssetId}: replacement is not an approved, authorized repair method of a diagnosed item of this request. A new "
+                        + "device the customer pays for is bought through the REPLACEMENT_PURCHASE workflow.");
+                }
+            }
             var replacementError = await AddReplacementsAsync(request, replacements, technicianUserId, now, token);
             if (replacementError is not null) return replacementError;
+            // 2026-12-18: a damaged / non-operational device whose repair item is reported done is operational again (a replaced device keeps its condition
+            // as history and becomes REPLACED at the customer's acceptance instead).
+            foreach (var repaired in items.Where(i => results.Any(r => r.ItemId == i.Id) && i.AssetId is not null && i.RepairMethod != RepairMethods.Replacement
+                                                       && replacements.All(r => r.ReplacedAssetId != i.AssetId)))
+            {
+                if (await data.FindAssetAsync(repaired.AssetId!.Value, true, token) is not { NonOperationalSince: not null } device) continue;
+                AfterSalesHistory.Record(data, EventSubjects.Asset, device.Id, "ASSET_OPERATIONAL_AGAIN", technicianUserId,
+                    $"repaired ({request.RequestNumber}, item {repaired.Id}); was non-operational since {device.NonOperationalSince:O}: {device.NonOperationalReason}", now);
+                device.NonOperationalSince = null;
+                device.NonOperationalReason = null;
+            }
 
             // A same-visit repair keeps the inspection report in front of the work report.
             CloseVisit(visit, assignment, visit.Report is { } inspectionReport ? $"{inspectionReport}\n\n{text}" : text, now);
@@ -360,6 +381,14 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
                     next = unrepaired.All(i => i.ReturnAcknowledgedAt is not null) ? ServiceRequestStatuses.NotCompleted : ServiceRequestStatuses.PendingCustomerAcceptance;
                     if (next == ServiceRequestStatuses.NotCompleted) request.CompletedAt = now;
                 }
+                else if (next == ServiceRequestStatuses.Cancelled
+                         && (await data.ListReplacementPurchasesForItemsAsync(items.Select(i => i.Id).ToList(), token)).Count > 0)
+                {
+                    // 2026-12-18: every item ended because the customer buys a replacement under a new contract (on-site purchase): not repaired, not cancelled.
+                    request.Outcome = ServiceOutcomes.ReplacementPurchase;
+                    request.CompletedAt = now;
+                    next = ServiceRequestStatuses.NotCompleted;
+                }
                 AfterSalesWorkflow.Move(data, request, next, technicianUserId, "work reported", now);
             }
             if (request.Status == ServiceRequestStatuses.PendingCustomerAcceptance)
@@ -396,6 +425,16 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
     }
 
     // ================================================================== helpers
+
+    /// <summary>
+    /// A legacy item (recorded before structured diagnosis, authorized or done) under which the device may still be swapped as before 2026-12-18: a free
+    /// warranty decision (a warranty replacement), or a PAID quotation whose line for the item sold the device (a whole-device catalog component, or Sales
+    /// parts amounts) — new versions can no longer price either, so only historical sales qualify.
+    /// </summary>
+    private static bool LegacyReplacement(ServiceItem item, IReadOnlyList<ServiceQuotation> paid)
+        => item.DiagnosisState is null && item.Status is ItemStatuses.Authorized or ItemStatuses.Done
+           && (!ItemCoverages.NeedsQuotation(item) && item.Coverage != ItemCoverages.Pending
+               || paid.Any(q => q.Id == item.QuotationId && ServiceQuotationHandlers.StoredQuotationLines.Parse(q).SoldDevice(item.Id)));
 
     private async Task<OperationResult<bool>?> AddReplacementsAsync(ServiceRequest request, IReadOnlyList<ReplacementInput> replacements, Guid technicianUserId,
         DateTimeOffset now, CancellationToken token)

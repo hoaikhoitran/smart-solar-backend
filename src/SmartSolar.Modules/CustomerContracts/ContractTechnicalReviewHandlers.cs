@@ -191,7 +191,9 @@ public sealed partial class ContractTechnicalReviewHandlers(IContractUnitOfWork 
             // V4 cash confirmation, no technical version in the heading). Nobody signed it yet (EditableAsync); signed content is never changed.
             // 2026-12-14: an unsigned 30/70 draft created with an earlier template gets the formal Vietnamese contract template (rights and obligations of both
             // parties included) BEFORE its content is hashed and signed; amounts from its own installments and package commitments, the quotation's terms kept.
-            if (c.PaymentPlan is not null && !ContractTemplate.IsCurrent(c.Terms) && await CurrentTemplateTermsAsync(c, token) is { } upgraded)
+            // 2026-12-19: likewise an unsigned draft generated with the earlier pricing clauses (separate supply-and-installation subtotal) gets the consolidated
+            // ones; its amounts, installments and package commitments are unchanged.
+            if (c.PaymentPlan is not null && !ContractTemplate.HasConsolidatedPricing(c.Terms) && await CurrentTemplateTermsAsync(c, token) is { } upgraded)
             {
                 c.Terms = upgraded;
                 Event(c, "CONTRACT_TEMPLATE_UPGRADED", c.Status, c.Status, technicianUserId, $"contract text regenerated from {ContractTemplate.Version} before finalization", now);

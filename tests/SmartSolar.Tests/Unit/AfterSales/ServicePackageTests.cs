@@ -247,12 +247,12 @@ public sealed class ServicePackageTests
         await ctx.DecideAsync(h, storm.RequestId, (items[0], ItemCoverages.DisasterProtection));
         await ctx.ClaimQuotationTaskAsync(h, storm.RequestId);
 
-        var v1 = await ctx.IssueAsync(h, storm.RequestId, new QuotationLineInput(items[0], null, 9_000_000, 1_000_000));
+        var v1 = await ctx.IssueAsync(h, storm.RequestId, new QuotationLineInput(items[0], null, 0, 10_000_000));
         Assert.Equal((10_000_000m, 5_000_000m, 5_000_000m), (v1.TotalAmount, v1.DisasterSupportAmount, v1.CustomerAmount));   // per-incident cap beats 70 %
         Assert.Equal(5_000_000m, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == term.Id)).SupportReserved);
 
         // A new version releases the old reservation and reserves its own share.
-        var v2 = await ctx.IssueAsync(h, storm.RequestId, new QuotationLineInput(items[0], null, 3_000_000, 1_000_000));
+        var v2 = await ctx.IssueAsync(h, storm.RequestId, new QuotationLineInput(items[0], null, 0, 4_000_000));
         Assert.Equal((2_800_000m, 1_200_000m), (v2.DisasterSupportAmount, v2.CustomerAmount));
         Assert.Equal(2_800_000m, (await ctx.Db.ServiceSubscriptions.AsNoTracking().SingleAsync(s => s.Id == term.Id)).SupportReserved);
 
