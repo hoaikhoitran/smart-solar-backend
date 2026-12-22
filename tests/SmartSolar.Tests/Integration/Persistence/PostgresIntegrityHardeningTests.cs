@@ -115,8 +115,23 @@ public sealed class PostgresIntegrityHardeningTests
         // + 25 (BusinessV3StructuredWarranty: 10 added keys + 15 in new tables) + 0 (ContractSignBeforeDepositAndDirectCash) = 329
         // + 6 (SimplifiedInstallationStartAndNoRefund: safety checker and assignment of the project, survey conditions confirmer, unapplied_payment 3) = 335
         // + 4 (WarrantyReplacementPolicy / ReplacementPurchaseContracts) = 339 - 36 (FinalSchemaCleanup: the 9 dropped tables, the retired confirmer
-        // columns and the two entitlement links) = 303.
-        Assert.Equal(["303"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // columns and the two entitlement links) = 303 - 1 (FinalBusinessAndSchemaConsolidation: fk_administrative_legacy_commune_map_commune) = 302
+        // + 2 (OnSiteReplacementPurchaseOrigin: survey_request origin device and origin item) = 304
+        // + 2 (ReplacementSurveyReuse: the reused-from report, and the survey request of a report without an appointment) = 306.
+        Assert.Equal(["306"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype = 'f'"));
+        // The four keys added after FinalSchemaCleanup, with their exact definitions (validated, immediate, RESTRICT).
+        Assert.Equal([
+                "onsite_survey_report | fk_onsite_survey_report_reused_from | FOREIGN KEY (reused_from_report_id) REFERENCES onsite_survey_report(id) ON DELETE RESTRICT | True | False",
+                "onsite_survey_report | fk_onsite_survey_report_survey_request | FOREIGN KEY (survey_request_id) REFERENCES survey_request(id) ON DELETE RESTRICT | True | False",
+                "survey_request | fk_survey_request_origin_asset | FOREIGN KEY (origin_asset_id) REFERENCES installed_asset(id) ON DELETE RESTRICT | True | False",
+                "survey_request | fk_survey_request_origin_service_item | FOREIGN KEY (origin_service_item_id) REFERENCES service_item(id) ON DELETE RESTRICT | True | False",
+            ],
+            await RowsAsync(database, """
+                SELECT k.conrelid::regclass::text, k.conname, pg_get_constraintdef(k.oid), k.convalidated, k.condeferrable FROM pg_constraint k
+                WHERE k.contype = 'f' AND k.conname IN ('fk_onsite_survey_report_reused_from', 'fk_onsite_survey_report_survey_request',
+                                                       'fk_survey_request_origin_asset', 'fk_survey_request_origin_service_item')
+                ORDER BY 1, 2
+                """));
         Assert.Equal(["0"], await RowsAsync(database, "SELECT count(*) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated"));
         // Ownership evidence: every object the migration created carries the marker; no build index is left behind (4 FKs left with their tables).
         Assert.Equal(["22 | 16 | 0"], await RowsAsync(database, OwnershipSql));

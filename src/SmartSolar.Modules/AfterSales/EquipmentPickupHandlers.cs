@@ -42,14 +42,14 @@ public sealed record ReplacementApprovalInput(string? Manufacturer, string? Mode
 public sealed record ReturnBookingInput(IReadOnlyList<Guid>? PickupItemIds, DateTimeOffset? PreferredStartsAt, string? Note);
 
 /// <summary>
-/// The paid replacement purchase opened from the equipment-return visit (2026-12-13): a REPLACEMENT_PURCHASE survey request with the technician's on-site
-/// survey appointment. Next steps with <see cref="AppointmentId"/> / <see cref="SurveyRequestId"/>: the compatibility confirmation reusing the existing
-/// installation's survey (2026-12-19; the full on-site survey start → save → complete when a reassessment is required), then the existing Flow 2: quotation
-/// cart → issue → customer's on-site decision (AGREED creates the new contract), contract finalization, customer signature, Manager countersignature, 30%
-/// deposit, installation, acceptance, 70% balance.
+/// The paid replacement purchase opened from the equipment-return visit (2026-12-13): a REPLACEMENT_PURCHASE survey request, COMPLETED at once with its own
+/// survey report (<see cref="SurveyReportId"/>) reusing the original installation's survey (2026-12-21: no survey appointment). Next steps with
+/// <see cref="SurveyRequestId"/>: the existing Flow 2 — quotation cart → issue → customer's decision recorded by the technician (AGREED creates the new
+/// contract), contract finalization, customer signature, Manager countersignature, 30% deposit, installation, acceptance, 70% balance.
+/// <see cref="AppointmentId"/> is set only for a purchase opened before 2026-12-21 (returned by the idempotent call).
 /// </summary>
-public sealed record ReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginPickupItemId,
-    Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId);
+public sealed record ReplacementPurchaseView(Guid SurveyRequestId, Guid? AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginPickupItemId,
+    Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId, Guid? SurveyReportId = null, string? SurveyRequestStatus = null);
 
 /// <summary>Identifies one physical unit of a count-based lot: its real serial read on the device, with a device photo and a serial-label photo.</summary>
 public sealed record DeviceIdentificationInput(Guid LotAssetId, string? SerialNumber, Guid? DevicePhotoFileId, Guid? SerialLabelPhotoFileId);
@@ -384,23 +384,40 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
     }
 
     /// <summary>
-    /// Technician, during their own started return visit of the request: the customer agreed to BUY a new device to replace one that could not be repaired
-    /// and is being (or was) returned unrepaired. Opens the new commercial transaction as the existing Flow 2 — a REPLACEMENT_PURCHASE survey request for
-    /// the same site, linked to the original request and pickup item, with an on-site survey appointment accepted by this technician for now (no customer
-    /// re-booking: the technician is on site). The technician then confirms compatibility from the existing installation's verified survey (the three criteria
-    /// re-assessed and one new photo; the measurements carried over and labelled as such, never the bill of materials), or completes the full on-site survey
-    /// when a reassessment is required. The original contract, its quantity, warranty and payments are never
-    /// changed; the new device belongs to the new contract. Idempotent: an open replacement purchase of the device is returned (one per device; a declined /
-    /// withdrawn one can be followed by a new one). A free warranty replacement is never sold this way.
+    /// Technician, during their own started return visit of the request — or (2026-12-21) after that visit, which handed the device back unrepaired, was
+    /// reported (the visit is only read, never reopened): the customer agreed to BUY a new device to replace one that could not be repaired. Opens the new
+    /// commercial transaction as the existing Flow 2 — a REPLACEMENT_PURCHASE survey request for the same site, linked to the original request and pickup
+    /// item, COMPLETED at once with its own survey reusing the original installation's survey (no appointment, no new site survey, never the bill of
+    /// materials) when that survey is reusable and the technician states that no structural, electrical or configuration change is needed
+    /// (<paramref name="changesRequired"/> <c>[]</c>); otherwise nothing is opened (<see cref="AfterSalesErrorCodes.ReplacementSurveyRequired"/>: a new
+    /// installation survey is needed). The original contract, its quantity, warranty and payments are never changed; the new device belongs to the new
+    /// contract. Idempotent: an open replacement purchase of the device is returned (one per device; a declined / withdrawn one can be followed by a new one).
+    /// A free warranty replacement is never sold this way.
     /// </summary>
     public async Task<OperationResult<ReplacementPurchaseView>> StartReplacementPurchaseAsync(Guid technicianUserId, Guid visitId, Guid pickupItemId,
-        CancellationToken cancellationToken)
+        IReadOnlyList<string>? changesRequired, CancellationToken cancellationToken)
     {
+        if (OnSiteSurveys.ReplacementSurveyReuse.ChangesProblem(changesRequired) is { } changes)
+            return OperationResult<ReplacementPurchaseView>.Fail(AfterSalesErrorCodes.ValidationFailed, "One or more fields are invalid.",
+                new Dictionary<string, string[]> { ["changesRequired"] = [changes] });
         ReplacementPurchaseView? view = null;
         var result = await RunAsync(async token =>
         {
             var (visit, request, problem) = await OpenVisitAsync(technicianUserId, visitId, token);
-            if (problem is not null) return problem;
+            if (problem is not null)
+            {
+                // The return visit that handed this device back was already reported: the purchase may still be opened from it.
+                var reported = await data.FindVisitAsync(visitId, false, token);
+                var returnedItem = reported is { Status: VisitStatuses.Reported } && reported.TechnicianUserId == technicianUserId
+                    ? await data.FindPickupItemAsync(pickupItemId, false, token) : null;
+                if (returnedItem?.ReturnVisitId != visitId) return problem;
+                visit = reported;
+                request = (await data.FindRequestAsync(reported!.RequestId, true, token))!;
+                // The request usually closes NOT_COMPLETED / RETURNED_UNREPAIRED once the customer confirms the return, which is when the customer decides to
+                // buy: the purchase never changes the request, so a completed request still allows it; a withdrawn or duplicate request never does.
+                if (request.Status is ServiceRequestStatuses.Cancelled or ServiceRequestStatuses.ClosedDuplicate)
+                    return Bad("The request was cancelled or closed as a duplicate: no purchase is opened from it.");
+            }
             var item = await data.FindPickupItemAsync(pickupItemId, false, token);
             var receipt = item is null ? null : await data.FindPickupReceiptAsync(item.ReceiptId, false, token);
             if (item is null || receipt is null || receipt.RequestId != request!.Id || receipt.Status != PickupReceiptStatuses.Confirmed)
@@ -411,8 +428,8 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
             if (((await data.ListReplacementPurchasesAsync([item.Id], token)).FirstOrDefault(p => p.IsOpen)
                  ?? (await data.ListReplacementPurchasesForAssetsAsync([item.AssetId], token)).FirstOrDefault(p => p.IsOpen)) is { } open)
             {
-                view = new ReplacementPurchaseView(open.SurveyRequestId, open.AppointmentId ?? Guid.Empty, false, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber,
-                    installation.ContractId, request.PropertySiteId);
+                view = new ReplacementPurchaseView(open.SurveyRequestId, open.AppointmentId, false, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber,
+                    installation.ContractId, request.PropertySiteId, open.SurveyReportId, open.SurveyRequestStatus);
                 return OperationResult<bool>.Fail(Noop, "already open");
             }
             // Only for a device that could not be repaired and goes back unrepaired (the existing unrepaired-return workflow); a free warranty replacement or
@@ -427,16 +444,17 @@ public sealed class EquipmentPickupHandlers(IAfterSalesUnitOfWork data, FileServ
                     "A replacement of this device was already agreed and paid in the previous replacement flow: it is completed there, not sold again.");
 
             var now = time.GetUtcNow();
-            var (surveyRequest, appointment) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, item.AssetId,
-                item.OriginalSerialNumber, item.ServiceItemId, item.Id, receipt.ReceiptNumber, now, token);
-            view = new ReplacementPurchaseView(surveyRequest.Id, appointment.Id, true, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber, installation.ContractId,
-                request.PropertySiteId);
+            var (surveyRequest, report, opening) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, item.AssetId,
+                item.OriginalSerialNumber, item.ServiceItemId, item.Id, changesRequired!, null, $"{receipt.ReceiptNumber} (return visit {visit!.Id})", now, token);
+            if (opening is not null) return opening;
+            view = new ReplacementPurchaseView(surveyRequest!.Id, null, true, request.Id, item.Id, item.AssetId, item.OriginalSerialNumber, installation.ContractId,
+                request.PropertySiteId, report!.Id, surveyRequest.Status.ToString());
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         if (result.Succeeded || result.ErrorCode == Noop) return OperationResult<ReplacementPurchaseView>.Ok(view!);
         if (result.ErrorCode == AfterSalesErrorCodes.ReplacementPurchaseRace)
             // A concurrent request opened it first: return that one.
-            return await StartReplacementPurchaseAsync(technicianUserId, visitId, pickupItemId, cancellationToken);
+            return await StartReplacementPurchaseAsync(technicianUserId, visitId, pickupItemId, changesRequired, cancellationToken);
         return result.As<ReplacementPurchaseView>();
     }
 

@@ -10,8 +10,20 @@ public sealed class OnSiteSurveyReport
 {
     public Guid Id { get; set; }
     public Guid SurveyRequestId { get; set; }
-    public Guid AppointmentId { get; set; }
+
+    /// <summary>
+    /// The on-site survey appointment the technician measured the site in. Null only for a replacement purchase's survey that reuses the original
+    /// installation's survey (<see cref="ReusedFromReportId"/>): nobody visited the site for it, so no appointment exists (2026-12-21).
+    /// </summary>
+    public Guid? AppointmentId { get; set; }
     public Guid TechnicianUserId { get; set; }
+
+    /// <summary>
+    /// Replacement purchase (2026-12-21): the original installation's completed survey report whose measurements, obstacles and criteria this report
+    /// reuses, and that report's <see cref="Version"/> at the time. Both null for a survey measured on site.
+    /// </summary>
+    public Guid? ReusedFromReportId { get; set; }
+    public int? ReusedFromVersion { get; set; }
     public string Status { get; set; } = null!;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
@@ -205,6 +217,8 @@ public static class ReplacementSurveyReasons
     public const string StructuralChange = "STRUCTURAL_CHANGE_REQUIRED";
     public const string ElectricalChange = "ELECTRICAL_CHANGE_REQUIRED";
     public const string ConfigurationChange = "CONFIGURATION_CHANGE_REQUIRED";
+    /// <summary>An older purchase's confirmation sent a criterion other than SUITABLE: the site is re-assessed by the full survey (2026-12-21).</summary>
+    public const string CriterionNotSuitable = "CRITERION_NOT_SUITABLE";
 
     /// <summary>The changes a technician can report (<c>changesRequired</c>) and the reason each one gives.</summary>
     public static readonly IReadOnlyDictionary<string, string> Changes = new Dictionary<string, string>

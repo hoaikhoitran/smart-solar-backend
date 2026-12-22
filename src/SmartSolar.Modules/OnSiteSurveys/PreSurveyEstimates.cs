@@ -15,6 +15,12 @@ public static class TechnicalDataSources
     /// criteria. Not a new measurement; the purchase survey's notes name the original survey and its version.
     /// </summary>
     public const string ConfirmedOriginalSurvey = "CONFIRMED_ORIGINAL_SURVEY";
+    /// <summary>
+    /// Replacement purchase (2026-12-21): the original installation's completed survey reused as it stands — measurements, obstacles, the three criteria
+    /// and the FEASIBLE conclusion (report <c>reused_from_report_id</c> / <c>reused_from_version</c>); no new site survey and no on-site re-assessment.
+    /// The technician stated from the diagnosis that the replacement needs no structural, electrical or configuration change.
+    /// </summary>
+    public const string ReusedOriginalSurvey = "REUSED_ORIGINAL_SURVEY";
 }
 
 /// <summary>The customer's selected pre-survey simulation, labelled as an estimate.</summary>

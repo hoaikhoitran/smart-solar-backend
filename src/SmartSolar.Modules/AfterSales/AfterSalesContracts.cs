@@ -42,14 +42,25 @@ public sealed record StaffSubscriptionRow(ServiceSubscription Subscription, stri
 /// <summary>
 /// One paid replacement purchase (a new installation contract lifecycle) of an original device: started from an irreparable off-site device
 /// (<see cref="PickupItemId"/> set) or on site during a visit (2026-12-18, no pickup). <see cref="AssetId"/> is the original device.
+/// <see cref="SurveyReportId"/> / <see cref="SurveyReportStatus"/>: the purchase's own survey report (since 2026-12-21 written COMPLETED at opening from
+/// the original installation's survey, without an appointment); <see cref="AppointmentId"/> exists only for a purchase opened before that change.
 /// </summary>
 public sealed record ReplacementPurchaseFact(Guid SurveyRequestId, Guid? PickupItemId, Guid ServiceRequestId, string SurveyRequestStatus, Guid? AppointmentId,
     Guid? AppointmentTechnicianUserId, string? AppointmentStatus, Guid? QuotationId, string? QuotationStatus, Guid? ContractId, string? ContractNumber,
-    string? ContractStatus, DateTimeOffset OpenedAt, Guid? AssetId = null, Guid? ServiceItemId = null)
+    string? ContractStatus, DateTimeOffset OpenedAt, Guid? AssetId = null, Guid? ServiceItemId = null, Guid? SurveyReportId = null, string? SurveyReportStatus = null)
 {
     /// <summary>Still in progress (not withdrawn / closed): at most one per device.</summary>
     public bool IsOpen => SurveyRequestStatus is not ("Cancelled" or "Closed");
+
+    /// <summary>
+    /// A purchase opened before 2026-12-21 that still waits for its survey on the appointment created then: the technician of that appointment completes it
+    /// from the original survey (POST …/appointments/{appointmentId}/onsite-survey/replacement-compatibility), which cancels the appointment.
+    /// </summary>
+    public bool AwaitsSurvey => IsOpen && SurveyReportStatus != OnSiteSurveys.OnSiteSurveyStatuses.Completed;
 }
+
+/// <summary>The completed on-site survey of the installation a device belongs to (the survey a replacement purchase reuses), with its obstacles.</summary>
+public sealed record OriginalSurveyFact(Guid? SurveyRequestId, OnSiteSurveys.OnSiteSurveyReport? Report, IReadOnlyList<OnSiteSurveys.OnSiteSurveyObstacle> Obstacles);
 
 public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
 {
@@ -123,11 +134,10 @@ public interface IAfterSalesUnitOfWork : ITransactionalUnitOfWork
     Task<IReadOnlyList<ReplacementPurchaseFact>> ListReplacementPurchasesForItemsAsync(IReadOnlyCollection<Guid> serviceItemIds, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The technician's survey appointments that are not cancelled and end after <paramref name="from"/> (start, end), ordered by start: the
-    /// no-overlap exclusion of technician_appointment counts every one of them.
+    /// The survey of the installation project <paramref name="assetId"/> belongs to (device → project → survey request → its report; null report when
+    /// none exists) and that report's obstacles: what a replacement purchase of the device reuses.
     /// </summary>
-    Task<IReadOnlyList<(DateTimeOffset StartsAt, DateTimeOffset EndsAt)>> ListTechnicianAppointmentsAfterAsync(Guid technicianUserId, DateTimeOffset from,
-        CancellationToken cancellationToken);
+    Task<OriginalSurveyFact> GetOriginalSurveyAsync(Guid assetId, CancellationToken cancellationToken);
 
     // ---- equipment identity and lookup (2026-12-08)
     /// <summary>Takes one unit off a count-based lot atomically (only while it still holds <paramref name="expectedQuantity"/> &gt; 1 units); rows changed (0 = raced).</summary>

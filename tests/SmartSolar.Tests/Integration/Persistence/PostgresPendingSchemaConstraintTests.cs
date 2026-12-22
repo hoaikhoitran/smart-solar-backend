@@ -154,6 +154,12 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
             .Where(k => Kept(k.Table)).Select(k => k with { Coverage = k.Coverage.Where(h => Kept(h.Table)).ToArray() }).ToList();
         var withoutConstraint = normalization.Select(k => new ModelForeignKey(k.Table, k.Column, k.Principal, 'r')).ToList();
         Assert.Equal(withoutConstraint.OrderBy(k => k.ToString()), AnnotatedModelForeignKeys().OrderBy(k => k.ToString()));
+        // ReplacementSurveyReuse (2026-12-21) restores one of them as a database FK (raw SQL; the model keeps it marked NoDatabaseConstraint): its coverage
+        // chain runs through the report's appointment composite, which MATCH SIMPLE skips for a reused survey report without an appointment.
+        var restored = new ModelForeignKey("onsite_survey_report", "survey_request_id", "survey_request", 'r');
+        Assert.Contains(restored, withoutConstraint);
+        Assert.Contains(restored, actual);
+        actual = actual.Where(k => k != restored).ToList();
         Assert.All(withoutConstraint, k => Assert.DoesNotContain(k, actual));
         var enforcingHops = await QueryAsync(database, "SELECT conname FROM pg_constraint WHERE contype = 'f' AND convalidated AND NOT condeferrable", r => r.GetString(0));
         Assert.All(normalization.SelectMany(k => k.Coverage), hop => Assert.Contains(hop.Constraint, enforcingHops));
@@ -481,6 +487,22 @@ public sealed class PostgresPendingSchemaConstraintTests(Xunit.Abstractions.ITes
         var (survey, issued) = await QuotationTests.IssuedAsync(ctx, "Second customer");
 
         var report = await ctx.Db.OnSiteSurveyReports.AsNoTracking().SingleAsync(r => r.SurveyRequestId == survey.Request.Request.Id);
+        // A survey reused from this report without an appointment (2026-12-21 replacement purchase shape): onsite_survey_report.reused_from_report_id.
+        var reusedRequest = new SmartSolar.Modules.PreSurvey.Entities.SurveyRequest
+        {
+            Id = Guid.NewGuid(), PropertySiteId = survey.Request.Request.PropertySiteId, Source = SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.DirectBooking,
+            Status = SmartSolar.Modules.PreSurvey.Enums.SurveyRequestStatus.Completed, SubmittedAt = ctx.Clock.GetUtcNow(),
+        };
+        ctx.Db.SurveyRequests.Add(reusedRequest);
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.OnSiteSurveyReports.Add(new SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyReport
+        {
+            Id = Guid.NewGuid(), SurveyRequestId = reusedRequest.Id, AppointmentId = null, TechnicianUserId = report.TechnicianUserId,
+            Status = SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyStatuses.Completed, Version = 1, StartedAt = ctx.Clock.GetUtcNow(), CompletedAt = ctx.Clock.GetUtcNow(),
+            ReusedFromReportId = report.Id, ReusedFromVersion = report.Version, CreatedAt = ctx.Clock.GetUtcNow(), UpdatedAt = ctx.Clock.GetUtcNow(),
+        });
+        await ctx.Db.SaveChangesAsync();
+        ctx.Db.ChangeTracker.Clear();
         var photo = await ctx.VerifiedFileAsync(survey.Technician.Id, SmartSolar.Modules.Files.FilePurposes.OnSiteSurveyEvidence);
         var amended = await ctx.OnSite().AmendAsync(new SmartSolar.Modules.OnSiteSurveys.AmendOnSiteSurveyCommand(survey.Technician.Id, survey.AppointmentId,
             "Re-measured the east roof", OnSiteSurveyTests.FullData(), [photo], report.Revision), None);

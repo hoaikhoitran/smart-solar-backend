@@ -51,6 +51,21 @@ public interface IOnSiteSurveyUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     /// </summary>
     Task<bool> TryCompleteAppointmentAsync(Guid appointmentId, Guid technicianUserId, DateTimeOffset completedAt, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Cancels the ACCEPTED / ASSIGNED appointment (conditional update: status, cancelled_at, reason) only while <paramref name="technicianUserId"/> is its
+    /// confirmed technician; false otherwise. Used when an older replacement purchase's survey is reused instead of performed (2026-12-21).
+    /// </summary>
+    Task<bool> TryCancelAppointmentAsync(Guid appointmentId, Guid technicianUserId, string reason, DateTimeOffset cancelledAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The survey request of an appointment CANCELLED with <paramref name="reason"/> whose confirmed technician is <paramref name="technicianUserId"/> (null
+    /// otherwise): a repeated reuse of an older replacement purchase's survey finds its completed report through it.
+    /// </summary>
+    Task<Guid?> FindCancelledAppointmentSurveyRequestAsync(Guid appointmentId, Guid technicianUserId, string reason, CancellationToken cancellationToken);
+
+    /// <summary>The Sales owner of the survey request (null when unclaimed).</summary>
+    Task<Guid?> GetSurveyRequestAssignedSaleIdAsync(Guid surveyRequestId, CancellationToken cancellationToken);
+
     /// <summary>Moves the survey request from Scheduled to Completed (conditional update); false when it was not Scheduled.</summary>
     Task<bool> TryCompleteSurveyRequestAsync(Guid surveyRequestId, CancellationToken cancellationToken);
 
@@ -67,7 +82,7 @@ public interface IOnSiteSurveyUnitOfWork : ITransactionalUnitOfWork, IInAppNotif
     /// Audits the compatibility confirmation (after_sales_event, no event-type constraint): on the purchase's report (the marker that labels its facts
     /// <see cref="TechnicalDataSources.ConfirmedOriginalSurvey"/>), on the original device and on the after-sales request that opened the purchase.
     /// </summary>
-    void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string detail, DateTimeOffset now);
+    void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string eventType, string detail, DateTimeOffset now);
 
     void AddReport(OnSiteSurveyReport report);
     void AddAttachment(OnSiteSurveyAttachment attachment);

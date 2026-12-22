@@ -29,11 +29,17 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
             t.HasCheckConstraint("ck_onsite_survey_report_angles",
                 "(tilt_degree IS NULL OR tilt_degree BETWEEN 0 AND 90) AND (azimuth_degree IS NULL OR (azimuth_degree >= 0 AND azimuth_degree < 360))");
             t.HasCheckConstraint("ck_onsite_survey_report_location_paired", "(measured_latitude IS NULL) = (measured_longitude IS NULL)");
+            // Replacement purchase (2026-12-21): a report without an appointment is only a completed reuse of an earlier survey, never a survey in progress.
+            t.HasCheckConstraint("ck_onsite_survey_report_reuse_paired", "(reused_from_report_id IS NULL) = (reused_from_version IS NULL)");
+            t.HasCheckConstraint("ck_onsite_survey_report_reuse_version", "reused_from_version IS NULL OR reused_from_version >= 1");
+            t.HasCheckConstraint("ck_onsite_survey_report_reuse_not_self", "reused_from_report_id IS NULL OR reused_from_report_id <> id");
+            t.HasCheckConstraint("ck_onsite_survey_report_appointment_or_reuse",
+                $"appointment_id IS NOT NULL OR (reused_from_report_id IS NOT NULL AND status = '{OnSiteSurveyStatuses.Completed}')");
         });
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id");
         builder.Property(x => x.SurveyRequestId).HasColumnName("survey_request_id").IsRequired();
-        builder.Property(x => x.AppointmentId).HasColumnName("appointment_id").IsRequired();
+        builder.Property(x => x.AppointmentId).HasColumnName("appointment_id");
         builder.Property(x => x.TechnicianUserId).HasColumnName("technician_user_id").IsRequired();
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired();
         builder.Property(x => x.StartedAt).HasColumnName("started_at");
@@ -62,6 +68,8 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(4000);
         builder.Property(x => x.BillOfMaterialsJson).HasColumnName("bill_of_materials").HasColumnType("jsonb");
         builder.Property(x => x.Version).HasColumnName("version").IsRequired();
+        builder.Property(x => x.ReusedFromReportId).HasColumnName("reused_from_report_id");
+        builder.Property(x => x.ReusedFromVersion).HasColumnName("reused_from_version");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").IsRequired();
         builder.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken().IsRequired();
@@ -69,7 +77,10 @@ public sealed class OnSiteSurveyReportConfiguration : IEntityTypeConfiguration<O
         builder.HasIndex(x => x.SurveyRequestId).IsUnique().HasDatabaseName("ux_onsite_survey_report_survey_request");
         builder.HasIndex(x => x.AppointmentId).HasDatabaseName("ix_onsite_survey_report_appointment");
         builder.HasOne<SurveyRequest>().WithMany().HasForeignKey(x => x.SurveyRequestId).OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<TechnicianAppointment>().WithMany().HasForeignKey(x => x.AppointmentId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<TechnicianAppointment>().WithMany().HasForeignKey(x => x.AppointmentId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(x => x.ReusedFromReportId).HasDatabaseName("ix_onsite_survey_report_reused_from");
+        builder.HasOne<OnSiteSurveyReport>().WithMany().HasForeignKey(x => x.ReusedFromReportId).OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName("fk_onsite_survey_report_reused_from");
         builder.HasOne<TechnicianProfile>().WithMany().HasForeignKey(x => x.TechnicianUserId).OnDelete(DeleteBehavior.Restrict)
             .HasConstraintName("FK_onsite_survey_report_user_account_technician_user_id");
     }

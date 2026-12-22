@@ -93,10 +93,11 @@ public sealed class TechnicianOnSiteSurveyController(OnSiteSurveyHandlers handle
         => CurrentUserId() is { } user ? Respond(await handlers.GetReplacementBasisAsync(user, appointmentId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Replacement purchase only: completes the purchase's survey from the existing installation's verified survey and your on-site confirmation
-    /// (<c>changesRequired: []</c>, the three criteria re-assessed, one new verified photo), and completes the appointment and the request; then build the
-    /// quotation cart. 409 ONSITE_SURVEY_REASSESSMENT_REQUIRED (nothing written, <c>details.reasons</c>) when the original survey cannot be reused or a change
-    /// is reported: complete the normal on-site survey on this appointment instead.
+    /// Replacement purchase opened before 2026-12-21 that still waits on this appointment: completes the purchase's survey by reusing the existing
+    /// installation's survey (<c>changesRequired: []</c> required; criteria and photo optional — the original's criteria are reused), completes the request and
+    /// CANCELS this appointment (no survey takes place in it); then build the quotation cart. 409 ONSITE_SURVEY_REASSESSMENT_REQUIRED (nothing written,
+    /// <c>details.reasons</c>) when the original survey cannot be reused, a change is stated or a criterion is sent other than SUITABLE: complete the normal
+    /// on-site survey on this appointment instead. New purchases never need this call (their survey is reused when they open).
     /// </summary>
     [HttpPost("replacement-compatibility")]
     [EnableRateLimiting(RateLimitingExtensions.OnSiteSurveyWritePolicy)]
