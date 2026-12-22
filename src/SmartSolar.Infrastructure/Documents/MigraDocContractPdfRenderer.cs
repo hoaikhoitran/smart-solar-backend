@@ -205,6 +205,10 @@ public sealed class MigraDocContractPdfRenderer : IContractPdfRenderer
             if (s.Source == SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey)
                 Row(tech, "Cơ sở số liệu khảo sát", "Kế thừa biên bản khảo sát kỹ thuật của hệ thống hiện hữu; kỹ thuật viên xác nhận tại chỗ thiết bị thay thế không cần "
                     + "thay đổi kết cấu, đấu nối điện hay cấu hình hệ thống và đánh giá lại ba tiêu chí");
+            // 2026-12-21: the original survey reused as it stands (no new site survey, no on-site re-assessment) — stated as such.
+            if (s.Source == SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ReusedOriginalSurvey)
+                Row(tech, "Cơ sở số liệu khảo sát", "Kế thừa nguyên trạng biên bản khảo sát kỹ thuật của hệ thống hiện hữu (số liệu, ba tiêu chí và kết luận; không khảo sát "
+                    + "lại); kỹ thuật viên xác nhận từ kết quả chẩn đoán thiết bị thay thế không cần thay đổi kết cấu, đấu nối điện hay cấu hình hệ thống");
             Row(tech, "Kết luận khảo sát", $"{ContractPresentation.Feasibility(s.Feasibility)}{(s.FeasibilityReasons is { } why ? $" — {why}" : "")}");
             Row(tech, "Kết cấu mái", ContractPresentation.Suitability(s.StructuralSuitability));
             Row(tech, "Khả năng đấu nối điện", ContractPresentation.Suitability(s.ElectricalSuitability));

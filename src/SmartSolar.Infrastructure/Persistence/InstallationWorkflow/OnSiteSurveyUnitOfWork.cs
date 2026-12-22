@@ -95,11 +95,11 @@ public sealed class OnSiteSurveyUnitOfWork(AppDbContext db) : TransactionalUnitO
         => Db.AfterSalesEvents.AsNoTracking().AnyAsync(e => e.SubjectType == SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport && e.SubjectId == reportId
             && e.EventType == ReplacementSurveyReasons.ConfirmedEvent, cancellationToken);
 
-    public void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string detail, DateTimeOffset now)
+    public void RecordReplacementCompatibility(Guid reportId, ReplacementSurveyOrigin origin, Guid actorUserId, string eventType, string detail, DateTimeOffset now)
     {
         void Add(string subject, Guid id) => Db.AfterSalesEvents.Add(new SmartSolar.Modules.AfterSales.AfterSalesEvent
         {
-            Id = Guid.NewGuid(), SubjectType = subject, SubjectId = id, EventType = ReplacementSurveyReasons.ConfirmedEvent, ActorUserId = actorUserId,
+            Id = Guid.NewGuid(), SubjectType = subject, SubjectId = id, EventType = eventType, ActorUserId = actorUserId,
             Detail = detail.Length <= 2000 ? detail : detail[..2000], CreatedAt = now,
         });
         Add(SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport, reportId);
@@ -110,6 +110,26 @@ public sealed class OnSiteSurveyUnitOfWork(AppDbContext db) : TransactionalUnitO
     public Task<bool> HasLiveContractAsync(Guid surveyRequestId, CancellationToken cancellationToken)
         => Db.CustomerContracts.AsNoTracking()
             .AnyAsync(c => c.SurveyRequestId == surveyRequestId && c.Status != SmartSolar.Modules.CustomerContracts.ContractStatuses.Superseded && c.Status != SmartSolar.Modules.CustomerContracts.ContractStatuses.Discarded, cancellationToken);
+
+    public async Task<bool> TryCancelAppointmentAsync(Guid appointmentId, Guid technicianUserId, string reason, DateTimeOffset cancelledAt, CancellationToken cancellationToken)
+        => await Db.TechnicianAppointments
+            .Where(a => a.Id == appointmentId && a.AssignedTechnicianUserId == technicianUserId
+                        && (a.Status == AppointmentStatuses.Accepted || a.Status == AppointmentStatuses.Assigned))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.Status, AppointmentStatuses.Cancelled)
+                .SetProperty(a => a.CancelledAt, cancelledAt)
+                .SetProperty(a => a.CancellationReason, reason)
+                .SetProperty(a => a.UpdatedAt, cancelledAt)
+                .SetProperty(a => a.Revision, a => a.Revision + 1), cancellationToken) == 1;
+
+    public Task<Guid?> FindCancelledAppointmentSurveyRequestAsync(Guid appointmentId, Guid technicianUserId, string reason, CancellationToken cancellationToken)
+        => Db.TechnicianAppointments.AsNoTracking()
+            .Where(a => a.Id == appointmentId && a.Status == AppointmentStatuses.Cancelled && a.AssignedTechnicianUserId == technicianUserId
+                        && a.CancellationReason == reason)
+            .Select(a => a.SurveyRequestId).FirstOrDefaultAsync(cancellationToken);
+
+    public Task<Guid?> GetSurveyRequestAssignedSaleIdAsync(Guid surveyRequestId, CancellationToken cancellationToken)
+        => Db.SurveyRequests.AsNoTracking().Where(s => s.Id == surveyRequestId).Select(s => s.AssignedSaleId).FirstOrDefaultAsync(cancellationToken);
 
     public async Task<bool> TryCompleteSurveyRequestAsync(Guid surveyRequestId, CancellationToken cancellationToken)
         => await Db.SurveyRequests

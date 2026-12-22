@@ -15,10 +15,11 @@ using static SmartSolar.Tests.TestSupport.AfterSalesTestContext;
 namespace SmartSolar.Tests.Unit.AfterSales;
 
 /// <summary>
-/// On-site damaged device and replacement purchase (2026-12-18): during the technician's own started visit a damaged serialised device is recorded (condition,
-/// cause, visit photos; it stays ACTIVE), and — only when replacement is necessary and no warranty or partial warranty applies (disaster protection never subsidizes it) — the
-/// customer may buy a new device on the spot: a REPLACEMENT_PURCHASE survey request (Flow 2, new contract) without any pickup. The original becomes REPLACED
-/// only when the new installation is accepted. Handler + SQLite (the PostgreSQL schema guarantees are in PostgresOnSiteReplacementPurchaseMigrationTests).
+/// On-site damaged device and replacement purchase (2026-12-18): during the technician's own started visit — or after the inspection was reported and closed
+/// (2026-12-21, stayOnSite = false) — a damaged serialised device is recorded (condition, cause, visit photos; it stays ACTIVE), and — only when replacement is
+/// necessary and no warranty or partial warranty applies (disaster protection never subsidizes it) — the customer may buy a new device: a REPLACEMENT_PURCHASE
+/// survey request (Flow 2, new contract) without any pickup, COMPLETED at once with the original installation's survey reused (2026-12-21: no survey appointment).
+/// The original becomes REPLACED only when the new installation is accepted. Handler + SQLite (the PostgreSQL guarantees are in PostgresOnSiteReplacementPurchaseTests).
 /// Data is SYNTHETIC.
 /// </summary>
 public sealed class OnSiteReplacementPurchaseTests
@@ -81,7 +82,15 @@ public sealed class OnSiteReplacementPurchaseTests
         => new(serial ?? v.Panels[index].SerialNumber, v.DamageItems[index], "Front glass shattered across the whole panel",
             "Hit by a falling branch during cleaning access", [evidence ?? v.EvidenceId]);
 
-    internal static OnSiteReplacementPurchaseInput Agreed(Visit v, int index = 0) => new(v.DamageItems[index], true, "Customer agreed to buy a new panel");
+    /// <summary>The customer agreed; from the diagnosis the replacement needs no structural, electrical or configuration change (<c>changesRequired: []</c>).</summary>
+    internal static OnSiteReplacementPurchaseInput Agreed(Visit v, int index = 0) => new(v.DamageItems[index], true, "Customer agreed to buy a new panel", []);
+
+    /// <summary>The completed survey report of the original installation (the one a purchase reuses).</summary>
+    internal static async Task<OnSiteSurveyReport> OriginalReportAsync(AfterSalesTestContext ctx, Guid projectId)
+    {
+        var request = await ctx.Db.InstallationProjects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.SurveyRequestId).SingleAsync();
+        return await ctx.Db.OnSiteSurveyReports.AsNoTracking().SingleAsync(r => r.SurveyRequestId == request);
+    }
 
     private static async Task<InstalledAsset> AssetAsync(AfterSalesTestContext ctx, Guid id) => await ctx.Db.InstalledAssets.AsNoTracking().SingleAsync(a => a.Id == id);
 
@@ -107,7 +116,8 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.Contains("falling branch", stored.NonOperationalReason);
         Assert.Contains(await ctx.Db.AfterSalesEvents.AsNoTracking().Where(e => e.SubjectId == panel.Id).Select(e => e.EventType).ToListAsync(), t => t == "ASSET_DAMAGE_RECORDED");
 
-        // The customer agrees: Flow 2 starts at once with this technician's accepted on-site survey appointment.
+        // The customer agrees: Flow 2 starts at once — the purchase's survey request is COMPLETED with the original installation's survey reused; no survey
+        // booking, no appointment, no new site survey (2026-12-21).
         var started = await handlers.StartAsync(v.H.TechnicianId, v.VisitId, panel.Id, Agreed(v), None);
         Assert.True(started.Succeeded, started.ErrorCode + " " + started.Message);
         var view = started.Value!;
@@ -117,8 +127,15 @@ public sealed class OnSiteReplacementPurchaseTests
         var survey = await ctx.Db.SurveyRequests.AsNoTracking().SingleAsync(s => s.Id == view.SurveyRequestId);
         Assert.Equal((SurveyRequestSources.ReplacementPurchase, v.RequestId, (Guid?)panel.Id, (Guid?)v.DamageItems[0], (Guid?)null),
             (survey.Source, survey.OriginServiceRequestId, survey.OriginAssetId, survey.OriginServiceItemId, survey.OriginPickupItemId));
-        var appointment = await ctx.Db.TechnicianAppointments.AsNoTracking().SingleAsync(a => a.Id == view.AppointmentId);
-        Assert.Equal((AppointmentStatuses.Accepted, (Guid?)v.H.TechnicianId, (Guid?)survey.Id), (appointment.Status, appointment.AssignedTechnicianUserId, appointment.SurveyRequestId));
+        Assert.Equal((SmartSolar.Modules.PreSurvey.Enums.SurveyRequestStatus.Completed, (DateTimeOffset?)null, (DateTimeOffset?)null),
+            (survey.Status, survey.AssignedAt, survey.ScheduledAt));
+        Assert.Null(view.AppointmentId);
+        Assert.Equal("Completed", view.SurveyRequestStatus);
+        Assert.False(await ctx.Db.TechnicianAppointments.AnyAsync(a => a.SurveyRequestId == survey.Id));
+        var reused = await ctx.Db.OnSiteSurveyReports.AsNoTracking().SingleAsync(r => r.SurveyRequestId == survey.Id);
+        var original = await OriginalReportAsync(ctx, v.H.ProjectId);
+        Assert.Equal((view.SurveyReportId, (Guid?)null, (Guid?)original.Id, (int?)original.Version, OnSiteSurveyStatuses.Completed),
+            (reused.Id, reused.AppointmentId, reused.ReusedFromReportId, reused.ReusedFromVersion, reused.Status));
 
         // No pickup, no new fault request; the item leaves the after-sales flow (never repaired, never sold twice); the original stays ACTIVE and its contract unchanged.
         Assert.Equal(0, await ctx.Db.EquipmentPickupReceipts.CountAsync());
@@ -157,17 +174,16 @@ public sealed class OnSiteReplacementPurchaseTests
         var v = await MaintenanceVisitAsync(ctx);
         var panel = v.Panels[0];
         var tech = v.H.TechnicianId;
+        var contractBefore = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == v.H.ContractId);
         Assert.True((await ctx.OnSite().RecordDamageAsync(tech, v.VisitId, Damage(v), None)).Succeeded);
         var purchase = (await ctx.OnSite().StartAsync(tech, v.VisitId, panel.Id, Agreed(v), None)).Value!;
         Assert.True((await ctx.Technician().ReportWorkAsync(tech, v.VisitId, "Maintenance done",
             v.WorkItems.Select(i => new ItemResultInput(i, "done", null)).ToList(), [], null, None)).Succeeded);
         var flow = ctx.Installation;
 
-        // Flow 2 on the purchase (2026-12-19): the compatibility confirmation on the opened appointment reuses the existing installation's survey (no full
-        // survey is repeated), then the technician cart, AGREED (new 30/70 contract), signatures, deposit.
-        var photo = await flow.VerifiedFileAsync(tech, FilePurposes.OnSiteSurveyEvidence);
-        var confirmed = await flow.OnSite().ConfirmReplacementCompatibilityAsync(tech, purchase.AppointmentId, ReplacementPurchaseSurveyShortcutTests.Compatible(photo), None);
-        Assert.True(confirmed.Succeeded, confirmed.ErrorCode + " " + confirmed.Message);
+        // Flow 2 on the purchase: its survey was reused when it opened (2026-12-21), so the technician cart opens at once, then AGREED (new 30/70
+        // contract), signatures, deposit.
+        Assert.Null(purchase.AppointmentId);
         var catalog = await AutomaticQuotationFixture.SeedCatalogAsync(flow);
         var cart = (await flow.Quotations().CreateCartAsync(tech, purchase.SurveyRequestId, "Replacement panel", None)).Value!;
         foreach (var (product, quantity) in new[] { (catalog.Panel.Id, 1m), (catalog.Labor.Id, 1m) })
@@ -196,9 +212,12 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.DoesNotContain("3.3.", signed.Content.Terms);
         Assert.Equal(purchaseContract.TotalAmount, signed.Content.PaymentObligations.Sum(o => o.Amount));
         Assert.Equal(PaymentPlanCalculator.Split(purchaseContract.TotalAmount)!.Deposit, signed.Content.PaymentObligations[0].Amount);
-        // The signed survey facts say they were carried over and confirmed, never a new measurement (article 2 of the PDF states it).
-        Assert.Equal(SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey, signed.Content.TechnicalSurvey!.Source);
-        Assert.Contains("Cơ sở số liệu khảo sát", ContractRefinementTests.PdfText(signed));
+        // The signed survey facts say they were reused from the original survey, never a new measurement (article 2 of the PDF states it).
+        Assert.Equal(SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ReusedOriginalSurvey, signed.Content.TechnicalSurvey!.Source);
+        var pdf = ContractRefinementTests.PdfText(signed);
+        Assert.Contains("Cơ sở số liệu khảo sát", pdf);
+        Assert.Contains("không khảo sát", pdf);
+        Assert.DoesNotContain("xác nhận tại chỗ", pdf);
         var totals = ContractRefinementTests.TotalRows(signed);
         Assert.Equal(("TỔNG GIÁ TRỊ HỢP ĐỒNG", $"{ContractTemplate.Money(purchaseContract.TotalAmount)}"), totals[^1]);
         Assert.DoesNotContain(totals, r => r.Label == "Giá trị cung cấp và lắp đặt");
@@ -241,6 +260,16 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.Null(newPanel.ReplacesAssetId);   // a sale, not a warranty swap: nothing is transferred from the original
         Assert.Contains(newPanel.SerialNumber!, replaced.Detail);
         Assert.Equal(v.H.ProjectId, original.ProjectId);   // the original contract's installation keeps it as history
+
+        // 70% balance of the new contract after the acceptance, through the existing installment payment.
+        var balance = await flow.InstallmentPayments().StartAsync(InstallmentPayer.Technician, tech, contractId, 2, "CASH", None);
+        Assert.True(balance.Succeeded, balance.ErrorCode + " " + balance.Message);
+        Assert.Equal(PaymentPlanCalculator.Split(purchaseContract.TotalAmount)!.Balance, balance.Value!.Amount);
+        Assert.True((await flow.InstallmentPayments().ConfirmCashAsync(tech, contractId, 2, balance.Value.Current!.PaymentAttemptId,
+            new TechnicianCashConfirmation(balance.Value.Amount, $"PT-RB-{Guid.NewGuid():N}"[..30], null), None)).Succeeded);
+        Assert.Equal(ContractStatuses.Paid, (await flow.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == contractId)).Status);
+        var originalContract = await flow.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == v.H.ContractId);
+        Assert.Equal((contractBefore.Status, contractBefore.TotalAmount), (originalContract.Status, originalContract.TotalAmount));   // never touched by the purchase
     }
 
     // ================================================================== decline / guards
@@ -321,7 +350,7 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.True((await ctx.OnSite().RecordDamageAsync(v.H.TechnicianId, v.VisitId,
             new DamagedDeviceInput(panel.SerialNumber, item.Id, "Front glass shattered", "Unknown", [v.EvidenceId]), None)).Succeeded);
 
-        var refused = await ctx.OnSite().StartAsync(v.H.TechnicianId, v.VisitId, panel.Id, new OnSiteReplacementPurchaseInput(item.Id, true, null), None);
+        var refused = await ctx.OnSite().StartAsync(v.H.TechnicianId, v.VisitId, panel.Id, new OnSiteReplacementPurchaseInput(item.Id, true, null, []), None);
 
         Assert.False(refused.Succeeded);
         Assert.Equal(AfterSalesErrorCodes.EntitlementUnresolved, refused.ErrorCode);
@@ -357,7 +386,7 @@ public sealed class OnSiteReplacementPurchaseTests
     }
 
     [Fact]
-    public async Task Several_damaged_devices_get_their_own_purchases_with_consecutive_survey_appointments()
+    public async Task Several_damaged_devices_get_their_own_purchases_each_reusing_the_original_survey_without_any_appointment()
     {
         await using var ctx = Create();
         var v = await MaintenanceVisitAsync(ctx, damaged: 2);
@@ -374,9 +403,13 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.NotEqual(views[0].SurveyRequestId, views[1].SurveyRequestId);
         var surveys = await ctx.Db.SurveyRequests.AsNoTracking().Where(s => s.Source == SurveyRequestSources.ReplacementPurchase).ToListAsync();
         Assert.Equal(v.Panels.Select(p => (Guid?)p.Id).Order(), surveys.Select(s => s.OriginAssetId).Order());
-        // The technician's appointments never overlap (the PostgreSQL no-overlap exclusion): the second starts when the first ends.
-        var appointments = await ctx.Db.TechnicianAppointments.AsNoTracking().Where(a => views.Select(x => x.AppointmentId).Contains(a.Id)).OrderBy(a => a.StartsAt).ToListAsync();
-        Assert.Equal(appointments[0].EndsAt, appointments[1].StartsAt);
+        // No calendar hold: neither purchase books the technician; each has its own report reusing the same original survey (provenance kept).
+        Assert.All(views, x => Assert.Null(x.AppointmentId));
+        Assert.False(await ctx.Db.TechnicianAppointments.AnyAsync(a => surveys.Select(s => (Guid?)s.Id).Contains(a.SurveyRequestId)));
+        var original = await OriginalReportAsync(ctx, v.H.ProjectId);
+        var reports = await ctx.Db.OnSiteSurveyReports.AsNoTracking().Where(r => views.Select(x => x.SurveyRequestId).Contains(r.SurveyRequestId)).ToListAsync();
+        Assert.Equal(2, reports.Count);
+        Assert.All(reports, r => Assert.Equal(((Guid?)original.Id, (Guid?)null, OnSiteSurveyStatuses.Completed), (r.ReusedFromReportId, r.AppointmentId, r.Status)));
         Assert.Equal(2, (await ctx.OnSite().ListAsync(tech, v.VisitId, None)).Value!.Count(d => d.NextAction == DamagedDeviceActions.ContinuePurchase));
     }
 
@@ -430,7 +463,7 @@ public sealed class OnSiteReplacementPurchaseTests
         var evidence = await ctx.Db.ServiceEvidence.AsNoTracking().Where(e => e.VisitId == visit).Select(e => e.Id).FirstAsync();
 
         Assert.True((await ctx.OnSite().RecordDamageAsync(h.TechnicianId, visit, new DamagedDeviceInput(panel.SerialNumber, item, "Shattered glass", "Branch impact", [evidence]), None)).Succeeded);
-        var started = await ctx.OnSite().StartAsync(h.TechnicianId, visit, panel.Id, new OnSiteReplacementPurchaseInput(item, true, null), None);
+        var started = await ctx.OnSite().StartAsync(h.TechnicianId, visit, panel.Id, new OnSiteReplacementPurchaseInput(item, true, null, []), None);
         Assert.True(started.Succeeded, started.ErrorCode + " " + started.Message);
 
         var stored = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == request.RequestId);
@@ -439,5 +472,84 @@ public sealed class OnSiteReplacementPurchaseTests
         Assert.False(VisitStatuses.IsWaitingOnSite(await ctx.Db.ServiceVisits.AsNoTracking().SingleAsync(x => x.Id == visit)));
         Assert.Equal(InstalledAssetStatuses.Active, (await AssetAsync(ctx, panel.Id)).Status);
         Assert.Equal(ServiceRequestStatuses.NotCompleted, started.Value!.RequestStatus);
+    }
+
+    // ================================================================== after the inspection was reported (stayOnSite = false), 2026-12-21
+
+    /// <summary>A fault request whose inspection diagnosed a broken panel (REPLACEMENT, CHARGEABLE) and was reported with the visit closed.</summary>
+    private static async Task<(HandedOver H, Guid RequestId, Guid VisitId, InstalledAsset Panel, Guid Item, Guid Evidence)> ReportedInspectionAsync(AfterSalesTestContext ctx)
+    {
+        var h = await ctx.HandedOverAsync();
+        var panel = (await OffSiteRepairTests.DevicesAsync(ctx, h)).First(a => a.AssetType == AssetTypes.Panel);
+        var request = await ctx.FaultAsync(h, "Panel broken by a storm branch", panel.Id);
+        var visit = await ctx.VisitStartedAsync(h, request.RequestId, Later(3));
+        var reported = await ctx.Technician().ReportInspectionAsync(h.TechnicianId, visit, "Panel glass shattered", false,
+            [new DiagnosedItemInput(panel.Id, "Broken panel", "Glass shattered, cannot be repaired", null)], stayOnSite: false, None);
+        Assert.True(reported.Succeeded, reported.Message);
+        var item = (await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.RequestId == request.RequestId)).Id;
+        await DiagnoseAsync(ctx, item, RepairMethods.Replacement, ItemCoverages.Chargeable);
+        var evidence = await ctx.Db.ServiceEvidence.AsNoTracking().Where(e => e.VisitId == visit).Select(e => e.Id).FirstAsync();
+        return (h, request.RequestId, visit, panel, item, evidence);
+    }
+
+    [Fact]
+    public async Task After_an_inspection_reported_without_staying_on_site_the_purchase_opens_and_the_completed_visit_is_never_changed()
+    {
+        await using var ctx = Create();
+        var (h, requestId, visitId, panel, item, evidence) = await ReportedInspectionAsync(ctx);
+        var visitBefore = await ctx.Db.ServiceVisits.AsNoTracking().SingleAsync(x => x.Id == visitId);
+        Assert.Equal(VisitStatuses.Reported, visitBefore.Status);   // closed: the technician left (no repair or installation during this visit)
+        var requestBefore = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == requestId);
+        Assert.False(ServiceRequestStatuses.IsFinal(requestBefore.Status));
+
+        // Recorded with the photos of the reported inspection (no new photo), then the purchase opens with the reused survey.
+        Assert.True((await ctx.OnSite().RecordDamageAsync(h.TechnicianId, visitId,
+            new DamagedDeviceInput(panel.SerialNumber, item, "Shattered glass", "Branch impact", [evidence]), None)).Succeeded);
+        var started = await ctx.OnSite().StartAsync(h.TechnicianId, visitId, panel.Id, new OnSiteReplacementPurchaseInput(item, true, "Agreed by phone", []), None);
+
+        Assert.True(started.Succeeded, started.ErrorCode + " " + started.Message);
+        Assert.Null(started.Value!.AppointmentId);
+        Assert.NotNull(started.Value.SurveyReportId);
+        // The request reaches its outcome; the reported visit (status, report, times) is never reopened or rewritten.
+        var stored = await ctx.Db.ServiceRequests.AsNoTracking().SingleAsync(r => r.Id == requestId);
+        Assert.Equal((ServiceRequestStatuses.NotCompleted, ServiceOutcomes.ReplacementPurchase), (stored.Status, stored.Outcome));
+        var visitAfter = await ctx.Db.ServiceVisits.AsNoTracking().SingleAsync(x => x.Id == visitId);
+        Assert.Equal((visitBefore.Status, visitBefore.Report, visitBefore.ReportedAt, visitBefore.UpdatedAt),
+            (visitAfter.Status, visitAfter.Report, visitAfter.ReportedAt, visitAfter.UpdatedAt));
+        Assert.Equal(ItemStatuses.Declined, (await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.Id == item)).Status);
+        var asset = await AssetAsync(ctx, panel.Id);
+        Assert.Equal(InstalledAssetStatuses.Active, asset.Status);   // REPLACED only when the new installation is accepted
+        Assert.NotNull(asset.NonOperationalSince);
+
+        // Idempotent; a second purchase of the device is never opened; after the request is final nothing more is opened through this visit.
+        var again = await ctx.OnSite().StartAsync(h.TechnicianId, visitId, panel.Id, new OnSiteReplacementPurchaseInput(item, true, null, []), None);
+        Assert.True(again.Succeeded, again.Message);
+        Assert.Equal((false, started.Value.SurveyRequestId), (again.Value!.Created, again.Value.SurveyRequestId));
+        Assert.Equal(1, await ctx.Db.SurveyRequests.CountAsync(s => s.Source == SurveyRequestSources.ReplacementPurchase));
+    }
+
+    [Fact]
+    public async Task After_a_reported_inspection_only_its_technician_acts_and_a_decline_or_a_stated_change_opens_nothing()
+    {
+        await using var ctx = Create();
+        var (h, requestId, visitId, panel, item, evidence) = await ReportedInspectionAsync(ctx);
+        Assert.True((await ctx.OnSite().RecordDamageAsync(h.TechnicianId, visitId,
+            new DamagedDeviceInput(panel.SerialNumber, item, "Shattered glass", "Branch impact", [evidence]), None)).Succeeded);
+        var other = await ctx.Installation.Scheduling.SeedTechnicianAsync("Other technician", SchedulingTestContext.BinhTan);
+
+        Assert.Equal(AfterSalesErrorCodes.VisitNotFound, (await ctx.OnSite().StartAsync(other.Id, visitId, panel.Id,
+            new OnSiteReplacementPurchaseInput(item, true, null, []), None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.ValidationFailed, (await ctx.OnSite().StartAsync(h.TechnicianId, visitId, panel.Id,
+            new OnSiteReplacementPurchaseInput(item, true, null), None)).ErrorCode);   // changesRequired is mandatory
+        var changed = await ctx.OnSite().StartAsync(h.TechnicianId, visitId, panel.Id, new OnSiteReplacementPurchaseInput(item, true, null, ["electrical"]), None);
+        Assert.Equal(AfterSalesErrorCodes.ReplacementSurveyRequired, changed.ErrorCode);
+        Assert.Equal(0, await ctx.Db.SurveyRequests.CountAsync(s => s.Source == SurveyRequestSources.ReplacementPurchase));
+        Assert.Equal(ItemStatuses.Open, (await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.Id == item)).Status);
+
+        var declined = await ctx.OnSite().DeclineAsync(h.TechnicianId, visitId, panel.Id, new ReplacementPurchaseDeclineInput(item, "Will think about it"), None);
+        Assert.True(declined.Succeeded, declined.ErrorCode + " " + declined.Message);
+        Assert.Equal(ItemStatuses.Declined, (await ctx.Db.ServiceItems.AsNoTracking().SingleAsync(i => i.Id == item)).Status);
+        Assert.NotNull((await AssetAsync(ctx, panel.Id)).NonOperationalSince);
+        Assert.Equal(0, await ctx.Db.SurveyRequests.CountAsync(s => s.Source == SurveyRequestSources.ReplacementPurchase));
     }
 }

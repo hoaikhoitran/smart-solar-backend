@@ -9,8 +9,13 @@ namespace SmartSolar.Modules.AfterSales;
 /// <param name="EvidenceIds">Service evidence rows of THIS visit (photos already added with the visit evidence endpoint), 1 to 10.</param>
 public sealed record DamagedDeviceInput(string? SerialNumber, Guid? ItemId, string? PhysicalCondition, string? Reason, IReadOnlyList<Guid>? EvidenceIds);
 
-/// <summary>The customer agreed on site to buy a new device for this damaged one (<paramref name="CustomerAgreed"/> must be true).</summary>
-public sealed record OnSiteReplacementPurchaseInput(Guid? ItemId, bool CustomerAgreed, string? Note);
+/// <summary>
+/// The customer agreed to buy a new device for this damaged one (<paramref name="CustomerAgreed"/> must be true). <paramref name="ChangesRequired"/>
+/// (mandatory since 2026-12-21): the technician's statement from the diagnosis — <c>[]</c> when the replacement needs no structural, electrical or
+/// configuration change (the original installation's survey is then reused); any of STRUCTURAL / ELECTRICAL / CONFIGURATION means a new installation
+/// survey is needed and nothing is opened.
+/// </summary>
+public sealed record OnSiteReplacementPurchaseInput(Guid? ItemId, bool CustomerAgreed, string? Note, IReadOnlyList<string>? ChangesRequired = null);
 
 /// <summary>The customer declined (or postponed) the replacement purchase offered on site: recorded with the reason; the device stays damaged.</summary>
 public sealed record ReplacementPurchaseDeclineInput(Guid? ItemId, string? Reason);
@@ -34,7 +39,10 @@ public static class DamagedDeviceActions
     public const string AfterSalesQuotation = "AFTER_SALES_QUOTATION";
     /// <summary>Replacement necessary, no free replacement and no disaster support: offer a new device (REPLACEMENT_PURCHASE, new contract).</summary>
     public const string OfferReplacementPurchase = "OFFER_REPLACEMENT_PURCHASE";
-    /// <summary>A replacement purchase is open: continue it through Flow 2 (survey → quotation → new contract → 30/70 → installation → acceptance).</summary>
+    /// <summary>
+    /// A replacement purchase is open: continue it through Flow 2 (quotation → new contract → 30/70 → installation → acceptance). A purchase opened before
+    /// 2026-12-21 whose survey still waits (<see cref="ReplacementPurchaseFact.AwaitsSurvey"/>) is first completed from the original survey on its appointment.
+    /// </summary>
     public const string ContinuePurchase = "CONTINUE_PURCHASE";
     /// <summary>The device was replaced (history).</summary>
     public const string Replaced = "REPLACED";
@@ -53,57 +61,65 @@ public sealed record DamagedDeviceView(Guid AssetId, string AssetType, string Ma
     ReplacementPurchaseFact? ReplacementPurchase);
 
 /// <summary>
-/// The paid replacement purchase opened on site (no pickup): a REPLACEMENT_PURCHASE survey request with the technician's accepted on-site survey appointment.
-/// Next (2026-12-19): the compatibility confirmation on <see cref="AppointmentId"/> (<c>…/onsite-survey/replacement-compatibility</c>, reusing the existing
-/// installation's survey) — or the full on-site survey when a reassessment is required — then the existing Flow 2 endpoints with <see cref="SurveyRequestId"/>.
+/// The paid replacement purchase opened on site (no pickup): a REPLACEMENT_PURCHASE survey request, COMPLETED at once with its own survey report
+/// (<see cref="SurveyReportId"/>) that reuses the original installation's survey (2026-12-21: no survey appointment, no new site survey). Next: the existing
+/// Flow 2 with <see cref="SurveyRequestId"/> (quotation cart → on-site decision → new 30/70 contract → signatures → deposit → installation → acceptance →
+/// balance). <see cref="AppointmentId"/> is set only for a purchase opened before 2026-12-21 (returned by the idempotent call).
 /// </summary>
-public sealed record OnSiteReplacementPurchaseView(Guid SurveyRequestId, Guid AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginServiceItemId,
-    Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId, string RequestStatus);
+public sealed record OnSiteReplacementPurchaseView(Guid SurveyRequestId, Guid? AppointmentId, bool Created, Guid OriginServiceRequestId, Guid OriginServiceItemId,
+    Guid OriginalAssetId, string OriginalSerialNumber, Guid OriginalContractId, Guid PropertySiteId, string RequestStatus, Guid? SurveyReportId = null,
+    string? SurveyRequestStatus = null);
 
 /// <summary>Opens a replacement purchase (Flow 2) for one original device — shared by the off-site (pickup) and on-site origins. Runs in the caller's transaction.</summary>
 public static class ReplacementPurchaseOpening
 {
-    /// <summary>Length of the on-site survey appointment opened during the visit (the survey itself ends when the technician completes it).</summary>
-    public const int SurveyMinutes = 60;
-
     /// <summary>
-    /// Adds the REPLACEMENT_PURCHASE survey request (saved first: the open-purchase unique indexes decide a concurrent second request before the appointment
-    /// is written) and the technician's accepted on-site survey appointment, with the request and asset history.
+    /// Opens the purchase when the original installation's survey can be reused and the technician stated that the replacement needs no structural,
+    /// electrical or configuration change (<paramref name="changesRequired"/> empty). Otherwise nothing is written and the problem
+    /// (<see cref="AfterSalesErrorCodes.ReplacementSurveyRequired"/>, with the reasons) is returned: the replacement then needs a new installation survey.
+    /// Writes the REPLACEMENT_PURCHASE survey request in status Completed (saved first: the open-purchase unique indexes decide a concurrent second request
+    /// before anything else is written), its COMPLETED report reusing the original survey (no appointment, no bill of materials) and the request, asset and
+    /// report history. The original contract is never changed; the device stays as it is until the new installation is accepted.
     /// </summary>
-    public static async Task<(PreSurvey.Entities.SurveyRequest Survey, Scheduling.Entities.TechnicianAppointment Appointment)> OpenAsync(IAfterSalesUnitOfWork data,
-        Guid technicianUserId, ServiceRequest request, InstallationFacts installation, Guid assetId, string serialNumber, Guid? serviceItemId, Guid? pickupItemId,
-        string originLabel, DateTimeOffset now, CancellationToken token)
+    public static async Task<(PreSurvey.Entities.SurveyRequest? Survey, OnSiteSurveys.OnSiteSurveyReport? Report, OperationResult<bool>? Problem)> OpenAsync(
+        IAfterSalesUnitOfWork data, Guid technicianUserId, ServiceRequest request, InstallationFacts installation, Guid assetId, string serialNumber, Guid? serviceItemId,
+        Guid? pickupItemId, IReadOnlyList<string> changesRequired, string? note, string originLabel, DateTimeOffset now, CancellationToken token)
     {
+        var original = await data.GetOriginalSurveyAsync(assetId, token);
+        var (reasons, missing) = OnSiteSurveys.ReplacementSurveyReuse.Evaluate(original.Report, original.Obstacles);
+        var all = reasons.Concat(OnSiteSurveys.ReplacementSurveyReuse.ChangeReasons(changesRequired)).ToList();
+        if (all.Count > 0)
+            return (null, null, OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementSurveyRequired,
+                "The original installation's survey cannot be reused for this replacement: it needs a new installation survey (the customer submits a survey "
+                + "request for the site). Nothing was opened; the device stays recorded damaged.",
+                new { reasons = all, originalSurveyRequestId = original.SurveyRequestId, originalReportId = original.Report?.Id, missing }));
+
         var survey = new PreSurvey.Entities.SurveyRequest
         {
             Id = Guid.NewGuid(), PreSurveyId = null, PropertySiteId = request.PropertySiteId, Source = PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase,
-            Status = PreSurvey.Enums.SurveyRequestStatus.Scheduled, SubmittedAt = now, AssignedAt = now, ScheduledAt = now,
+            Status = PreSurvey.Enums.SurveyRequestStatus.Completed, SubmittedAt = now,
             OriginServiceRequestId = request.Id, OriginPickupItemId = pickupItemId, OriginAssetId = assetId, OriginServiceItemId = serviceItemId,
         };
         data.Add(survey);
         await data.SaveChangesAsync(token);
-        // The technician's first free hour from now: several devices bought during one visit get consecutive survey appointments (the appointment
-        // no-overlap exclusion counts every appointment that is not cancelled).
-        var startsAt = now;
-        foreach (var (busyFrom, busyTo) in await data.ListTechnicianAppointmentsAfterAsync(technicianUserId, now, token))
-            if (busyFrom < startsAt.AddMinutes(SurveyMinutes) && busyTo > startsAt) startsAt = busyTo;
-        var appointment = new Scheduling.Entities.TechnicianAppointment
+        var source = original.Report!;
+        var report = new OnSiteSurveys.OnSiteSurveyReport
         {
-            Id = Guid.NewGuid(), AppointmentType = Scheduling.Constants.AppointmentTypes.PreSurvey, SurveyRequestId = survey.Id,
-            PropertySiteId = request.PropertySiteId, OperationalZoneId = installation.OperationalZoneId, StartsAt = startsAt, EndsAt = startsAt.AddMinutes(SurveyMinutes),
-            ReservedTechnicianUserId = technicianUserId, AssignedTechnicianUserId = technicianUserId, Status = Scheduling.Constants.AppointmentStatuses.Accepted,
-            AssignmentSource = Scheduling.Constants.AssignmentSources.SelfAccepted,
-            CustomerNote = Text.Trim($"Mua thiết bị thay thế cho {serialNumber} ({request.RequestNumber})", 1000),
-            BookedByUserId = technicianUserId, BookedAt = now, AcceptedAt = now, AssignedAt = now, CreatedAt = now, UpdatedAt = now,
+            Id = Guid.NewGuid(), SurveyRequestId = survey.Id, TechnicianUserId = technicianUserId, Status = OnSiteSurveys.OnSiteSurveyStatuses.Draft, CreatedAt = now,
         };
-        data.Add(appointment);
+        var obstacles = OnSiteSurveys.ReplacementSurveyReuse.Apply(source, original.Obstacles, report, serialNumber, note, now);
+        data.Add(report);
+        foreach (var obstacle in obstacles) data.Add(obstacle);
         request.UpdatedAt = now;
         request.Revision++;
+        var detail = OnSiteSurveys.ReplacementSurveyReuse.AuditDetail(report, source, original.SurveyRequestId, serialNumber, originLabel);
         AfterSalesHistory.Record(data, EventSubjects.Request, request.Id, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
             $"{originLabel}: {serialNumber} — new purchase survey request {survey.Id} (new contract; original contract {installation.ContractId} unchanged)", now);
         AfterSalesHistory.Record(data, EventSubjects.Asset, assetId, "REPLACEMENT_PURCHASE_STARTED", technicianUserId,
             $"survey request {survey.Id} (paid replacement under a new contract)", now);
-        return (survey, appointment);
+        foreach (var (subject, id) in new[] { (EventSubjects.SurveyReport, report.Id), (EventSubjects.Asset, assetId), (EventSubjects.Request, request.Id) })
+            AfterSalesHistory.Record(data, subject, id, OnSiteSurveys.ReplacementSurveyReuse.ReusedEvent, technicianUserId, detail, now);
+        return (survey, report, null);
     }
 }
 
@@ -112,9 +128,12 @@ public static class ReplacementPurchaseOpening
 /// or one-time maintenance) the technician records a damaged device of the visit's installation by its serial, with the diagnosed item (diagnosed through the
 /// existing item endpoints, which run the automatic warranty / disaster entitlement), the physical condition, the cause and the visit's photos. The device
 /// becomes non-operational (technical condition) and stays ACTIVE (lifecycle): it keeps its warranty evaluation, repair and history. When replacement is
-/// necessary and no warranty applies (disaster protection never subsidizes new equipment, 2026-12-18), the customer may buy a new device on the spot: the technician opens a REPLACEMENT_PURCHASE
-/// (Flow 2, NEW contract) without any pickup, new fault request or survey booking. The original device becomes REPLACED only when the new installation is
-/// accepted; a declined, withdrawn or unpaid purchase never restores the device to working condition.
+/// necessary and no warranty applies (disaster protection never subsidizes new equipment, 2026-12-18), the customer may buy a new device: the technician opens a
+/// REPLACEMENT_PURCHASE (Flow 2, NEW contract) without any pickup, new fault request, survey booking or survey appointment — the original installation's
+/// survey is reused (2026-12-21). Since 2026-12-21 the technician does not have to stay on site: after an inspection whose diagnosis was reported and the
+/// visit closed (<c>stayOnSite = false</c>), the same technician records the damage with that visit's photos and opens (or records the refusal of) the
+/// purchase; the completed visit itself is never changed or reopened. The original device becomes REPLACED only when the new installation is accepted; a
+/// declined, withdrawn or unpaid purchase never restores the device to working condition.
 /// </summary>
 public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data, TimeProvider time, WarrantyDiagnosisService? diagnosis = null)
 {
@@ -136,7 +155,8 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
 
     /// <summary>
     /// Records the damaged / non-operational condition of a registered serialised device of the visit's installation (ACTIVE, not off site), for a diagnosed
-    /// item of the request on that device (classified or unresolved), with the physical condition, the cause and 1–10 photos of this visit. The device stays
+    /// item of the request on that device (classified or unresolved), with the physical condition, the cause and 1–10 photos of this visit (also after the
+    /// inspection was reported and closed, with the photos taken during it). The device stays
     /// ACTIVE and keeps every warranty and repair path; the record is audited. Repeating it updates the condition (each record is kept in the history).
     /// </summary>
     public async Task<OperationResult<DamagedDeviceView>> RecordDamageAsync(Guid technicianUserId, Guid visitId, DamagedDeviceInput input, CancellationToken cancellationToken)
@@ -198,7 +218,9 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
     /// The customer agreed on site to buy a new device for the damaged one. Allowed only for a recorded damaged device whose diagnosed item is classified with
     /// the REPLACEMENT method, whose automatic entitlement is decided CHARGEABLE (no warranty, no partial warranty, no disaster support) and confirmed not
     /// entitled to a free replacement, and which is not already quoted / paid in the after-sales flow. Opens the REPLACEMENT_PURCHASE (Flow 2, new contract)
-    /// with this technician's accepted on-site survey appointment; the item is closed DECLINED in the after-sales request (never repaired, never sold twice).
+    /// with its survey reused from the original installation (no appointment) when that survey is reusable and the technician states no change is needed
+    /// (otherwise <see cref="AfterSalesErrorCodes.ReplacementSurveyRequired"/> and nothing changes); the item is closed DECLINED in the after-sales request
+    /// (never repaired, never sold twice) and the request takes its outcome. Allowed during the started visit or after the reported inspection.
     /// Idempotent: an open purchase of the device (any origin) is returned with <c>created = false</c>; a withdrawn / closed one may be followed by a new one.
     /// </summary>
     public async Task<OperationResult<OnSiteReplacementPurchaseView>> StartAsync(Guid technicianUserId, Guid visitId, Guid assetId, OnSiteReplacementPurchaseInput input,
@@ -207,10 +229,12 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
         if (input.ItemId is null) return Invalid<OnSiteReplacementPurchaseView>(new() { ["itemId"] = ["The diagnosed item of this device."] });
         if (!input.CustomerAgreed)
             return Invalid<OnSiteReplacementPurchaseView>(new() { ["customerAgreed"] = ["Open the purchase only after the customer agreed (record a refusal with …/decline)."] });
+        if (OnSiteSurveys.ReplacementSurveyReuse.ChangesProblem(input.ChangesRequired) is { } changes)
+            return Invalid<OnSiteReplacementPurchaseView>(new() { ["changesRequired"] = [changes] });
         OnSiteReplacementPurchaseView? view = null;
         var result = await RunAsync(async token =>
         {
-            var (visit, request, problem) = await OpenVisitAsync(technicianUserId, visitId, token);
+            var (visit, request, problem) = await OpenVisitAsync(technicianUserId, visitId, token, allowClosedRequest: true);
             if (problem is not null) return problem;
             var asset = await data.FindAssetAsync(assetId, true, token);
             if (asset is null || asset.ProjectId != request!.ProjectId)
@@ -225,10 +249,12 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
             // Idempotency: one open purchase per device, whatever its origin (on site or after an off-site repair).
             if ((await data.ListReplacementPurchasesForAssetsAsync([asset.Id], token)).FirstOrDefault(p => p.IsOpen) is { } existing)
             {
-                view = new OnSiteReplacementPurchaseView(existing.SurveyRequestId, existing.AppointmentId ?? Guid.Empty, false, request.Id, item.Id, asset.Id,
-                    asset.SerialNumber ?? "", installation.ContractId, request.PropertySiteId, request.Status);
+                view = new OnSiteReplacementPurchaseView(existing.SurveyRequestId, existing.AppointmentId, false, request.Id, item.Id, asset.Id,
+                    asset.SerialNumber ?? "", installation.ContractId, request.PropertySiteId, request.Status, existing.SurveyReportId, existing.SurveyRequestStatus);
                 return OperationResult<bool>.Fail(Noop, "already open");
             }
+            // A retry after the purchase settled the request returns it (above); nothing new is opened from a closed request.
+            if (IsReportedInspection(visit!) && ServiceRequestStatuses.IsFinal(request.Status)) return ClosedRequest();
             var offSite = (await data.ListActivePickupItemsForAssetsAsync([asset.Id], token)).Count > 0;
             var pendingReplacement = (await data.ListAssetsAsync(request.ProjectId, false, token))
                 .Any(a => a.ReplacesAssetId == asset.Id && a.Status == InstalledAssetStatuses.PendingAcceptance);
@@ -246,11 +272,13 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
             }
 
             var now = time.GetUtcNow();
-            var (survey, appointment) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, asset.Id, asset.SerialNumber!, item.Id, null,
-                $"on-site visit {visit!.Id}, item {item.Id}", now, token);
+            var (survey, report, opening) = await ReplacementPurchaseOpening.OpenAsync(data, technicianUserId, request, installation, asset.Id, asset.SerialNumber!, item.Id,
+                null, input.ChangesRequired!, input.Note, $"{(visit!.Status == VisitStatuses.Reported ? "reported inspection" : "on-site visit")} {visit.Id}, item {item.Id}",
+                now, token);
+            if (opening is not null) return opening;
             // The after-sales item ends here (not repaired, not quoted): the replacement is the new contract's purchase.
             item.Status = ItemStatuses.Declined;
-            item.WorkResult = Text.Trim($"Not repaired: the customer buys a replacement device under a new contract (purchase survey request {survey.Id})"
+            item.WorkResult = Text.Trim($"Not repaired: the customer buys a replacement device under a new contract (purchase survey request {survey!.Id})"
                                         + (Text.Trim(input.Note, 500) is { } note ? $"; {note}" : ""), 2000);
             item.UpdatedAt = now;
             // A partial warranty that covered only the labor of this replacement: the device is a commercial sale; its installation is priced by the new
@@ -262,9 +290,9 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
             await SettleRequestAsync(request, visit, items, technicianUserId, "item replaced by a purchase under a new contract", now, token);
             AfterSalesHistory.Notify(data, request.CustomerUserId, "REPLACEMENT_PURCHASE_OPENED",
                 $"{request.RequestNumber}: đã mở yêu cầu mua thiết bị mới thay cho {asset.SerialNumber} (hợp đồng mới; hợp đồng hiện tại không thay đổi). "
-                + "Kỹ thuật viên xác nhận tương thích dựa trên khảo sát hiện có và lập báo giá ngay tại chỗ.", now, request.Id);
-            view = new OnSiteReplacementPurchaseView(survey.Id, appointment.Id, true, request.Id, item.Id, asset.Id, asset.SerialNumber!, installation.ContractId,
-                request.PropertySiteId, request.Status);
+                + "Không cần khảo sát lại: dùng biên bản khảo sát của hệ thống hiện hữu; kỹ thuật viên lập báo giá cho thiết bị mới.", now, request.Id);
+            view = new OnSiteReplacementPurchaseView(survey.Id, null, true, request.Id, item.Id, asset.Id, asset.SerialNumber!, installation.ContractId,
+                request.PropertySiteId, request.Status, report!.Id, survey.Status.ToString());
             return OperationResult<bool>.Ok(true);
         }, cancellationToken);
         if (result.Succeeded || result.ErrorCode == Noop) return OperationResult<OnSiteReplacementPurchaseView>.Ok(view!);
@@ -407,18 +435,33 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
 
     // ================================================================== helpers
 
-    /// <summary>The technician's own accepted, started visit (any purpose; an inspection only once its diagnosis is reported and it waits on site).</summary>
-    private async Task<(ServiceVisit? Visit, ServiceRequest? Request, OperationResult<bool>? Problem)> OpenVisitAsync(Guid technicianUserId, Guid visitId, CancellationToken token)
+    /// <summary>
+    /// The technician's own visit where a damaged device can be handled: an accepted, started visit (any purpose; an inspection once its diagnosis is
+    /// reported and it waits on site), or (2026-12-21) the technician's inspection whose diagnosis was reported and the visit closed, while its request is
+    /// not closed — the completed visit is only read, never reopened or changed.
+    /// </summary>
+    /// <param name="allowClosedRequest">The caller refuses a closed request itself after its idempotent read (a retried purchase start).</param>
+    private async Task<(ServiceVisit? Visit, ServiceRequest? Request, OperationResult<bool>? Problem)> OpenVisitAsync(Guid technicianUserId, Guid visitId, CancellationToken token,
+        bool allowClosedRequest = false)
     {
         var visit = await data.FindVisitAsync(visitId, true, token);
         if (visit is null || visit.TechnicianUserId != technicianUserId) return (null, null, OperationResult<bool>.Fail(AfterSalesErrorCodes.VisitNotFound, "Visit was not found."));
         await data.LockTechniciansAsync([technicianUserId], token);
+        var request = (await data.FindRequestAsync(visit.RequestId, true, token))!;
+        if (IsReportedInspection(visit))
+            return ServiceRequestStatuses.IsFinal(request.Status) && !allowClosedRequest ? (null, null, ClosedRequest()) : (visit, request, null);
         var assignment = await data.FindCurrentAssignmentAsync(visitId, false, token);
         if (assignment?.Status != AssignmentStatuses.Accepted || visit.Status != VisitStatuses.InProgress
             || visit.Purpose == VisitPurposes.Inspection && !VisitStatuses.IsWaitingOnSite(visit))
-            return (null, null, Bad("Damaged devices are recorded during your started visit (an inspection once its diagnosis is reported and you stay on site)."));
-        return (visit, (await data.FindRequestAsync(visit.RequestId, true, token))!, null);
+            return (null, null, Bad("Damaged devices are handled during your started visit, or after your inspection once its diagnosis is reported."));
+        return (visit, request, null);
     }
+
+    private static OperationResult<bool> ClosedRequest() => Bad("The request is closed: its devices are no longer handled from this inspection.");
+
+    /// <summary>An inspection whose diagnosis was reported and whose visit was closed (the technician did not stay on site, or the wait ended).</summary>
+    private static bool IsReportedInspection(ServiceVisit visit)
+        => visit.Purpose == VisitPurposes.Inspection && visit.Status == VisitStatuses.Reported && visit.Report is not null;
 
     private async Task<OperationResult<DamagedDeviceView>> DeviceViewAsync(ServiceRequest request, Guid assetId, CancellationToken token)
         => (await DevicesAsync(request, assetId, token)).FirstOrDefault() is { } view
@@ -466,11 +509,6 @@ public sealed class OnSiteReplacementPurchaseHandlers(IAfterSalesUnitOfWork data
             return (ex.Constraint ?? "").Contains("open_replacement_purchase", StringComparison.OrdinalIgnoreCase)
                 ? OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementPurchaseRace, "A replacement purchase of this device was opened meanwhile.")
                 : OperationResult<bool>.Fail(AfterSalesErrorCodes.StaleRevision, "The request changed meanwhile. Reload and try again.");
-        }
-        catch (PersistenceConflictException ex) when (ex.Kind == PersistenceConflictException.ExclusionViolation)
-        {
-            return OperationResult<bool>.Fail(AfterSalesErrorCodes.TechnicianConflict,
-                "You have another survey appointment in this hour: finish or reschedule it, or let the customer book the survey normally.");
         }
         catch (PersistenceConflictException)
         {

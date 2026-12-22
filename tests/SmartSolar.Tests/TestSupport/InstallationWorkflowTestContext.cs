@@ -41,7 +41,7 @@ public sealed class InstallationWorkflowTestContext : IAsyncDisposable
     public StorageOptions StorageOptions { get; } = new() { DefaultBucket = Bucket };
 
     public FileService Files(AppDbContext? db = null) => new(new FileStore(db ?? Db), Storage, StorageOptions, Clock, NullLogger<FileService>.Instance);
-    public OnSiteSurveyHandlers OnSite() => new(new OnSiteSurveyUnitOfWork(Db), Files(), Scheduling.OnSiteOptions, Scheduling.Policies, Clock);
+    public OnSiteSurveyHandlers OnSite(AppDbContext? db = null) => new(new OnSiteSurveyUnitOfWork(db ?? Db), Files(db), Scheduling.OnSiteOptions, Scheduling.Policies, Clock);
     public SmartSolar.Modules.Quotations.QuotationOptions QuotationOptions { get; } = new();
     /// <summary>
     /// Quotation handlers WITHOUT the 30/70 agreement contract: an AGREED quotation gets no contract (the 2026-11-18 behaviour), i.e. the agreed

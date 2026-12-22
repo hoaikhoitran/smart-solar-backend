@@ -990,6 +990,12 @@ public static class AfterSalesErrorCodes
     public const string ReplacementPurchaseExists = "AFTER_SALES_REPLACEMENT_PURCHASE_EXISTS";
     /// <summary>Internal: a concurrent request opened the purchase first (the caller re-reads it).</summary>
     public const string ReplacementPurchaseRace = "AFTER_SALES_REPLACEMENT_PURCHASE_RACE";
+    /// <summary>
+    /// Replacement purchase (2026-12-21): the original installation's survey cannot be reused for this replacement (missing, incomplete, not feasible, or a
+    /// structural / electrical / configuration change is needed); <c>details.reasons</c> says why. Nothing is opened: the replacement needs a new
+    /// installation survey (the customer submits a survey request), never a bypassed one (409).
+    /// </summary>
+    public const string ReplacementSurveyRequired = "AFTER_SALES_REPLACEMENT_SURVEY_REQUIRED";
     /// <summary>On-site replacement purchase (2026-12-18): the device's damaged condition was not recorded on this visit yet.</summary>
     public const string DamageNotRecorded = "AFTER_SALES_DAMAGE_NOT_RECORDED";
     /// <summary>The diagnosed item's proposed method is a repair (ON_SITE / OFF_SITE): the existing repair workflow applies, nothing is sold.</summary>
@@ -1050,6 +1056,11 @@ public static class AfterSalesErrorCodes
     public const string CoverageNotSupported = "AFTER_SALES_COVERAGE_NOT_SUPPORTED";
     /// <summary>The technical repair method (off-site, replacement) is not approved by a Manager for this device (409).</summary>
     public const string RepairMethodNotApproved = "AFTER_SALES_REPAIR_METHOD_NOT_APPROVED";
+    /// <summary>
+    /// A structured REPLACEMENT item was reported done without a replacement of its device (2026-12-22): none submitted in the report, none registered
+    /// under the request, and no repaired off-site return. Nothing is changed; <c>details.items</c> lists <c>itemId</c>, <c>assetId</c> and <c>serialNumber</c>.
+    /// </summary>
+    public const string ReplacementDeviceRequired = "AFTER_SALES_REPLACEMENT_DEVICE_REQUIRED";
     /// <summary>The warranty evaluation is REQUIRES_REVIEW: the missing data (evidence, warranty start…) must be supplied and the item re-evaluated before any decision (409).</summary>
     public const string EvaluationFactsMissing = "AFTER_SALES_EVALUATION_FACTS_MISSING";
     /// <summary>No active repair-workmanship policy exists: an Admin configures it and a Manager activates it before repair warranties are committed (409).</summary>

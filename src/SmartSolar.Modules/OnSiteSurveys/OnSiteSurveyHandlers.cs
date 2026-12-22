@@ -40,11 +40,11 @@ public sealed record AttachmentView(Guid AttachmentId, Guid FileId, string Categ
 public sealed record AmendmentView(int AmendmentNumber, Guid AuthorUserId, string Reason, JsonElement Changes, DateTimeOffset CreatedAt);
 
 public sealed record OnSiteSurveyView(
-    Guid ReportId, Guid SurveyRequestId, Guid AppointmentId, Guid TechnicianUserId, string Status, int Version, int Revision,
+    Guid ReportId, Guid SurveyRequestId, Guid? AppointmentId, Guid TechnicianUserId, string Status, int Version, int Revision,
     DateTimeOffset? StartedAt, DateTimeOffset? CompletedAt, OnSiteSurveyData Data, IReadOnlyList<ObstacleView> Obstacles,
     IReadOnlyList<AttachmentView> Attachments, IReadOnlyList<AmendmentView> Amendments, DateTimeOffset UpdatedAt,
     [property: Obsolete("Always null since 2026-11-17: completing a survey no longer generates a quotation (the technician builds a cart).")]
-    string? AutomaticQuotationOutcome = null);
+    string? AutomaticQuotationOutcome = null, Guid? ReusedFromReportId = null, int? ReusedFromVersion = null);
 
 public sealed class OnSiteSurveyOptions
 {
@@ -94,8 +94,11 @@ public sealed partial class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfW
     {
         var report = await unitOfWork.FindReportBySurveyRequestAsync(surveyRequestId, false, cancellationToken);
         if (report is null) return OperationResult<OnSiteSurveyView>.Fail(OnSiteSurveyErrorCodes.ReportNotFound, "No on-site survey exists for this request.");
-        var context = await unitOfWork.GetActiveAppointmentAsync(report.AppointmentId, cancellationToken);
-        if (!isManager && !isOwner(context?.AssignedSaleId))
+        // A replacement purchase's reused survey has no appointment (2026-12-21): its Sales owner is the request's.
+        var assignedSale = report.AppointmentId is { } appointment
+            ? (await unitOfWork.GetActiveAppointmentAsync(appointment, cancellationToken))?.AssignedSaleId
+            : await unitOfWork.GetSurveyRequestAssignedSaleIdAsync(report.SurveyRequestId, cancellationToken);
+        if (!isManager && !isOwner(assignedSale))
             return OperationResult<OnSiteSurveyView>.Fail(OnSiteSurveyErrorCodes.ReportNotFound, "No on-site survey exists for this request.");
         return OperationResult<OnSiteSurveyView>.Ok(await ViewAsync(report, cancellationToken));
     }
@@ -212,7 +215,7 @@ public sealed partial class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfW
             report.Version = 1;
             // Conditional on the caller still being the confirmed technician: a reassignment that committed after the
             // authorization above makes this fail instead of completing someone else's appointment.
-            if (!await unitOfWork.TryCompleteAppointmentAsync(report.AppointmentId, command.TechnicianUserId, now, token))
+            if (!await unitOfWork.TryCompleteAppointmentAsync(context!.AppointmentId, command.TechnicianUserId, now, token))
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The appointment is no longer accepted or assigned to you.");
             if (!await unitOfWork.TryCompleteSurveyRequestAsync(report.SurveyRequestId, token))
                 return OperationResult<bool>.Fail(CommonErrorCodes.InvalidState, "The survey request is not in the Scheduled state.");
@@ -403,10 +406,10 @@ public sealed partial class OnSiteSurveyHandlers(IOnSiteSurveyUnitOfWork unitOfW
             DataOf(r, obstacles), obstacles.Select(o => new ObstacleView(o.Kind, o.Description, o.HeightM, o.AreaM2)).ToList(),
             attachments.Select(a => new AttachmentView(a.Id, a.FileId, a.Category, a.Caption, a.AddedAt, a.AmendmentId)).ToList(),
             amendments.Select(a => new AmendmentView(a.AmendmentNumber, a.AuthorUserId, a.Reason, JsonDocument.Parse(a.ChangesJson).RootElement.Clone(), a.CreatedAt)).ToList(),
-            r.UpdatedAt);
+            r.UpdatedAt, ReusedFromReportId: r.ReusedFromReportId, ReusedFromVersion: r.ReusedFromVersion);
     }
 
-    private static OnSiteSurveyData DataOf(OnSiteSurveyReport r, IReadOnlyList<OnSiteSurveyObstacle>? obstacles) => new(
+    internal static OnSiteSurveyData DataOf(OnSiteSurveyReport r, IReadOnlyList<OnSiteSurveyObstacle>? obstacles) => new(
         r.RoofType, r.RoofMaterial, r.RoofLengthM, r.RoofWidthM, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.RoofCondition,
         r.ElectricalCabinetNotes, r.ElectricalConnectionNotes, r.InstallationFeasibility, r.ProposedInverterLocation, r.ProposedPanelLayoutNotes,
         r.MeasuredLatitude, r.MeasuredLongitude, r.Notes,

@@ -52,11 +52,12 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
         "20261212060559_SimplifiedInstallationStartAndNoRefund", "20261212125321_WarrantyReplacementOffSiteReturnPackageQuantity",
         "20261212150027_ReplacementPurchaseAndPackageDisclosure", "20261212192454_OverdueNotificationTracking", "20261212194100_FinalSchemaCleanup",
         "20261213142632_RemoveCorporateCustomerFields", "20261213184650_FinalBusinessAndSchemaConsolidation",
-        "20261214045751_ContractAndQuotationTermsUnboundedText", "20261218044225_SelectedSimulationAlgorithmVersionLength", LatestMigration,
+        "20261214045751_ContractAndQuotationTermsUnboundedText", "20261218044225_SelectedSimulationAlgorithmVersionLength",
+        "20261218075528_OnSiteReplacementPurchaseOrigin", LatestMigration,
     ];
 
-    /// <summary>The newest migration (2026-12-18: on-site replacement purchase origin — survey_request.origin_asset_id / origin_service_item_id).</summary>
-    public const string LatestMigration = "20261218075528_OnSiteReplacementPurchaseOrigin";
+    /// <summary>The newest migration (2026-12-21: replacement purchase survey reuse — nullable report appointment, reused-from report and version).</summary>
+    public const string LatestMigration = "20261221153405_ReplacementSurveyReuse";
 
     /// <summary>The irreversible migration right after <see cref="LastReversibleMigration"/>.</summary>
     public const string IrreversibleMigration = "20261203185505_LegacySchemaCleanup";

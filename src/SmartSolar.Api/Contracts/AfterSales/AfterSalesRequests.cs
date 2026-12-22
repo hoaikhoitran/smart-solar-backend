@@ -126,8 +126,15 @@ public sealed record SerialCheckRequest(string? SerialNumber, string? Manufactur
 /// <summary>On-site damaged device record (2026-12-18): serial read on the device, its diagnosed item, condition, cause and photos of this visit.</summary>
 public sealed record DamagedDeviceRequest(string? SerialNumber, Guid? ItemId, string? PhysicalCondition, string? Reason, IReadOnlyList<Guid>? EvidenceIds);
 
-/// <summary>The customer agreed on site to buy a new device for the damaged one (<c>customerAgreed</c> must be true).</summary>
-public sealed record OnSiteReplacementPurchaseRequest(Guid? ItemId, bool CustomerAgreed, string? Note);
+/// <summary>
+/// The customer agreed to buy a new device for the damaged one (<c>customerAgreed</c> must be true). <c>changesRequired</c> (required since 2026-12-21):
+/// <c>[]</c> when, from your diagnosis, the replacement needs no structural, electrical or configuration change (the original installation's survey is
+/// reused); otherwise the STRUCTURAL / ELECTRICAL / CONFIGURATION changes, and the replacement needs a new installation survey instead.
+/// </summary>
+public sealed record OnSiteReplacementPurchaseRequest(Guid? ItemId, bool CustomerAgreed, string? Note, IReadOnlyList<string>? ChangesRequired = null);
+
+/// <summary>Replacement purchase of an irreparable off-site device: <c>changesRequired</c> as for the on-site purchase (required since 2026-12-21).</summary>
+public sealed record ReplacementPurchaseRequest(IReadOnlyList<string>? ChangesRequired);
 
 /// <summary>The customer declined the replacement purchase offered on site.</summary>
 public sealed record ReplacementPurchaseDeclineRequest(Guid? ItemId, string? Reason);

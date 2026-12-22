@@ -292,6 +292,15 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             if (results.FirstOrDefault(r => offSiteItems.Contains(r.ItemId)) is { } offSite)
                 return OperationResult<bool>.Fail(AfterSalesErrorCodes.EquipmentOffSite, $"Item {offSite.ItemId}: its device is off site; report it once the device is returned and reinstalled.");
             var items = await data.ListItemsAsync(request.Id, true, token);
+            // 2026-12-22: a structured REPLACEMENT item is done only once its device is actually replaced (or was repaired off site after all), checked
+            // before anything changes. An item whose device could not be replaced is left out of the report: it stays authorized for another visit.
+            var (missingDevices, repairedOffSite) = await ReplacementCompletionAsync(request, items, results, replacements, receipts, token);
+            if (missingDevices.Count > 0)
+                return OperationResult<bool>.Fail(AfterSalesErrorCodes.ReplacementDeviceRequired,
+                    $"{string.Join("; ", missingDevices.Select(m => $"Item {m.ItemId}: its device {m.SerialNumber ?? m.AssetId.ToString()} is not replaced"))}. "
+                    + "Add the replacement device to this report (replacements: catalog product and serial number), or leave the item out of the report when the "
+                    + "device could not be replaced (the item stays authorized for another visit). Nothing was changed.",
+                    new { items = missingDevices });
             var repairedPaidWork = false;
             foreach (var result in results)
             {
@@ -325,7 +334,9 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
             if (replacementError is not null) return replacementError;
             // 2026-12-18: a damaged / non-operational device whose repair item is reported done is operational again (a replaced device keeps its condition
             // as history and becomes REPLACED at the customer's acceptance instead).
-            foreach (var repaired in items.Where(i => results.Any(r => r.ItemId == i.Id) && i.AssetId is not null && i.RepairMethod != RepairMethods.Replacement
+            // A REPLACEMENT item whose device the off-site repair returned repaired and reinstalled is operational again too (2026-12-22).
+            foreach (var repaired in items.Where(i => results.Any(r => r.ItemId == i.Id) && i.AssetId is not null
+                                                       && (i.RepairMethod != RepairMethods.Replacement || repairedOffSite.Contains(i.Id))
                                                        && replacements.All(r => r.ReplacedAssetId != i.AssetId)))
             {
                 if (await data.FindAssetAsync(repaired.AssetId!.Value, true, token) is not { NonOperationalSince: not null } device) continue;
@@ -435,6 +446,46 @@ public sealed class TechnicianServiceHandlers(IAfterSalesUnitOfWork data, FileSe
         => item.DiagnosisState is null && item.Status is ItemStatuses.Authorized or ItemStatuses.Done
            && (!ItemCoverages.NeedsQuotation(item) && item.Coverage != ItemCoverages.Pending
                || paid.Any(q => q.Id == item.QuotationId && ServiceQuotationHandlers.StoredQuotationLines.Parse(q).SoldDevice(item.Id)));
+
+    /// <summary>A reported structured REPLACEMENT item whose device is not replaced (the <c>details.items</c> of <c>AFTER_SALES_REPLACEMENT_DEVICE_REQUIRED</c>).</summary>
+    public sealed record MissingReplacementDevice(Guid ItemId, Guid AssetId, string? SerialNumber);
+
+    /// <summary>
+    /// The reported structured REPLACEMENT items (2026-12-22) whose device is not replaced, and those whose device came back repaired from off site.
+    /// A device is replaced when this report submits a replacement for that exact device (validated by <see cref="AddReplacementsAsync"/>: approved
+    /// method, ownership, catalog compatibility, serial uniqueness and units), or a replacement of this request already points at it: registered on site
+    /// by an earlier report (a rework visit after a dispute), or at the verified off-site return of a manufacturer replacement. (A replacement is activated
+    /// only at the customer's acceptance, which closes the request, so no later report of the same request sees it re-linked to a lot's split unit.) A
+    /// device the off-site repair returned REPAIRED and that was reinstalled needs no replacement.
+    /// Items recorded before structured diagnosis keep their previous rule.
+    /// </summary>
+    private async Task<(List<MissingReplacementDevice> Missing, HashSet<Guid> RepairedOffSite)> ReplacementCompletionAsync(ServiceRequest request,
+        IReadOnlyList<ServiceItem> items, IReadOnlyList<ItemResultInput> results, IReadOnlyList<ReplacementInput> replacements,
+        IReadOnlyList<EquipmentPickupReceipt> receipts, CancellationToken token)
+    {
+        var swaps = items.Where(i => results.Any(r => r.ItemId == i.Id) && i.DiagnosisState is not null && i.RepairMethod == RepairMethods.Replacement
+                                     && i.AssetId is not null && replacements.All(r => r.ReplacedAssetId != i.AssetId)).ToList();
+        if (swaps.Count == 0) return ([], []);
+        var assets = await data.ListAssetsAsync(request.ProjectId, false, token);
+        var pickups = await data.ListPickupItemsAsync(receipts.Select(r => r.Id).ToList(), false, token);
+        var missing = new List<MissingReplacementDevice>();
+        var repairedOffSite = new HashSet<Guid>();
+        foreach (var item in swaps)
+        {
+            var original = assets.FirstOrDefault(a => a.Id == item.AssetId);
+            if (assets.Any(a => a.ServiceRequestId == request.Id && a.ReplacesAssetId == item.AssetId
+                                && a.Status is InstalledAssetStatuses.PendingAcceptance or InstalledAssetStatuses.Active))
+                continue;
+            if (pickups.Any(p => p.ServiceItemId == item.Id && p.AssetId == item.AssetId && p.Status == PickupItemStatuses.Returned
+                                 && p.RepairOutcome == OffSiteRepairOutcomes.Repaired && p.ReinstalledAt is not null))
+            {
+                repairedOffSite.Add(item.Id);
+                continue;
+            }
+            missing.Add(new MissingReplacementDevice(item.Id, item.AssetId!.Value, original?.SerialNumber));
+        }
+        return (missing, repairedOffSite);
+    }
 
     private async Task<OperationResult<bool>?> AddReplacementsAsync(ServiceRequest request, IReadOnlyList<ReplacementInput> replacements, Guid technicianUserId,
         DateTimeOffset now, CancellationToken token)

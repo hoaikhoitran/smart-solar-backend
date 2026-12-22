@@ -48,9 +48,14 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     public Task<InstalledAsset?> FindAssetAsync(Guid assetId, bool track, CancellationToken cancellationToken)
         => (track ? Db.InstalledAssets : Db.InstalledAssets.AsNoTracking()).FirstOrDefaultAsync(a => a.Id == assetId, cancellationToken);
 
+    // Case-insensitive (2026-12-22): the installation registers manufacturer and serial upper-cased, while a replacement takes the catalog brand as written
+    // ("Jinko") and the serial as typed, so an exact comparison missed the same physical device. Nothing stored is rewritten.
     public Task<bool> SerialExistsAsync(string manufacturer, string serialNumber, Guid? exceptAssetId, CancellationToken cancellationToken)
-        => Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer == manufacturer && a.SerialNumber == serialNumber
+    {
+        var (m, s) = (manufacturer.Trim().ToUpperInvariant(), serialNumber.Trim().ToUpperInvariant());
+        return Db.InstalledAssets.AsNoTracking().AnyAsync(a => a.Manufacturer.ToUpper() == m && a.SerialNumber != null && a.SerialNumber.ToUpper() == s
             && (exceptAssetId == null || a.Id != exceptAssetId), cancellationToken);
+    }
 
     // ------------------------------------------------------------------ off-site warranty and repair (2026-12-08)
 
@@ -116,18 +121,16 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             : ReplacementPurchasesAsync(s => s.OriginServiceItemId != null && ids.Contains(s.OriginServiceItemId.Value), cancellationToken);
     }
 
-    public async Task<IReadOnlyList<(DateTimeOffset StartsAt, DateTimeOffset EndsAt)>> ListTechnicianAppointmentsAfterAsync(Guid technicianUserId,
-        DateTimeOffset from, CancellationToken cancellationToken)
+    public async Task<OriginalSurveyFact> GetOriginalSurveyAsync(Guid assetId, CancellationToken cancellationToken)
     {
-        // A completed appointment is busy only until it was completed (the same effective interval as the database no-overlap exclusion), so a purchase
-        // whose survey was confirmed early frees the rest of its hour for the next purchase of the visit.
-        var rows = await Db.TechnicianAppointments.AsNoTracking()
-            .Where(a => a.ReservedTechnicianUserId == technicianUserId && a.Status != SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Cancelled
-                        && a.EndsAt > from)
-            .Select(a => new { a.StartsAt, a.EndsAt, a.Status, a.CompletedAt }).ToListAsync(cancellationToken);
-        return rows.Select(a => (a.StartsAt, EndsAt: a.Status == SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Completed && a.CompletedAt is { } done
-                && done < a.EndsAt ? (done > a.StartsAt ? done : a.StartsAt) : a.EndsAt))
-            .Where(a => a.EndsAt > from).OrderBy(a => a.StartsAt).ToList();
+        var surveyRequestId = await Db.InstalledAssets.AsNoTracking().Where(a => a.Id == assetId)
+            .Select(a => Db.InstallationProjects.Where(p => p.Id == a.ProjectId).Select(p => (Guid?)p.SurveyRequestId).FirstOrDefault())
+            .FirstOrDefaultAsync(cancellationToken);
+        if (surveyRequestId is null) return new OriginalSurveyFact(null, null, []);
+        var report = await Db.OnSiteSurveyReports.AsNoTracking().FirstOrDefaultAsync(r => r.SurveyRequestId == surveyRequestId, cancellationToken);
+        var obstacles = report is null ? []
+            : await Db.OnSiteSurveyObstacles.AsNoTracking().Where(o => o.ReportId == report.Id).OrderBy(o => o.SortOrder).ToListAsync(cancellationToken);
+        return new OriginalSurveyFact(surveyRequestId, report, obstacles);
     }
 
     private async Task<IReadOnlyList<ReplacementPurchaseFact>> ReplacementPurchasesAsync(
@@ -144,6 +147,8 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             .Where(a => a.SurveyRequestId != null && requestIds.Contains(a.SurveyRequestId.Value))
             .Select(a => new { SurveyRequestId = a.SurveyRequestId!.Value, a.Id, a.AssignedTechnicianUserId, a.Status, a.CreatedAt })
             .ToListAsync(cancellationToken);
+        var reports = await Db.OnSiteSurveyReports.AsNoTracking().Where(o => requestIds.Contains(o.SurveyRequestId))
+            .Select(o => new { o.SurveyRequestId, o.Id, o.Status }).ToListAsync(cancellationToken);
         var quotations = await Db.Quotations.AsNoTracking().Where(q => requestIds.Contains(q.SurveyRequestId))
             .Select(q => new { q.Id, q.SurveyRequestId, q.Status, q.Version }).ToListAsync(cancellationToken);
         var quotationIds = quotations.Select(q => q.Id).ToList();
@@ -155,8 +160,10 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
             var quotation = quotations.Where(q => q.SurveyRequestId == r.Id).OrderByDescending(q => q.Version).FirstOrDefault();
             var contract = quotation is null ? null
                 : contracts.Where(c => quotations.Any(q => q.SurveyRequestId == r.Id && q.Id == c.QuotationId)).OrderByDescending(c => c.CreatedAt).FirstOrDefault();
+            var report = reports.FirstOrDefault(o => o.SurveyRequestId == r.Id);
             return new ReplacementPurchaseFact(r.Id, r.PickupItemId, r.ServiceRequestId, r.Status.ToString(), appointment?.Id, appointment?.AssignedTechnicianUserId,
-                appointment?.Status, quotation?.Id, quotation?.Status, contract?.Id, contract?.ContractNumber, contract?.Status, r.SubmittedAt, r.AssetId, r.ServiceItemId);
+                appointment?.Status, quotation?.Id, quotation?.Status, contract?.Id, contract?.ContractNumber, contract?.Status, r.SubmittedAt, r.AssetId, r.ServiceItemId,
+                report?.Id, report?.Status);
         }).ToList();
     }
 
@@ -313,7 +320,11 @@ public sealed class AfterSalesUnitOfWork(AppDbContext db) : TransactionalUnitOfW
     }
 
     public Task<bool> IsReplacementSerialApprovedAsync(string manufacturer, string serialNumber, CancellationToken cancellationToken)
-        => Db.EquipmentPickupItems.AsNoTracking().AnyAsync(i => i.ReplacementManufacturer == manufacturer && i.ReplacementSerialNumber == serialNumber, cancellationToken);
+    {
+        var (m, s) = (manufacturer.Trim().ToUpperInvariant(), serialNumber.Trim().ToUpperInvariant());
+        return Db.EquipmentPickupItems.AsNoTracking().AnyAsync(i => i.ReplacementManufacturer != null && i.ReplacementManufacturer.ToUpper() == m
+            && i.ReplacementSerialNumber != null && i.ReplacementSerialNumber.ToUpper() == s, cancellationToken);
+    }
 
     // ------------------------------------------------------------------ requests, items, visits, evidence
 

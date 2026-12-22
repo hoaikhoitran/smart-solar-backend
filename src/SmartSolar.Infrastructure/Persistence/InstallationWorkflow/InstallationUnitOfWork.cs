@@ -28,7 +28,8 @@ public sealed class InstallationUnitOfWork(AppDbContext db) : TransactionalUnitO
             .Select(r => new SmartSolar.Modules.CustomerContracts.SurveyConclusion(r.Id, r.Version, r.Status, r.InstallationFeasibility, r.CompletedAt, r.TechnicianUserId,
                 r.RoofType, r.RoofMaterial, r.RoofCondition, r.UsableAreaM2, r.TiltDegree, r.AzimuthDegree, r.ElectricalConnectionNotes, r.ProposedInverterLocation,
                 r.ProposedPanelLayoutNotes, r.Notes, r.StructuralSuitability, r.StructuralAssessmentNotes, r.ElectricalSuitability, r.SafetyRequirements, r.FeasibilityReasons,
-                Db.AfterSalesEvents.Any(e => e.SubjectType == SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport && e.SubjectId == r.Id
+                r.ReusedFromReportId != null ? SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ReusedOriginalSurvey
+                : Db.AfterSalesEvents.Any(e => e.SubjectType == SmartSolar.Modules.AfterSales.EventSubjects.SurveyReport && e.SubjectId == r.Id
                         && e.EventType == SmartSolar.Modules.OnSiteSurveys.ReplacementSurveyReasons.ConfirmedEvent)
                     ? SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.ConfirmedOriginalSurvey
                     : SmartSolar.Modules.OnSiteSurveys.TechnicalDataSources.OnSiteMeasurement, r.FireSafetySuitability))

@@ -260,14 +260,14 @@ public sealed class OffSiteReturnClosureTests
     // ================================================================== StartReplacementPurchaseAsync (paid replacement through a new contract)
 
     [Fact]
-    public async Task StartReplacementPurchase_N_at_the_return_visit_the_technician_opens_a_new_purchase_survey_and_the_original_contract_is_unchanged()
+    public async Task StartReplacementPurchase_N_at_the_return_visit_the_technician_opens_a_new_purchase_with_the_reused_survey_and_the_original_contract_is_unchanged()
     {
         await using var ctx = Create();
         var (o, item) = await UnrepairedReturnAuthorizedAsync(ctx);
         var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
         var contractBefore = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == o.H.ContractId);
 
-        var started = await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, None);
+        var started = await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, [], None);
 
         Assert.True(started.Succeeded, started.Message);
         var purchase = started.Value!;
@@ -275,9 +275,11 @@ public sealed class OffSiteReturnClosureTests
         var survey = await ctx.Db.SurveyRequests.AsNoTracking().SingleAsync(s => s.Id == purchase.SurveyRequestId);
         Assert.Equal((SmartSolar.Modules.PreSurvey.Entities.SurveyRequestSources.ReplacementPurchase, (Guid?)o.RequestId, (Guid?)item),
             (survey.Source, survey.OriginServiceRequestId, survey.OriginPickupItemId));
-        var appointment = await ctx.Db.TechnicianAppointments.AsNoTracking().SingleAsync(a => a.Id == purchase.AppointmentId);
-        Assert.Equal((o.H.TechnicianId, SmartSolar.Modules.Scheduling.Constants.AppointmentStatuses.Accepted),
-            (appointment.AssignedTechnicianUserId!.Value, appointment.Status));
+        // 2026-12-21: no survey appointment — the purchase's survey reuses the original installation's survey and the request is completed at once.
+        Assert.Null(purchase.AppointmentId);
+        Assert.False(await ctx.Db.TechnicianAppointments.AnyAsync(a => a.SurveyRequestId == purchase.SurveyRequestId));
+        Assert.Equal(SmartSolar.Modules.PreSurvey.Enums.SurveyRequestStatus.Completed, survey.Status);
+        Assert.Equal(purchase.SurveyReportId, (await ctx.Db.OnSiteSurveyReports.AsNoTracking().SingleAsync(r => r.SurveyRequestId == survey.Id)).Id);
         var contractAfter = await ctx.Db.CustomerContracts.AsNoTracking().SingleAsync(c => c.Id == o.H.ContractId);
         Assert.Equal((contractBefore.Status, contractBefore.TotalAmount, contractBefore.Revision), (contractAfter.Status, contractAfter.TotalAmount, contractAfter.Revision));
         Assert.Equal(o.H.ContractId, purchase.OriginalContractId);
@@ -291,8 +293,8 @@ public sealed class OffSiteReturnClosureTests
         var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
         var other = (await ctx.Installation.Scheduling.SeedTechnicianAsync("Other technician", SchedulingTestContext.BinhTan)).Id;
 
-        Assert.Equal(AfterSalesErrorCodes.PickupItemNotFound, (await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, Guid.NewGuid(), None)).ErrorCode);
-        Assert.Equal(AfterSalesErrorCodes.VisitNotFound, (await ctx.Pickups().StartReplacementPurchaseAsync(other, visit, item, None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.PickupItemNotFound, (await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, Guid.NewGuid(), [], None)).ErrorCode);
+        Assert.Equal(AfterSalesErrorCodes.VisitNotFound, (await ctx.Pickups().StartReplacementPurchaseAsync(other, visit, item, [], None)).ErrorCode);
         Assert.Empty(await ctx.Db.SurveyRequests.AsNoTracking().Where(s => s.OriginPickupItemId == item).ToListAsync());
     }
 
@@ -302,9 +304,9 @@ public sealed class OffSiteReturnClosureTests
         await using var ctx = Create();
         var (o, item) = await UnrepairedReturnAuthorizedAsync(ctx);
         var visit = await OffSiteRepairTests.ReinstallationVisitAsync(ctx, o);
-        var first = (await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, None)).Value!;
+        var first = (await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, [], None)).Value!;
 
-        var again = await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, None);
+        var again = await ctx.Pickups().StartReplacementPurchaseAsync(o.H.TechnicianId, visit, item, [], None);
 
         Assert.True(again.Succeeded, again.Message);
         Assert.Equal((false, first.SurveyRequestId), (again.Value!.Created, again.Value.SurveyRequestId));

@@ -6749,7 +6749,7 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
-                    b.Property<Guid>("AppointmentId")
+                    b.Property<Guid?>("AppointmentId")
                         .HasColumnType("uuid")
                         .HasColumnName("appointment_id");
 
@@ -6824,6 +6824,14 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("proposed_panel_layout_notes");
+
+                    b.Property<Guid?>("ReusedFromReportId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reused_from_report_id");
+
+                    b.Property<int?>("ReusedFromVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("reused_from_version");
 
                     b.Property<int>("Revision")
                         .IsConcurrencyToken()
@@ -6911,6 +6919,9 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                     b.HasIndex("AppointmentId")
                         .HasDatabaseName("ix_onsite_survey_report_appointment");
 
+                    b.HasIndex("ReusedFromReportId")
+                        .HasDatabaseName("ix_onsite_survey_report_reused_from");
+
                     b.HasIndex("SurveyRequestId")
                         .IsUnique()
                         .HasDatabaseName("ux_onsite_survey_report_survey_request");
@@ -6921,6 +6932,8 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_onsite_survey_report_angles", "(tilt_degree IS NULL OR tilt_degree BETWEEN 0 AND 90) AND (azimuth_degree IS NULL OR (azimuth_degree >= 0 AND azimuth_degree < 360))");
 
+                            t.HasCheckConstraint("ck_onsite_survey_report_appointment_or_reuse", "appointment_id IS NOT NULL OR (reused_from_report_id IS NOT NULL AND status = 'COMPLETED')");
+
                             t.HasCheckConstraint("ck_onsite_survey_report_completed", "status <> 'COMPLETED' OR (completed_at IS NOT NULL AND started_at IS NOT NULL AND version >= 1)");
 
                             t.HasCheckConstraint("ck_onsite_survey_report_dimensions", "(roof_length_m IS NULL OR roof_length_m > 0) AND (roof_width_m IS NULL OR roof_width_m > 0) AND (usable_area_m2 IS NULL OR usable_area_m2 > 0)");
@@ -6930,6 +6943,12 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_onsite_survey_report_fire_safety_suitability", "fire_safety_suitability IS NULL OR fire_safety_suitability IN ('SUITABLE', 'SUITABLE_WITH_CONDITIONS', 'NOT_SUITABLE')");
 
                             t.HasCheckConstraint("ck_onsite_survey_report_location_paired", "(measured_latitude IS NULL) = (measured_longitude IS NULL)");
+
+                            t.HasCheckConstraint("ck_onsite_survey_report_reuse_not_self", "reused_from_report_id IS NULL OR reused_from_report_id <> id");
+
+                            t.HasCheckConstraint("ck_onsite_survey_report_reuse_paired", "(reused_from_report_id IS NULL) = (reused_from_version IS NULL)");
+
+                            t.HasCheckConstraint("ck_onsite_survey_report_reuse_version", "reused_from_version IS NULL OR reused_from_version >= 1");
 
                             t.HasCheckConstraint("ck_onsite_survey_report_status", "status IN ('DRAFT', 'IN_PROGRESS', 'COMPLETED')");
 
@@ -11721,8 +11740,13 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("AppointmentId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasAnnotation("SmartSolar:NoDatabaseConstraint", "fk_onsite_survey_report_appointment_survey");
+
+                    b.HasOne("SmartSolar.Modules.OnSiteSurveys.OnSiteSurveyReport", null)
+                        .WithMany()
+                        .HasForeignKey("ReusedFromReportId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_onsite_survey_report_reused_from");
 
                     b.HasOne("SmartSolar.Modules.PreSurvey.Entities.SurveyRequest", null)
                         .WithMany()

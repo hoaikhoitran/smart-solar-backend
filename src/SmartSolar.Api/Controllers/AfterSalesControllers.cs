@@ -505,20 +505,22 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
             : UnauthorizedFailure();
 
     /// <summary>
-    /// The customer agreed to buy a new device to replace this irreparable one (returned unrepaired): opens the paid purchase as a NEW contract (Flow 2) — a
-    /// REPLACEMENT_PURCHASE survey request with your on-site survey appointment (accepted, now). Continue with the compatibility confirmation on that
-    /// appointment (POST api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-compatibility; the full on-site survey only when a
-    /// reassessment is required), then the quotation cart, on-site decision, contract finalization, signatures, 30/70 payments and installation.
-    /// Idempotent per device (200 with created = false).
+    /// The customer agreed to buy a new device to replace this irreparable one (returned unrepaired), during your return visit or after it was reported:
+    /// opens the paid purchase as a NEW contract (Flow 2) — a REPLACEMENT_PURCHASE survey request COMPLETED at once with its survey reused from the original
+    /// installation (2026-12-21: no survey appointment, no new site survey). Body <c>{ "changesRequired": [] }</c> (required): any change, or an original
+    /// survey that cannot be reused, returns 409 AFTER_SALES_REPLACEMENT_SURVEY_REQUIRED (<c>details.reasons</c>) and opens nothing. Continue with the
+    /// quotation cart (POST api/technician/survey-requests/{surveyRequestId}/quotation), the customer's decision, contract finalization, signatures, 30/70
+    /// payments and installation. Idempotent per device (200 with created = false).
     /// </summary>
     [HttpPost("{visitId:guid}/pickup-items/{pickupItemId:guid}/replacement-purchase")]
     [ProducesResponseType(typeof(Contracts.ApiResponse<ReplacementPurchaseView>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(Contracts.ApiResponse<object>), StatusCodes.Status409Conflict)]
     [EnableRateLimiting(RateLimitingExtensions.InstallationWritePolicy)]
-    public async Task<IActionResult> StartReplacementPurchase(Guid visitId, Guid pickupItemId, CancellationToken cancellationToken)
+    public async Task<IActionResult> StartReplacementPurchase(Guid visitId, Guid pickupItemId, [FromBody] ReplacementPurchaseRequest? body,
+        CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await pickups.StartReplacementPurchaseAsync(user, visitId, pickupItemId, cancellationToken))
+            ? Respond(await pickups.StartReplacementPurchaseAsync(user, visitId, pickupItemId, body?.ChangesRequired, cancellationToken))
             : UnauthorizedFailure();
 
     /// <summary>
@@ -532,7 +534,8 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
         => CurrentUserId() is { } user ? Respond(await damaged.ListAsync(user, visitId, cancellationToken)) : UnauthorizedFailure();
 
     /// <summary>
-    /// Records a damaged / non-operational device during your started visit: the serial read on it (a device of this installation), its diagnosed item
+    /// Records a damaged / non-operational device during your started visit, or after your inspection was reported (2026-12-21, with the photos added during
+    /// that inspection): the serial read on it (a device of this installation), its diagnosed item
     /// (diagnose it first with the item endpoints: the backend evaluates warranty and disaster entitlement), the physical condition, the cause and 1–10
     /// photos of this visit. The device stays ACTIVE (warranty, repair and history kept); it is excluded from per-panel package sales while damaged.
     /// </summary>
@@ -548,10 +551,12 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
     /// <summary>
     /// The customer agreed to buy a new device for this damaged one (replacement necessary, no free warranty replacement; disaster protection never subsidizes
     /// new equipment, so a disaster-damaged device is bought at full price here — a paid replacement is never quoted in the after-sales request): opens the paid purchase
-    /// as a NEW contract (Flow 2) without any pickup — a REPLACEMENT_PURCHASE survey request with your accepted on-site survey appointment (now, or your next free hour when you already have one). Continue with
-    /// the compatibility confirmation on that appointment (POST api/technicians/me/appointments/{appointmentId}/onsite-survey/replacement-compatibility; the full
-    /// on-site survey only when a reassessment is required), then the quotation cart, on-site decision, contract finalization, signatures, 30/70 payments,
-    /// installation and acceptance.
+    /// as a NEW contract (Flow 2) without any pickup — a REPLACEMENT_PURCHASE survey request COMPLETED at once with its survey reused from the original
+    /// installation (2026-12-21: no survey appointment, no new site survey). Allowed during your started visit or after your inspection was reported
+    /// (<c>stayOnSite = false</c>). <c>changesRequired</c> is required: <c>[]</c> when the replacement needs no structural, electrical or configuration
+    /// change; any change, or an original survey that cannot be reused, returns 409 AFTER_SALES_REPLACEMENT_SURVEY_REQUIRED (<c>details.reasons</c>) and
+    /// opens nothing. Continue with the quotation cart (POST api/technician/survey-requests/{surveyRequestId}/quotation), the customer's decision, contract
+    /// finalization, signatures, 30/70 payments, installation and acceptance.
     /// Idempotent per device (200 with created = false), whatever the purchase's origin.
     /// </summary>
     [HttpPost("{visitId:guid}/damaged-devices/{assetId:guid}/replacement-purchase")]
@@ -562,11 +567,13 @@ public sealed class TechnicianAfterSalesController(TechnicianServiceHandlers vis
     public async Task<IActionResult> StartOnSiteReplacementPurchase(Guid visitId, Guid assetId, [FromBody] OnSiteReplacementPurchaseRequest body,
         CancellationToken cancellationToken)
         => CurrentUserId() is { } user
-            ? Respond(await damaged.StartAsync(user, visitId, assetId, new OnSiteReplacementPurchaseInput(body.ItemId, body.CustomerAgreed, body.Note), cancellationToken))
+            ? Respond(await damaged.StartAsync(user, visitId, assetId, new OnSiteReplacementPurchaseInput(body.ItemId, body.CustomerAgreed, body.Note, body.ChangesRequired),
+                cancellationToken))
             : UnauthorizedFailure();
 
     /// <summary>
-    /// Records that the customer declined the replacement purchase offered on site (reason required); the device stays recorded damaged. A paid replacement
+    /// Records that the customer declined the replacement purchase (reason required; during your started visit or after your inspection was reported); the
+    /// device stays recorded damaged. A paid replacement
     /// item is closed DECLINED (not repaired, nothing charged): a request with nothing else left is CANCELLED (or NOT_COMPLETED / REPLACEMENT_PURCHASE when
     /// another of its devices is bought); a request whose visit is still running keeps it.
     /// </summary>
