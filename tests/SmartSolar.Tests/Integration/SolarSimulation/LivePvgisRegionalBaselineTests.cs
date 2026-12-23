@@ -68,13 +68,16 @@ public sealed class LivePvgisRegionalBaselineTests(ITestOutputHelper output)
         public ValueTask DisposeAsync() => Services.DisposeAsync();
     }
 
-    private static Host Create(int maxConcurrentPvgis)
+    private static Host Create(int maxConcurrentPvgis, IPvgisDatasetStore? store = null, string? pvgisBaseUrl = null)
     {
         var attempts = new ConcurrentQueue<Attempt>();
         var services = new ServiceCollection();
         // Production defaults of every provider option; SMARTSOLAR_LIVE_CFG_Providers__Pvgis__<Option> overrides one for an experiment.
-        var configuration = new ConfigurationBuilder().AddEnvironmentVariables("SMARTSOLAR_LIVE_CFG_").Build();
+        var configuration = new ConfigurationBuilder().AddEnvironmentVariables("SMARTSOLAR_LIVE_CFG_")
+            .AddInMemoryCollection(pvgisBaseUrl is null ? [] : new Dictionary<string, string?> { [$"{PvgisOptions.SectionName}:BaseUrl"] = pvgisBaseUrl })
+            .Build();
         services.AddLogging();
+        if (store is not null) services.AddSingleton(store);
         services.AddDistributedMemoryCache();                     // production cache store when Redis is disabled
         services.AddSingleton<ICacheStore, RedisCacheStore>();
         services.AddSingleton(TimeProvider.System);
@@ -186,5 +189,93 @@ public sealed class LivePvgisRegionalBaselineTests(ITestOutputHelper output)
         Assert.Equal(RegionalQualities.Complete, partial.Baseline?.Coverage.Quality);
         Assert.Equal(3, partialRequests);
         Assert.True(hourly.Succeeded, hourly.Failure?.Code);
+    }
+
+    /// <summary>
+    /// Controlled live check of persistent caching: REAL PVGIS answers a flush simulation's two regional baselines (2 × 26 PVcalc) and one hourly
+    /// series; every response is stored. A second process with an empty shared cache, the stored data past its freshness and PVGIS unreachable
+    /// (nothing listens on the configured address) then reproduces exactly the same baselines and series from the store.
+    /// </summary>
+    [LiveProviderFact]
+    public async Task Live_PVGIS_responses_are_stored_and_reproduce_identical_results_when_PVGIS_is_unreachable()
+    {
+        var store = new FakePvgisDatasetStore();
+        var tilt = 10m + DateTimeOffset.UtcNow.Second % 7;
+        var hourlyRequest = new PvHourlyRequest(10.7769m, 106.7008m, 5.5m, 14m, tilt, 180m, PvgisMountingPlaces.Building, 2023, 2023);
+
+        (RegionalPvResult Building, RegionalPvResult Free, double WallMs) online;
+        PvHourlyResult onlineHourly;
+        await using (var host = Create(new RegionalBaselineOptions().MaxConcurrentPvgisRequests, store))
+        {
+            online = await FlushSimulationAsync(host, tilt);
+            onlineHourly = await host.Pvgis().GetHourlySeriesAsync(hourlyRequest, None);
+            Report($"online, tilt {tilt}", host.Attempts.ToList(), online.WallMs, online.Building, online.Free);
+        }
+        Assert.Equal(RegionalQualities.Complete, online.Building.Baseline?.Coverage.Quality);
+        Assert.Equal(RegionalQualities.Complete, online.Free.Baseline?.Coverage.Quality);
+        Assert.True(onlineHourly.Succeeded, onlineHourly.Failure?.Code);
+        Assert.Equal(2 * RegionalTestSupport.SampleCount, store.OfKind(PvgisDatasetKinds.Pvcalc).Count());
+        Assert.Single(store.OfKind(PvgisDatasetKinds.Hourly));
+
+        store.AgeAll(TimeSpan.FromHours(200));
+        await using var offlineHost = Create(new RegionalBaselineOptions().MaxConcurrentPvgisRequests, store, "https://127.0.0.1:9/");
+        var offline = await FlushSimulationAsync(offlineHost, tilt);
+        var offlineHourly = await offlineHost.Pvgis().GetHourlySeriesAsync(hourlyRequest, None);
+        Report("offline (PVGIS unreachable)", offlineHost.Attempts.ToList(), offline.WallMs, offline.Building, offline.Free);
+
+        Assert.NotEmpty(offlineHost.Attempts);
+        Assert.DoesNotContain(offlineHost.Attempts, a => a.Status == 200);
+        Assert.Equal(online.Building.Baseline!.Monthly, offline.Building.Baseline!.Monthly);
+        Assert.Equal(online.Free.Baseline!.Monthly, offline.Free.Baseline!.Monthly);
+        Assert.Equal(online.Building.Baseline.AnnualSpecificYieldKwhPerKwp, offline.Building.Baseline.AnnualSpecificYieldKwhPerKwp);
+        Assert.True(offlineHourly.Succeeded, offlineHourly.Failure?.Code);
+        Assert.True(offlineHourly.FromStoredFallback);
+        Assert.Equal(onlineHourly.Series!.Records, offlineHourly.Series!.Records);
+        output.WriteLine($"offline: building {Math.Round(offline.Building.Baseline.AnnualSpecificYieldKwhPerKwp, 3)} / free "
+                         + $"{Math.Round(offline.Free.Baseline.AnnualSpecificYieldKwhPerKwp, 3)} kWh/kWp, hourly rows {offlineHourly.Series.Records.Count}");
+    }
+
+    /// <summary>
+    /// Controlled live check of the outage path against the REAL PVGIS endpoint: the store holds the recorded REAL responses of the 26 samples
+    /// (1 kWp, 10°, south, 14 %, free) and one SYNTHETIC hourly series, past their freshness. While PVGIS cannot answer (on 2026-12-23 every
+    /// API call is redirected to a maintenance page), the baseline and the series come from the store with exactly the stored numbers; when PVGIS
+    /// answers, they come from PVGIS.
+    /// </summary>
+    [LiveProviderFact]
+    public async Task Live_PVGIS_outage_is_answered_from_the_stored_responses_with_identical_numbers()
+    {
+        var store = new FakePvgisDatasetStore();
+        var stale = DateTimeOffset.UtcNow.AddHours(-200);
+        foreach (var s in RegionalTestSupport.RealResponses)
+        {
+            var estimate = s.Pvgis with { Provider = s.Pvgis.Provider with { MountingPlace = PvgisMountingPlaces.Free } };
+            var key = SampleKey(RegionalTestSupport.Dataset.Samples.Single(x => x.LocationId == s.LocationId), 10m, PvgisMountingPlaces.Free);
+            store.Rows[key] = PersistentDatasetCache.Create(key, PvgisDatasetKinds.Pvcalc, estimate, stale);
+        }
+        var hourlyRequest = new PvHourlyRequest(10.7769m, 106.7008m, 5.5m, 14m, 10m, 180m, PvgisMountingPlaces.Building, 2023, 2023);
+        var series = FakePvEnergyEstimator.SyntheticHourly(hourlyRequest).Series!;
+        var hourlyKey = "solar:pvgis-hourly:5.3:10.7769:106.7008:5.5:14:10:0:building:crystSi:h1:2023-2023";
+        store.Rows[hourlyKey] = PersistentDatasetCache.Create(hourlyKey, PvgisDatasetKinds.Hourly, series, stale);
+        var expected = await RegionalTestSupport.Provider(new FakePvEnergyEstimator { Handler = RegionalTestSupport.RealPvHandler() }, new FakeClimateContextProvider())
+            .GetPvBaselineAsync(new RegionalPvRequest(14m, 10m, 180m, PvgisMountingPlaces.Free), None);
+
+        await using var host = Create(new RegionalBaselineOptions().MaxConcurrentPvgisRequests, store);
+        var watch = Stopwatch.StartNew();
+        var result = await host.Provider().GetPvBaselineAsync(new RegionalPvRequest(14m, 10m, 180m, PvgisMountingPlaces.Free), None);
+        var hourly = await host.Pvgis().GetHourlySeriesAsync(hourlyRequest, None);
+        Report("live, stored responses past freshness", host.Attempts.ToList(), watch.Elapsed.TotalMilliseconds, result);
+        output.WriteLine($"    hourly: {(hourly.Succeeded ? $"{hourly.Series!.Records.Count} rows, from store: {hourly.FromStoredFallback}" : hourly.Failure!.Code)}");
+
+        Assert.NotEmpty(host.Attempts);   // PVGIS was asked first (stale data)
+        Assert.True(result.Succeeded, result.Failure?.Message);
+        Assert.Equal(RegionalQualities.Complete, result.Baseline!.Coverage.Quality);
+        Assert.True(hourly.Succeeded, hourly.Failure?.Code);
+        if (hourly.FromStoredFallback)
+        {
+            Assert.Equal(expected.Baseline!.Monthly, result.Baseline.Monthly);
+            Assert.Equal(expected.Baseline.AnnualSpecificYieldKwhPerKwp, result.Baseline.AnnualSpecificYieldKwhPerKwp);
+            Assert.Equal(series.Records, hourly.Series!.Records);
+            Assert.All(store.Rows.Values.Where(r => r.Kind != PvgisDatasetKinds.RegionalPv), r => Assert.Equal(stale, r.StoredAt));   // never replaced
+        }
     }
 }

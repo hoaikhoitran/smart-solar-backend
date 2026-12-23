@@ -55,6 +55,7 @@ public sealed class AuthApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:DefaultConnection", "Host=localhost;Database=unused");
         // No background provider calls in tests (the regional climate warm-up would call the fake providers outside any test).
         builder.UseSetting("SolarSimulation:RegionalBaseline:WarmClimateOnStartup", "false");
+        builder.UseSetting("SolarSimulation:RegionalBaseline:PreloadPvOnStartup", "false");
         builder.UseSetting("Frontend:EmailVerificationUrl", "https://app.test/verify-email");
         builder.UseSetting("Frontend:PasswordResetUrl", "https://app.test/reset-password");
 

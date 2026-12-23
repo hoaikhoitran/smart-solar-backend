@@ -71,6 +71,9 @@ public sealed record PvEnergyResult(PvEnergyEstimate? Estimate, ProviderFailure?
 {
     public bool Succeeded => Estimate is not null;
 
+    /// <summary>The last valid stored response, served because PVGIS failed or timed out; never stored again as a fresh result.</summary>
+    public bool FromStoredFallback { get; init; }
+
     public static PvEnergyResult Success(PvEnergyEstimate estimate) => new(estimate, null);
 
     public static PvEnergyResult Fail(string code, string message) => new(null, new ProviderFailure(code, message));
@@ -110,6 +113,9 @@ public sealed record PvHourlySeries(IReadOnlyList<PvHourlyRecord> Records, PvPro
 public sealed record PvHourlyResult(PvHourlySeries? Series, ProviderFailure? Failure)
 {
     public bool Succeeded => Series is not null;
+
+    /// <summary>The last valid stored series, served because PVGIS failed or timed out.</summary>
+    public bool FromStoredFallback { get; init; }
 
     public static PvHourlyResult Success(PvHourlySeries series) => new(series, null);
 

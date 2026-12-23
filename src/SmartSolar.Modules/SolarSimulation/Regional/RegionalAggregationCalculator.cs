@@ -27,7 +27,8 @@ public sealed record RegionalPvBaseline(
 
 public sealed record RegionalClimateBaseline(ClimateContext Context, RegionalCoverage Coverage, DateTimeOffset ComputedAt);
 
-public sealed record RegionalPvSampleResult(RegionalSample Sample, PvEnergyEstimate? Estimate, ProviderFailure? Failure);
+/// <summary><paramref name="FromStoredFallback"/>: the estimate is the last valid stored response, served because PVGIS failed.</summary>
+public sealed record RegionalPvSampleResult(RegionalSample Sample, PvEnergyEstimate? Estimate, ProviderFailure? Failure, bool FromStoredFallback = false);
 
 public sealed record RegionalClimateSampleResult(RegionalSample Sample, ClimateContext? Context, ProviderFailure? Failure);
 

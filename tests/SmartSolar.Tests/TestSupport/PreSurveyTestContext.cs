@@ -117,8 +117,10 @@ public sealed class PreSurveyTestContext : IAsyncDisposable
     /// <summary>One process-wide regional runtime per context (dataset, provider gates, in-flight computations).</summary>
     public SmartSolar.Modules.SolarSimulation.Regional.RegionalBaselineRuntime RegionalRuntime
         => _regionalRuntime ??= RegionalTestSupport.Runtime(SimulationOptions.RegionalBaseline);
+    /// <summary>Optional durable PVGIS dataset store of the regional provider (null: none, as before).</summary>
+    public SmartSolar.Modules.SolarSimulation.Energy.IPvgisDatasetStore? PvgisDatasets { get; set; }
     public SmartSolar.Modules.SolarSimulation.Regional.RegionalSolarBaselineProvider RegionalProvider
-        => RegionalTestSupport.Provider(PvEnergy, Climate, RegionalCache, RegionalRuntime, Time);
+        => RegionalTestSupport.Provider(PvEnergy, Climate, RegionalCache, RegionalRuntime, Time, PvgisDatasets);
     public SolarSimulationOptions SimulationOptions { get; } = new() { RegionalBaseline = new() { SampleRecoveryDelayMilliseconds = 1 } };
     public SimulationSingleFlight SingleFlight { get; } = new();
 

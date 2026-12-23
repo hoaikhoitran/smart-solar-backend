@@ -11,23 +11,28 @@ namespace SmartSolar.Infrastructure.ExternalProviders;
 
 /// <summary>
 /// Version-specific adapter for the PVGIS 5.3 PVcalc tool (GET, JSON output). Converts
-/// SmartSolar compass azimuth to the PVGIS south-based aspect. Successful results are
-/// cached by every parameter; failures are never cached and never turned into zero energy.
+/// SmartSolar compass azimuth to the PVGIS south-based aspect. Successful results (PVcalc and seriescalc) are
+/// cached by every parameter in the shared cache and the durable dataset store (<see cref="PersistentDatasetCache"/>);
+/// when PVGIS fails, times out or the caller's budget ends, the last valid stored response of the same parameters is
+/// returned. Failures are never cached, never stored and never turned into zero energy.
 /// </summary>
 public sealed class PvgisV53Client : IPvEnergyEstimator
 {
     private readonly HttpClient _http;
-    private readonly ICacheStore _cache;
     private readonly PvgisOptions _options;
     private readonly ILogger<PvgisV53Client> _logger;
+    private readonly PersistentDatasetCache _datasets;
 
-    public PvgisV53Client(HttpClient http, ICacheStore cache, IOptions<PvgisOptions> options, ILogger<PvgisV53Client> logger)
+    public PvgisV53Client(HttpClient http, ICacheStore cache, IOptions<PvgisOptions> options, ILogger<PvgisV53Client> logger,
+        IPvgisDatasetStore? store = null, TimeProvider? time = null)
     {
         _http = http;
-        _cache = cache;
         _options = options.Value;
         _logger = logger;
+        _datasets = new PersistentDatasetCache(cache, store, time ?? TimeProvider.System, logger);
     }
+
+    private TimeSpan CacheDuration => TimeSpan.FromHours(_options.CacheHours);
 
     public PvEnergySettings Settings => new("PVGIS", _options.ProviderVersion, _options.Technology, _options.UseHorizon);
 
@@ -42,12 +47,38 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
             JsonReading.Invariant(request.SystemLossPercent), JsonReading.Invariant(request.TiltDegree),
             JsonReading.Invariant(aspect), request.MountingPlace, _options.Technology, _options.UseHorizon ? "h1" : "h0");
 
-        var cached = await TryGetCachedAsync(key, cancellationToken);
+        var cached = await _datasets.GetCachedAsync<PvEnergyEstimate>(key, cancellationToken);
         if (cached is not null)
         {
+            _datasets.EnsureStored(key, PvgisDatasetKinds.Pvcalc, cached, PvgisDatasetValidation.IsValidEstimate);
             return PvEnergyResult.Success(cached);
         }
 
+        var stored = await _datasets.LoadAsync<PvEnergyEstimate>(key, PvgisDatasetKinds.Pvcalc, CacheDuration, PvgisDatasetValidation.IsValidEstimate,
+            cancellationToken);
+        if (stored is { Fresh: true })
+        {
+            await _datasets.CacheAsync(key, stored.Value, CacheDuration);
+            return PvEnergyResult.Success(stored.Value);
+        }
+
+        PvEnergyResult result;
+        try
+        {
+            result = await RequestEstimateAsync(request, latitude, longitude, peakPower, aspect, key, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && stored is not null)
+        {
+            return PvEnergyResult.Success(await _datasets.FallbackAsync(key, stored, ProviderFailureCodes.Timeout)) with { FromStoredFallback = true };
+        }
+        return result.Succeeded || stored is null
+            ? result
+            : PvEnergyResult.Success(await _datasets.FallbackAsync(key, stored, result.Failure?.Code)) with { FromStoredFallback = true };
+    }
+
+    private async Task<PvEnergyResult> RequestEstimateAsync(PvEnergyRequest request, decimal latitude, decimal longitude, decimal peakPower, decimal aspect,
+        string key, CancellationToken cancellationToken)
+    {
         var url = "PVcalc"
             + $"?lat={JsonReading.Invariant(latitude)}&lon={JsonReading.Invariant(longitude)}"
             + $"&peakpower={JsonReading.Invariant(peakPower)}&loss={JsonReading.Invariant(request.SystemLossPercent)}"
@@ -73,7 +104,7 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
                 return PvEnergyResult.Fail(ProviderFailureCodes.ResponseInvalid, "PVGIS response is missing monthly or annual energy values.");
             }
 
-            await TrySetCachedAsync(key, estimate);
+            await _datasets.SaveAsync(key, PvgisDatasetKinds.Pvcalc, estimate, CacheDuration);
             return PvEnergyResult.Success(estimate);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -98,19 +129,62 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
 
     /// <summary>
     /// PVGIS 5.3 seriescalc with pvcalculation=1 and components=1: hourly P (W), Gb(i), Gd(i), Gr(i) (W/m²) and H_sun (°) for the
-    /// same system parameters as PVcalc. Timestamps are UTC. Not cached here (the whole simulation result is cached instead).
+    /// same system parameters as PVcalc. Timestamps are UTC. Cached and stored under every parameter sent (as PVcalc).
     /// </summary>
     public async Task<PvHourlyResult> GetHourlySeriesAsync(PvHourlyRequest request, CancellationToken cancellationToken)
     {
         var aspect = Math.Round((decimal)AzimuthConvention.ToPvgisAspect((double)request.CompassAzimuthDegree), 2);
+        var latitude = JsonReading.Invariant(Math.Round(request.Latitude, 4));
+        var longitude = JsonReading.Invariant(Math.Round(request.Longitude, 4));
+        var peakPower = JsonReading.Invariant(Math.Round(request.PeakPowerKwp, 3));
+        var key = string.Join(':', "solar", "pvgis-hourly", _options.ProviderVersion, latitude, longitude, peakPower,
+            JsonReading.Invariant(request.SystemLossPercent), JsonReading.Invariant(request.TiltDegree), JsonReading.Invariant(aspect), request.MountingPlace,
+            _options.Technology, _options.UseHorizon ? "h1" : "h0", $"{request.StartYear}-{request.EndYear}");
+        bool IsValid(PvHourlySeries s) => PvgisDatasetValidation.IsValidHourly(s, request.StartYear, request.EndYear);
+
+        var cached = await _datasets.GetCachedAsync<PvHourlySeries>(key, cancellationToken);
+        if (cached is not null)
+        {
+            _datasets.EnsureStored(key, PvgisDatasetKinds.Hourly, cached, IsValid);
+            return PvHourlyResult.Success(cached);
+        }
+
+        var stored = await _datasets.LoadAsync<PvHourlySeries>(key, PvgisDatasetKinds.Hourly, CacheDuration, IsValid, cancellationToken);
+        if (stored is { Fresh: true })
+        {
+            await _datasets.CacheAsync(key, stored.Value, CacheDuration);
+            return PvHourlyResult.Success(stored.Value);
+        }
+
         var url = "seriescalc"
-            + $"?lat={JsonReading.Invariant(Math.Round(request.Latitude, 4))}&lon={JsonReading.Invariant(Math.Round(request.Longitude, 4))}"
-            + $"&pvcalculation=1&components=1&peakpower={JsonReading.Invariant(Math.Round(request.PeakPowerKwp, 3))}"
+            + $"?lat={latitude}&lon={longitude}"
+            + $"&pvcalculation=1&components=1&peakpower={peakPower}"
             + $"&loss={JsonReading.Invariant(request.SystemLossPercent)}"
             + $"&angle={JsonReading.Invariant(request.TiltDegree)}&aspect={JsonReading.Invariant(aspect)}"
             + $"&mountingplace={request.MountingPlace}&pvtechchoice={_options.Technology}"
             + $"&usehorizon={(_options.UseHorizon ? 1 : 0)}&startyear={request.StartYear}&endyear={request.EndYear}&outputformat=json";
 
+        PvHourlyResult result;
+        try
+        {
+            result = await RequestHourlyAsync(url, request, aspect, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && stored is not null)
+        {
+            return PvHourlyResult.Success(await _datasets.FallbackAsync(key, stored, ProviderFailureCodes.Timeout)) with { FromStoredFallback = true };
+        }
+        if (result.Succeeded)
+        {
+            if (IsValid(result.Series!)) await _datasets.SaveAsync(key, PvgisDatasetKinds.Hourly, result.Series!, CacheDuration);
+            return result;
+        }
+        return stored is null
+            ? result
+            : PvHourlyResult.Success(await _datasets.FallbackAsync(key, stored, result.Failure?.Code)) with { FromStoredFallback = true };
+    }
+
+    private async Task<PvHourlyResult> RequestHourlyAsync(string url, PvHourlyRequest request, decimal aspect, CancellationToken cancellationToken)
+    {
         try
         {
             using var response = await _http.GetAsync(url, cancellationToken);
@@ -286,34 +360,5 @@ public sealed class PvgisV53Client : IPvEnergyEstimator
             JsonReading.Decimal(JsonReading.Path(totals, "l_total")),
             monthly.OrderBy(x => x.Month).ToList(),
             metadata);
-    }
-
-    private async Task<PvEnergyEstimate?> TryGetCachedAsync(string key, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _cache.GetAsync<PvEnergyEstimate>(key, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "PVGIS cache read failed for key {CacheKey}.", key);
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Stores a successful result. Never with the caller's token: the result is already in hand, so a budget that expires during the write
-    /// must not turn it into a timeout (or cancel a complete regional aggregate). The store's own timeouts bound the write; failures are logged.
-    /// </summary>
-    private async Task TrySetCachedAsync(string key, PvEnergyEstimate estimate)
-    {
-        try
-        {
-            await _cache.SetAsync(key, estimate, TimeSpan.FromHours(_options.CacheHours), CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "PVGIS cache write failed for key {CacheKey}.", key);
-        }
     }
 }
