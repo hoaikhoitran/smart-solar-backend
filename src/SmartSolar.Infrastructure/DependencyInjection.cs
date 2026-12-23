@@ -134,6 +134,8 @@ public static class DependencyInjection
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<SmartSolar.Modules.SolarSimulation.Contracts.Caching.ISimulationResultCache, DistributedSimulationResultCache>();
+        // Durable valid PVGIS datasets (responses and complete regional aggregates): the fallback after a cache loss and during a provider outage.
+        services.AddSingleton<SmartSolar.Modules.SolarSimulation.Energy.IPvgisDatasetStore, PvgisDatasetSnapshotStore>();
 
         var snapshots = new SmartSolar.Modules.SolarSimulation.Options.SimulationSnapshotOptions();
         configuration.GetSection("SolarSimulation:Snapshots").Bind(snapshots);

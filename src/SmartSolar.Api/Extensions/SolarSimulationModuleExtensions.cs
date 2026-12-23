@@ -26,7 +26,8 @@ public static class SolarSimulationModuleExtensions
         // (never a silent fallback to a single point). Shared by simulations and the solar advisor.
         services.AddSingleton(RegionalBaselineRuntime.Create(options.RegionalBaseline, AppContext.BaseDirectory));
         services.AddScoped<IRegionalSolarBaselineProvider, RegionalSolarBaselineProvider>();
-        if (options.RegionalBaseline.Enabled && options.RegionalBaseline.WarmClimateOnStartup)
+        if (options.RegionalBaseline.Enabled && (options.RegionalBaseline.WarmClimateOnStartup
+            || (options.RegionalBaseline.PreloadPvOnStartup && options.RegionalBaseline.PreloadPvConfigurations.Count > 0)))
             services.AddHostedService<Background.RegionalClimateWarmupService>();
         services.AddScoped<CreateSimulationHandler>();
         services.AddScoped<GetSimulationHandler>();
@@ -87,6 +88,11 @@ public static class SolarSimulationModuleExtensions
             || r.SampleRecoveryDeadlineMarginMilliseconds < 0 || r.SampleRecoveryDeadlineMarginMilliseconds >= r.ComputationBudgetSeconds * 1000)
             errors.Add("SolarSimulation:RegionalBaseline:SampleRecovery* is out of range (max samples 0–26, rounds 0–3, delay 0–10000 ms, margin below the computation budget).");
         if (r.Enabled && string.IsNullOrWhiteSpace(r.DatasetDirectory)) errors.Add("SolarSimulation:RegionalBaseline:DatasetDirectory is required.");
+        if (r.PreloadPvConfigurations.Count > 50
+            || r.PreloadPvConfigurations.Any(c => c is null || c.SystemLossPercent < limits.MinSystemLossPercent || c.SystemLossPercent > limits.MaxSystemLossPercent
+                || c.TiltDegree is < 0 or > 90 || c.CompassAzimuthDegree is < 0 or > 360
+                || c.MountingPlace is not (SmartSolar.Modules.SolarSimulation.Energy.PvgisMountingPlaces.Building or SmartSolar.Modules.SolarSimulation.Energy.PvgisMountingPlaces.Free)))
+            errors.Add("SolarSimulation:RegionalBaseline:PreloadPvConfigurations allows at most 50 entries, each with a system loss within the limits, tilt 0–90, azimuth 0–360 and mounting place 'building' or 'free'.");
         if (o.Shading.StartSolarHour < 0 || o.Shading.EndSolarHour > 24 || o.Shading.StartSolarHour > o.Shading.EndSolarHour
             || o.Shading.StepMinutes <= 0 || o.Shading.DeclinationDegree is < 0 or > 23.5)
             errors.Add("SolarSimulation:Shading contains an out-of-range value.");

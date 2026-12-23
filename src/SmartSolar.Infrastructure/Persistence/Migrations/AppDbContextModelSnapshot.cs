@@ -9443,6 +9443,45 @@ namespace SmartSolar.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("SmartSolar.Modules.SolarSimulation.Entities.PvgisDatasetSnapshot", b =>
+                {
+                    b.Property<string>("CacheKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("cache_key");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<byte[]>("Payload")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("payload");
+
+                    b.Property<string>("PayloadSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payload_sha256");
+
+                    b.Property<DateTimeOffset>("StoredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("stored_at");
+
+                    b.HasKey("CacheKey")
+                        .HasName("pk_pvgis_dataset_snapshot");
+
+                    b.ToTable("pvgis_dataset_snapshot", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_pvgis_dataset_snapshot_kind", "kind IN ('REGIONAL_PV', 'PVCALC', 'HOURLY')");
+
+                            t.HasCheckConstraint("ck_pvgis_dataset_snapshot_payload_sha256_length", "length(payload_sha256) = 64");
+                        });
+                });
+
             modelBuilder.Entity("SmartSolar.Modules.SolarSimulation.Entities.SelectedSimulation", b =>
                 {
                     b.Property<Guid>("Id")

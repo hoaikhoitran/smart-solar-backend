@@ -39,8 +39,9 @@ public static class RegionalTestSupport
     }
 
     public static RegionalSolarBaselineProvider Provider(IPvEnergyEstimator pv, IClimateContextProvider climate, ICacheStore? cache = null,
-        RegionalBaselineRuntime? runtime = null, TimeProvider? time = null)
-        => new(runtime ?? Runtime(), pv, climate, cache ?? new FakeCacheStore(), time ?? TimeProvider.System, NullLogger<RegionalSolarBaselineProvider>.Instance);
+        RegionalBaselineRuntime? runtime = null, TimeProvider? time = null, IPvgisDatasetStore? store = null)
+        => new(runtime ?? Runtime(), pv, climate, cache ?? new FakeCacheStore(), time ?? TimeProvider.System, NullLogger<RegionalSolarBaselineProvider>.Instance,
+            null, store);
 
     // ------------------------------------------------------------------ real provider responses (fixture)
 

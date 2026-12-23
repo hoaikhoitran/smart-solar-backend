@@ -374,6 +374,17 @@ public sealed class CreateSimulationHandler
 
         await Task.WhenAll(energyTasks.Cast<Task>().Append(climateTask).Append(hourlyTask));
 
+        // PVGIS and the data of this exact configuration unavailable: the persisted 1 kWp yield of the fixed regional reference configuration of
+        // the same mounting place (its PVGIS loss replaced by this system's through the relative-loss factor, never applied twice) is scaled to
+        // this system below, labelled as such.
+        var energyResults = new List<RegionalPvResult>();
+        for (var i = 0; i < scenarios.Count; i++)
+        {
+            var result = energyTasks[i].Result;
+            if (!result.Succeeded && await SafeReferencePvAsync(scenarios[i].Place, systemLoss) is { Succeeded: true } reference) result = reference;
+            energyResults.Add(result);
+        }
+
         var warnings = new List<SimulationWarning>
         {
             new(SimulationWarningCodes.StructureNotAssessed, "Structural capacity, attachment and support design are not assessed."),
@@ -417,7 +428,7 @@ public sealed class CreateSimulationHandler
         // regional mean is not the weighted mean of the point deviations, so it is not reported (null, never invented).
         var scenarioDocs = scenarios.Select((s, i) =>
         {
-            var result = energyTasks[i].Result;
+            var result = energyResults[i];
             var baseline = result.Baseline;
             var monthly = baseline is null ? [] : RegionalAggregationCalculator.ScaleToSite(baseline, kwp);
             return new EnergyScenarioDocument(
@@ -430,7 +441,7 @@ public sealed class CreateSimulationHandler
                 monthly,
                 baseline?.ReferenceRequest);
         }).ToList();
-        var primaryBaseline = scenarios.Count > 0 ? energyTasks[0].Result.Baseline : null;
+        var primaryBaseline = scenarios.Count > 0 ? energyResults[0].Baseline : null;
 
         string energyStatus;
         string? energyReason;
@@ -459,7 +470,7 @@ public sealed class CreateSimulationHandler
                 string.Join("; ", scenarioDocs.Where(s => s.Failure is not null).Select(s => $"{s.MountingPlace}: {s.Failure!.Code}")) + "."));
         }
 
-        var degradedEnergy = energyTasks.Select(t => t.Result.Baseline).Where(b => b?.Coverage.Quality == RegionalQualities.Degraded).ToList();
+        var degradedEnergy = energyResults.Select(r => r.Baseline).Where(b => b?.Coverage.Quality == RegionalQualities.Degraded).ToList();
         if (degradedEnergy.Count > 0)
         {
             var c = degradedEnergy[0]!.Coverage;
@@ -470,9 +481,22 @@ public sealed class CreateSimulationHandler
         var shading = BuildShading(shadingPlan, layout.Placements.Select(p => p.Index).ToList(), energyStatus, primary, hourlyTask.Result, source, shadingOptions);
         var shadingApplied = shading.Status == ComponentStatusCodes.Succeeded;
         if (shadingApplied) shading = shading with { CorrectionBasis = ShadingCorrectionBases.LocalLossFractionOnRegionalBaseline };
+        foreach (var (s, r) in scenarios.Zip(energyResults).Where(x => x.Second.FromReferenceConfiguration))
+        {
+            var q = r.Baseline!.ReferenceRequest;
+            warnings.Add(new(SimulationWarningCodes.RegionalReferenceYield,
+                $"PVGIS and data for this exact configuration were unavailable: the {s.Place} scenario uses the fixed 2025 Ho Chi Minh City regional reference yield " +
+                $"({Math.Round(r.Baseline.AnnualSpecificYieldKwhPerKwp, 1)} kWh/kWp/year for 1 kWp, tilt {q.AngleSentDegree}°, PVGIS aspect {q.AspectSentDegree}°, PVGIS losses {q.SystemLossPercent}%" +
+                (r.ReferenceLossFactor is { } f
+                    ? $", adjusted to {systemLoss}% losses by the relative factor (1 − {systemLoss}/100) / (1 − {q.SystemLossPercent}/100) = {Math.Round(f, 4)}"
+                    : "") +
+                $") scaled to {kwp} kWp; a regional estimate, not the PVGIS result for this tilt and azimuth."));
+        }
         var assumptions = new List<string>
         {
-            primaryBaseline is { } pb && _regional.Dataset is { } ds
+            primaryBaseline is { } rb && energyResults[0].FromReferenceConfiguration
+                ? $"Energy baseline: {EstimateBases.LabelVi} — fixed regional reference yield (area-weighted PVGIS average of {rb.Coverage.SucceededSampleCount}/{rb.Coverage.SampleCount} verified sample points, 1 kWp, tilt {rb.ReferenceRequest.AngleSentDegree}°, PVGIS aspect {rb.ReferenceRequest.AspectSentDegree}°, {rb.ReferenceRequest.MountingPlace}, PVGIS losses {rb.ReferenceRequest.SystemLossPercent}%{(energyResults[0].ReferenceLossFactor is { } lf ? $" adjusted to {systemLoss}% by the relative-loss factor {Math.Round(lf, 4)}" : "")}), used because PVGIS and data for this exact configuration were unavailable, scaled to {kwp} kWp."
+            : primaryBaseline is { } pb && _regional.Dataset is { } ds
                 ? $"Energy baseline: {EstimateBases.LabelVi} — area-weighted PVGIS average of {pb.Coverage.SucceededSampleCount}/{pb.Coverage.SampleCount} verified sample points ({ds.DatasetKey}) for a 1 kWp reference system with this tilt, azimuth, losses and mounting, scaled to {kwp} kWp."
                 : "Energy baseline: the 2025 Ho Chi Minh City regional area-weighted PVGIS average (not computed for this result).",
             $"System losses {systemLoss}% ({(systemLossSpecified ? "site-specified" : "PVGIS documented default")}); PVGIS system losses do not include nearby-object shading, so the shading estimate is not double-counted.",
@@ -676,6 +700,20 @@ public sealed class CreateSimulationHandler
         {
             _logger.LogError(ex, "Unexpected regional PVGIS baseline failure.");
             return new RegionalPvResult(null, new ProviderFailure(ProviderFailureCodes.Unavailable, "The regional PVGIS baseline failed unexpectedly."), null);
+        }
+    }
+
+    /// <summary>Reads only Redis / PostgreSQL (each bounded), so it runs after the provider budget too.</summary>
+    private async Task<RegionalPvResult> SafeReferencePvAsync(string mountingPlace, decimal systemLoss)
+    {
+        try
+        {
+            return await _regional.GetReferencePvBaselineAsync(mountingPlace, systemLoss, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected regional reference yield failure.");
+            return new RegionalPvResult(null, new ProviderFailure(ProviderFailureCodes.Unavailable, "The regional reference yield failed unexpectedly."), null);
         }
     }
 

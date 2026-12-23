@@ -18,11 +18,12 @@ internal static class ProviderTestHost
         })
         .Build();
 
-    public static IPvEnergyEstimator Pvgis(StubHttpMessageHandler stub, ICacheStore cache)
+    public static IPvEnergyEstimator Pvgis(StubHttpMessageHandler stub, ICacheStore cache, IPvgisDatasetStore? store = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(cache);
+        if (store is not null) services.AddSingleton(store);
         ExternalProvidersRegistration.AddPvgisClient(services, Config(PvgisOptions.SectionName))
             .ConfigurePrimaryHttpMessageHandler(() => stub);
         return services.BuildServiceProvider().GetRequiredService<IPvEnergyEstimator>();

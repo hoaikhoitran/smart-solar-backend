@@ -33,6 +33,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SmartSolar.Modules\SmartSolar.Modules.csproj" />
     <ProjectReference Include="..\..\src\SmartSolar.Api\SmartSolar.Api.csproj" />
+    <ProjectReference Include="..\..\tools\pvgis-snapshot-backfill\SmartSolar.PvgisSnapshotBackfill.csproj" />
   </ItemGroup>
 
 </Project>

@@ -66,6 +66,31 @@ public sealed class SolarAdvisorTests
             new SolarAdvisorOptions { TaxRatePercent = 8m, SystemLossPercent = 14m }, TimeProvider.System);
 
     [Fact]
+    public async Task The_regional_yield_falls_back_to_the_last_valid_stored_baseline_when_PVGIS_fails_and_is_explicitly_unavailable_without_one()
+    {
+        var input = new SolarAdvisorInput(MonthlyConsumptionKwh: 600m, Latitude: 10.7653m, Longitude: 106.6037m, TiltDegree: 15m, AzimuthDegree: 180m);
+        SolarAdvisorService With(IPvEnergyEstimator pv, FakePvgisDatasetStore store)
+            => new(new FakeData(Catalog()), RegionalTestSupport.Provider(pv, new FakeClimateContextProvider(), store: store), new SolarYieldCache(),
+                new SolarAdvisorOptions { TaxRatePercent = 8m, SystemLossPercent = 14m }, TimeProvider.System);
+
+        var store = new FakePvgisDatasetStore();
+        var online = await With(new FakePvgis(1300m), store).AdviseAsync(Guid.NewGuid(), input, None);
+        Assert.Equal(1300m, online.SpecificYieldKwhPerKwpYear);
+
+        // A new process (empty caches) with PVGIS down and the stored baseline past its freshness: PVGIS is asked, then the stored baseline answers.
+        store.AgeAll(TimeSpan.FromHours(200));
+        var down = new FakePvgis(1300m, fail: true);
+        var offline = await With(down, store).AdviseAsync(Guid.NewGuid(), input, None);
+        Assert.True(down.Calls > 0);
+        Assert.Equal((1300m, "PVGIS_HCMC_REGIONAL"), (offline.SpecificYieldKwhPerKwpYear, offline.YieldSource));
+        Assert.Equal(online.RequiredKwpForConsumption, offline.RequiredKwpForConsumption);
+
+        var none = await With(new FakePvgis(1300m, fail: true), new FakePvgisDatasetStore()).AdviseAsync(Guid.NewGuid(), input, None);
+        Assert.Null(none.SpecificYieldKwhPerKwpYear);
+        Assert.Contains(none.Limitations, l => l.Contains(RegionalFailureCodes.CoverageInsufficient));
+    }
+
+    [Fact]
     public async Task Roof_area_gives_the_theoretical_module_footprint_limit_and_its_catalog_cost()
     {
         var view = await Service(new FakeData(Catalog())).AdviseAsync(Guid.NewGuid(), new SolarAdvisorInput(RoofAreaM2: 50m), None);

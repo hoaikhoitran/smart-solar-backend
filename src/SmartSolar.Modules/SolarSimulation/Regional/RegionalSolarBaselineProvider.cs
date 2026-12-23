@@ -40,6 +40,26 @@ public sealed class RegionalBaselineOptions
     public bool WarmClimateOnStartup { get; set; } = true;
 
     /// <summary>
+    /// PV reference configurations provisioned in the background at startup: each is read from the shared cache or the durable store, or
+    /// computed (complete only) and persisted, so simulations with exactly these parameters keep working through a PVGIS outage.
+    /// </summary>
+    public List<RegionalPvPreloadConfiguration> PreloadPvConfigurations { get; set; } = [];
+
+    /// <summary>Provision <see cref="PreloadPvConfigurations"/> in the background at startup.</summary>
+    public bool PreloadPvOnStartup { get; set; } = true;
+
+    /// <summary>
+    /// Fixed regional reference configurations (one per mounting place and system loss) whose persisted 1 kWp aggregates a simulation uses,
+    /// labelled as a regional reference estimate, when PVGIS and the data of its exact configuration are unavailable. Seeded from real
+    /// PVGIS data (guides/SMARTSOLAR_PVGIS_REGIONAL_REFERENCE_SEED.sql).
+    /// </summary>
+    public List<RegionalPvPreloadConfiguration> ReferencePvConfigurations { get; set; } =
+    [
+        new() { SystemLossPercent = 14m, TiltDegree = 10m, CompassAzimuthDegree = 180m, MountingPlace = PvgisMountingPlaces.Free },
+        new() { SystemLossPercent = 14m, TiltDegree = 25m, CompassAzimuthDegree = 90m, MountingPlace = PvgisMountingPlaces.Building },
+    ];
+
+    /// <summary>
     /// Time budget of one shared aggregate computation (seconds). It runs independently of any single caller, so a caller that stops
     /// waiting (for example the advisor's shorter timeout) does not cancel it; its successful COMPLETE result is cached for the next caller.
     /// </summary>
@@ -63,6 +83,17 @@ public sealed class RegionalBaselineOptions
     /// returned within the callers' budgets; a recovery request cut off by this deadline keeps the sample's earlier result.
     /// </summary>
     public int SampleRecoveryDeadlineMarginMilliseconds { get; set; } = 2000;
+}
+
+/// <summary>One PV reference configuration to provision (see <see cref="RegionalBaselineOptions.PreloadPvConfigurations"/>).</summary>
+public sealed class RegionalPvPreloadConfiguration
+{
+    public decimal SystemLossPercent { get; set; } = 14m;
+    public decimal TiltDegree { get; set; }
+    public decimal CompassAzimuthDegree { get; set; }
+    public string MountingPlace { get; set; } = PvgisMountingPlaces.Building;
+
+    public RegionalPvRequest ToRequest() => new(SystemLossPercent, TiltDegree, CompassAzimuthDegree, MountingPlace);
 }
 
 public enum RegionMembershipStatus
@@ -92,6 +123,15 @@ public sealed record RegionalPvRequest(decimal SystemLossPercent, decimal TiltDe
 public sealed record RegionalPvResult(RegionalPvBaseline? Baseline, ProviderFailure? Failure, RegionalCoverage? Coverage)
 {
     public bool Succeeded => Baseline is not null;
+
+    /// <summary>The baseline is the fixed regional reference configuration's (see <see cref="RegionalBaselineOptions.ReferencePvConfigurations"/>).</summary>
+    public bool FromReferenceConfiguration { get; init; }
+
+    /// <summary>
+    /// Relative-loss adjustment applied to the reference yield, <c>(1 − L/100) / (1 − L_ref/100)</c>; null when the requested system loss equals the
+    /// reference's (PVGIS applies its system loss as one output factor, so the reference loss is replaced, never applied twice).
+    /// </summary>
+    public decimal? ReferenceLossFactor { get; init; }
 }
 
 public sealed record RegionalClimateResult(RegionalClimateBaseline? Baseline, ProviderFailure? Failure, RegionalCoverage? Coverage)
@@ -123,6 +163,13 @@ public interface IRegionalSolarBaselineProvider
 
     /// <summary>Never throws for provider problems; honours cancellation.</summary>
     Task<RegionalClimateResult> GetClimateBaselineAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The persisted 1 kWp aggregate of the fixed reference configuration for this mounting place (shared cache, then the durable store; never
+    /// PVGIS), adjusted to this system loss by the relative-loss factor when the reference's loss differs. Fails when none is configured or stored.
+    /// </summary>
+    Task<RegionalPvResult> GetReferencePvBaselineAsync(string mountingPlace, decimal systemLossPercent, CancellationToken cancellationToken)
+        => Task.FromResult(new RegionalPvResult(null, new ProviderFailure(ProviderFailureCodes.Unavailable, "No regional reference yield."), null));
 }
 
 /// <summary>
@@ -164,6 +211,8 @@ public sealed class RegionalBaselineRuntime : IDisposable
 /// <summary>
 /// With an <see cref="IServiceScopeFactory"/> (dependency injection) every shared computation resolves its own provider clients in its
 /// own scope, so it never uses a client disposed with the request that started it. Without one (unit tests) the given clients are used.
+/// A COMPLETE PV aggregate is also persisted in <paramref name="store"/> (when given) through <see cref="PersistentDatasetCache"/>: a still
+/// fresh stored aggregate answers a shared-cache miss, and the last valid one answers when PVGIS fails, times out or the caller's budget ends.
 /// </summary>
 public sealed class RegionalSolarBaselineProvider(
     RegionalBaselineRuntime runtime,
@@ -172,8 +221,11 @@ public sealed class RegionalSolarBaselineProvider(
     ICacheStore cache,
     TimeProvider time,
     ILogger<RegionalSolarBaselineProvider> logger,
-    IServiceScopeFactory? scopes = null) : IRegionalSolarBaselineProvider
+    IServiceScopeFactory? scopes = null,
+    IPvgisDatasetStore? store = null) : IRegionalSolarBaselineProvider
 {
+    private readonly PersistentDatasetCache _datasets = new(cache, store, time, logger);
+
     /// <summary>The common reference system: PVGIS energy is linear in peak power, so 1 kWp gives the specific yield.</summary>
     public const decimal ReferenceKwp = 1m;
 
@@ -196,42 +248,121 @@ public sealed class RegionalSolarBaselineProvider(
         return new(RegionMembershipStatus.Unknown, RegionMembershipBases.None);
     }
 
+    /// <summary>The shared-cache and store key of a PV aggregate: the complete configuration.</summary>
+    public string PvKey(RegionalDataset dataset, RegionalPvRequest request)
+    {
+        var aspect = Math.Round((decimal)AzimuthConvention.ToPvgisAspect((double)request.CompassAzimuthDegree), 2);
+        var s = pvgis.Settings;
+        return string.Join(':', "solar", "regional-pv", Constants.AlgorithmVersions.RegionalBaseline, dataset.DatasetKey, dataset.ManifestSha256[..16],
+            s.ProviderVersion, s.Technology, s.UseHorizon ? "h1" : "h0", Inv(request.SystemLossPercent), Inv(request.TiltDegree), Inv(aspect), request.MountingPlace,
+            Inv(runtime.Options.MinCoveredWeightFraction));
+    }
+
+    public async Task<RegionalPvResult> GetReferencePvBaselineAsync(string mountingPlace, decimal systemLossPercent, CancellationToken cancellationToken)
+    {
+        // A reference with exactly this loss is preferred; otherwise the mounting place's reference, adjusted below.
+        var reference = runtime.Options.ReferencePvConfigurations.Where(c => c.MountingPlace == mountingPlace)
+            .OrderBy(c => c.SystemLossPercent == systemLossPercent ? 0 : 1).FirstOrDefault();
+        if (runtime.Dataset is not { } dataset || reference is null || systemLossPercent is < 0 or >= 100 || reference.SystemLossPercent is < 0 or >= 100)
+            return new(null, new ProviderFailure(ProviderFailureCodes.Unavailable, $"No regional reference configuration for {mountingPlace}."), null);
+        var key = PvKey(dataset, reference.ToRequest());
+        bool IsComplete(RegionalPvBaseline b) => RegionalBaselineValidation.IsCompletePv(b, dataset, ReferenceKwp)
+                                                 && b.ReferenceRequest.MountingPlace == mountingPlace && b.ReferenceRequest.SystemLossPercent == reference.SystemLossPercent;
+        var baseline = await _datasets.GetCachedAsync<RegionalPvBaseline>(key, cancellationToken) is { } cached && IsComplete(cached)
+            ? cached
+            : (await _datasets.LoadAsync<RegionalPvBaseline>(key, PvgisDatasetKinds.RegionalPv, TimeSpan.FromHours(Math.Max(1, runtime.Options.CacheHours)),
+                IsComplete, cancellationToken))?.Value;
+        if (baseline is null)
+            return new(null, new ProviderFailure(ProviderFailureCodes.Unavailable, $"The regional reference yield for {mountingPlace} is not stored."), null);
+        if (systemLossPercent == reference.SystemLossPercent) return new(baseline, null, baseline.Coverage) { FromReferenceConfiguration = true };
+
+        // Y[m] = Y_ref[m] × (1 − L/100) / (1 − L_ref/100); annual = Σ months. ReferenceRequest keeps the PVGIS parameters actually used (L_ref).
+        var factor = (1m - systemLossPercent / 100m) / (1m - reference.SystemLossPercent / 100m);
+        var monthly = baseline.Monthly.Select(m => m with { SpecificYieldKwhPerKwp = m.SpecificYieldKwhPerKwp * factor }).ToList();
+        return new(baseline with { Monthly = monthly, AnnualSpecificYieldKwhPerKwp = monthly.Sum(m => m.SpecificYieldKwhPerKwp) }, null, baseline.Coverage)
+        {
+            FromReferenceConfiguration = true,
+            ReferenceLossFactor = factor,
+        };
+    }
+
     public async Task<RegionalPvResult> GetPvBaselineAsync(RegionalPvRequest request, CancellationToken cancellationToken)
     {
         if (runtime.Dataset is not { } dataset)
             return new(null, new ProviderFailure(RegionalFailureCodes.Disabled, "The regional solar baseline is disabled."), null);
 
-        var aspect = Math.Round((decimal)AzimuthConvention.ToPvgisAspect((double)request.CompassAzimuthDegree), 2);
-        var s = pvgis.Settings;
-        var key = string.Join(':', "solar", "regional-pv", Constants.AlgorithmVersions.RegionalBaseline, dataset.DatasetKey, dataset.ManifestSha256[..16],
-            s.ProviderVersion, s.Technology, s.UseHorizon ? "h1" : "h0", Inv(request.SystemLossPercent), Inv(request.TiltDegree), Inv(aspect), request.MountingPlace,
-            Inv(runtime.Options.MinCoveredWeightFraction));
+        var key = PvKey(dataset, request);
 
-        var cached = await TryGetAsync<RegionalPvBaseline>(key, cancellationToken);
-        if (cached is not null) return new(cached, null, cached.Coverage);
-
-        return (RegionalPvResult)await SharedAsync(key, async (pv, _, budget, recovery) =>
+        bool IsComplete(RegionalPvBaseline b) => RegionalBaselineValidation.IsCompletePv(b, dataset, ReferenceKwp);
+        var cached = await _datasets.GetCachedAsync<RegionalPvBaseline>(key, cancellationToken);
+        if (cached is not null)
         {
-            var results = await FetchSamplesAsync("PVGIS", dataset.Samples, (sample, token) => EstimateSampleAsync(pv, sample, request, token), r => r.Failure,
-                budget, recovery);
-            var baseline = RegionalAggregationCalculator.AggregatePv(results, ReferenceKwp, runtime.Options.MinCoveredWeightFraction, time.GetUtcNow(), out var coverage);
-            if (baseline is null)
+            _datasets.EnsureStored(key, PvgisDatasetKinds.RegionalPv, cached, IsComplete);
+            return new(cached, null, cached.Coverage);
+        }
+
+        var cacheDuration = TimeSpan.FromHours(Math.Max(1, runtime.Options.CacheHours));
+        var stored = await _datasets.LoadAsync<RegionalPvBaseline>(key, PvgisDatasetKinds.RegionalPv, cacheDuration, IsComplete, cancellationToken);
+        if (stored is { Fresh: true })
+        {
+            await _datasets.CacheAsync(key, stored.Value, cacheDuration);
+            return new(stored.Value, null, stored.Value.Coverage);
+        }
+
+        RegionalPvResult result;
+        try
+        {
+            result = (RegionalPvResult)await SharedAsync(key, async (pv, _, budget, recovery) =>
             {
-                logger.LogWarning("Regional PVGIS baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
-                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
-                    FailureSummary(results.Select(r => r.Failure)));
-                var timedOut = results.Any(r => r.Failure?.Code == ProviderFailureCodes.Timeout);
-                return new RegionalPvResult(null, new ProviderFailure(timedOut ? ProviderFailureCodes.Timeout : RegionalFailureCodes.CoverageInsufficient,
-                    $"Only {coverage.SucceededSampleCount} of {coverage.SampleCount} regional samples ({coverage.CoveredWeightFraction:P1} of the area) returned a PVGIS estimate."),
-                    coverage);
-            }
-            if (baseline.Coverage.Quality == RegionalQualities.Complete) await TrySetAsync(key, baseline);
-            else
-                logger.LogWarning("Regional PVGIS baseline degraded: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
-                    coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
-                    FailureSummary(results.Select(r => r.Failure)));
-            return new RegionalPvResult(baseline, null, baseline.Coverage);
-        }, cancellationToken);
+                var results = await FetchSamplesAsync("PVGIS", dataset.Samples, (sample, token) => EstimateSampleAsync(pv, sample, request, token), r => r.Failure,
+                    budget, recovery);
+                var baseline = RegionalAggregationCalculator.AggregatePv(results, ReferenceKwp, runtime.Options.MinCoveredWeightFraction, time.GetUtcNow(), out var coverage);
+                if (baseline is null || baseline.Coverage.Quality != RegionalQualities.Complete)
+                {
+                    // The provider did not deliver every sample: the last valid complete aggregate (possibly stored meanwhile by another instance) wins.
+                    var latest = await _datasets.LoadAsync<RegionalPvBaseline>(key, PvgisDatasetKinds.RegionalPv, cacheDuration, IsComplete, CancellationToken.None);
+                    if (latest is not null)
+                    {
+                        var value = await _datasets.FallbackAsync(key, latest,
+                            $"{coverage.SucceededSampleCount}/{coverage.SampleCount} samples; {FailureSummary(results.Select(r => r.Failure))}");
+                        return new RegionalPvResult(value, null, value.Coverage);
+                    }
+                }
+                if (baseline is null)
+                {
+                    logger.LogWarning("Regional PVGIS baseline unavailable: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
+                        coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
+                        FailureSummary(results.Select(r => r.Failure)));
+                    var timedOut = results.Any(r => r.Failure?.Code == ProviderFailureCodes.Timeout);
+                    return new RegionalPvResult(null, new ProviderFailure(timedOut ? ProviderFailureCodes.Timeout : RegionalFailureCodes.CoverageInsufficient,
+                        $"Only {coverage.SucceededSampleCount} of {coverage.SampleCount} regional samples ({coverage.CoveredWeightFraction:P1} of the area) returned a PVGIS estimate."),
+                        coverage);
+                }
+                if (baseline.Coverage.Quality == RegionalQualities.Complete && IsComplete(baseline) && results.Any(r => r.FromStoredFallback))
+                {
+                    // Complete only thanks to stored sample responses (PVGIS failed for some): correct, but not fresh. It is kept as the last valid
+                    // aggregate, stored as already stale (so PVGIS is asked again next time, and a fresh result replaces it), and cached briefly.
+                    logger.LogWarning("Regional PVGIS baseline completed from {Count} stored sample responses (PVGIS failed); stored as stale.",
+                        results.Count(r => r.FromStoredFallback));
+                    await _datasets.SaveAsync(key, PvgisDatasetKinds.RegionalPv, baseline, PersistentDatasetCache.FallbackCacheDuration,
+                        storedAt: time.GetUtcNow() - cacheDuration);
+                }
+                else if (baseline.Coverage.Quality == RegionalQualities.Complete && IsComplete(baseline))
+                    await _datasets.SaveAsync(key, PvgisDatasetKinds.RegionalPv, baseline, cacheDuration);
+                else
+                    logger.LogWarning("Regional PVGIS baseline degraded: {Succeeded}/{Total} samples, covered weight {Covered}, missing {Missing} (failures: {Failures}).",
+                        coverage.SucceededSampleCount, coverage.SampleCount, coverage.CoveredWeightFraction, string.Join(", ", coverage.MissingLocationIds),
+                        FailureSummary(results.Select(r => r.Failure)));
+                return new RegionalPvResult(baseline, null, baseline.Coverage);
+            }, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && stored is not null)
+        {
+            // The caller's budget ended before the (shared) computation finished: the last valid stored aggregate answers now.
+            var value = await _datasets.FallbackAsync(key, stored, ProviderFailureCodes.Timeout);
+            return new(value, null, value.Coverage);
+        }
+        return result;
     }
 
     public async Task<RegionalClimateResult> GetClimateBaselineAsync(CancellationToken cancellationToken)
@@ -341,7 +472,7 @@ public sealed class RegionalSolarBaselineProvider(
             {
                 var result = await pv.EstimateAsync(new PvEnergyRequest(sample.Latitude, sample.Longitude, ReferenceKwp, request.SystemLossPercent,
                     request.TiltDegree, request.CompassAzimuthDegree, request.MountingPlace), cancellationToken);
-                return new(sample, result.Estimate, result.Failure);
+                return new(sample, result.Estimate, result.Failure, result.FromStoredFallback);
             }
             finally
             {
