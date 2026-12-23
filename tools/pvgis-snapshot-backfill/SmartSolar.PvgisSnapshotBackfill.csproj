@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- One-time copy of valid PVGIS datasets from Redis into pvgis_dataset_snapshot (see Program.cs). Not part of the API image. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>SmartSolar.Tools.PvgisSnapshotBackfill</RootNamespace>
+    <AssemblyName>SmartSolar.PvgisSnapshotBackfill</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\src\SmartSolar.Infrastructure\SmartSolar.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

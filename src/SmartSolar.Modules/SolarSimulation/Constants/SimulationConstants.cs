@@ -99,6 +99,9 @@ public static class SimulationWarningCodes
     /// <summary>Energy and climate are the 2025 HCMC area-weighted regional average, not a measurement or forecast for this roof.</summary>
     public const string RegionalEstimate = "REGIONAL_ESTIMATE";
 
+    /// <summary>PVGIS and the data of this exact configuration were unavailable: the fixed regional reference yield was scaled instead.</summary>
+    public const string RegionalReferenceYield = "REGIONAL_REFERENCE_YIELD";
+
     /// <summary>Some regional samples failed; the estimate is renormalised over the succeeded area (still above the coverage threshold).</summary>
     public const string RegionalBaselineDegraded = "REGIONAL_BASELINE_DEGRADED";
 

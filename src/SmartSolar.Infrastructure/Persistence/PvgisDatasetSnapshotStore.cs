@@ -43,6 +43,27 @@ public sealed class PvgisDatasetSnapshotStore(IServiceScopeFactory scopes) : IPv
         }
     }
 
+    /// <summary>
+    /// Inserts the dataset, or replaces the row of the same key only when that row is older; one atomic statement, so a newer row written
+    /// meanwhile (for example by the API) is never replaced. True when the dataset was written. Used by the one-time Redis backfill
+    /// (tools/pvgis-snapshot-backfill); the request path keeps using <see cref="SaveAsync"/>.
+    /// </summary>
+    public async Task<bool> SaveIfNewerAsync(PvgisDataset dataset, CancellationToken cancellationToken)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var payload = Compress(dataset.PayloadJson);
+        var storedAt = dataset.StoredAt.ToUniversalTime();
+        var written = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO pvgis_dataset_snapshot (cache_key, kind, payload, payload_sha256, stored_at)
+            VALUES ({dataset.CacheKey}, {dataset.Kind}, {payload}, {dataset.PayloadSha256}, {storedAt})
+            ON CONFLICT (cache_key) DO UPDATE
+               SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, payload_sha256 = EXCLUDED.payload_sha256, stored_at = EXCLUDED.stored_at
+             WHERE pvgis_dataset_snapshot.stored_at < EXCLUDED.stored_at
+            """, cancellationToken);
+        return written == 1;
+    }
+
     private static byte[] Compress(string json)
     {
         using var output = new MemoryStream();

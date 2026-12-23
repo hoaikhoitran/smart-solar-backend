@@ -49,6 +49,17 @@ public sealed class RegionalBaselineOptions
     public bool PreloadPvOnStartup { get; set; } = true;
 
     /// <summary>
+    /// Fixed regional reference configurations (one per mounting place and system loss) whose persisted 1 kWp aggregates a simulation uses,
+    /// labelled as a regional reference estimate, when PVGIS and the data of its exact configuration are unavailable. Seeded from real
+    /// PVGIS data (guides/SMARTSOLAR_PVGIS_REGIONAL_REFERENCE_SEED.sql).
+    /// </summary>
+    public List<RegionalPvPreloadConfiguration> ReferencePvConfigurations { get; set; } =
+    [
+        new() { SystemLossPercent = 14m, TiltDegree = 10m, CompassAzimuthDegree = 180m, MountingPlace = PvgisMountingPlaces.Free },
+        new() { SystemLossPercent = 14m, TiltDegree = 25m, CompassAzimuthDegree = 90m, MountingPlace = PvgisMountingPlaces.Building },
+    ];
+
+    /// <summary>
     /// Time budget of one shared aggregate computation (seconds). It runs independently of any single caller, so a caller that stops
     /// waiting (for example the advisor's shorter timeout) does not cancel it; its successful COMPLETE result is cached for the next caller.
     /// </summary>
@@ -112,6 +123,15 @@ public sealed record RegionalPvRequest(decimal SystemLossPercent, decimal TiltDe
 public sealed record RegionalPvResult(RegionalPvBaseline? Baseline, ProviderFailure? Failure, RegionalCoverage? Coverage)
 {
     public bool Succeeded => Baseline is not null;
+
+    /// <summary>The baseline is the fixed regional reference configuration's (see <see cref="RegionalBaselineOptions.ReferencePvConfigurations"/>).</summary>
+    public bool FromReferenceConfiguration { get; init; }
+
+    /// <summary>
+    /// Relative-loss adjustment applied to the reference yield, <c>(1 − L/100) / (1 − L_ref/100)</c>; null when the requested system loss equals the
+    /// reference's (PVGIS applies its system loss as one output factor, so the reference loss is replaced, never applied twice).
+    /// </summary>
+    public decimal? ReferenceLossFactor { get; init; }
 }
 
 public sealed record RegionalClimateResult(RegionalClimateBaseline? Baseline, ProviderFailure? Failure, RegionalCoverage? Coverage)
@@ -143,6 +163,13 @@ public interface IRegionalSolarBaselineProvider
 
     /// <summary>Never throws for provider problems; honours cancellation.</summary>
     Task<RegionalClimateResult> GetClimateBaselineAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The persisted 1 kWp aggregate of the fixed reference configuration for this mounting place (shared cache, then the durable store; never
+    /// PVGIS), adjusted to this system loss by the relative-loss factor when the reference's loss differs. Fails when none is configured or stored.
+    /// </summary>
+    Task<RegionalPvResult> GetReferencePvBaselineAsync(string mountingPlace, decimal systemLossPercent, CancellationToken cancellationToken)
+        => Task.FromResult(new RegionalPvResult(null, new ProviderFailure(ProviderFailureCodes.Unavailable, "No regional reference yield."), null));
 }
 
 /// <summary>
@@ -221,16 +248,50 @@ public sealed class RegionalSolarBaselineProvider(
         return new(RegionMembershipStatus.Unknown, RegionMembershipBases.None);
     }
 
+    /// <summary>The shared-cache and store key of a PV aggregate: the complete configuration.</summary>
+    public string PvKey(RegionalDataset dataset, RegionalPvRequest request)
+    {
+        var aspect = Math.Round((decimal)AzimuthConvention.ToPvgisAspect((double)request.CompassAzimuthDegree), 2);
+        var s = pvgis.Settings;
+        return string.Join(':', "solar", "regional-pv", Constants.AlgorithmVersions.RegionalBaseline, dataset.DatasetKey, dataset.ManifestSha256[..16],
+            s.ProviderVersion, s.Technology, s.UseHorizon ? "h1" : "h0", Inv(request.SystemLossPercent), Inv(request.TiltDegree), Inv(aspect), request.MountingPlace,
+            Inv(runtime.Options.MinCoveredWeightFraction));
+    }
+
+    public async Task<RegionalPvResult> GetReferencePvBaselineAsync(string mountingPlace, decimal systemLossPercent, CancellationToken cancellationToken)
+    {
+        // A reference with exactly this loss is preferred; otherwise the mounting place's reference, adjusted below.
+        var reference = runtime.Options.ReferencePvConfigurations.Where(c => c.MountingPlace == mountingPlace)
+            .OrderBy(c => c.SystemLossPercent == systemLossPercent ? 0 : 1).FirstOrDefault();
+        if (runtime.Dataset is not { } dataset || reference is null || systemLossPercent is < 0 or >= 100 || reference.SystemLossPercent is < 0 or >= 100)
+            return new(null, new ProviderFailure(ProviderFailureCodes.Unavailable, $"No regional reference configuration for {mountingPlace}."), null);
+        var key = PvKey(dataset, reference.ToRequest());
+        bool IsComplete(RegionalPvBaseline b) => RegionalBaselineValidation.IsCompletePv(b, dataset, ReferenceKwp)
+                                                 && b.ReferenceRequest.MountingPlace == mountingPlace && b.ReferenceRequest.SystemLossPercent == reference.SystemLossPercent;
+        var baseline = await _datasets.GetCachedAsync<RegionalPvBaseline>(key, cancellationToken) is { } cached && IsComplete(cached)
+            ? cached
+            : (await _datasets.LoadAsync<RegionalPvBaseline>(key, PvgisDatasetKinds.RegionalPv, TimeSpan.FromHours(Math.Max(1, runtime.Options.CacheHours)),
+                IsComplete, cancellationToken))?.Value;
+        if (baseline is null)
+            return new(null, new ProviderFailure(ProviderFailureCodes.Unavailable, $"The regional reference yield for {mountingPlace} is not stored."), null);
+        if (systemLossPercent == reference.SystemLossPercent) return new(baseline, null, baseline.Coverage) { FromReferenceConfiguration = true };
+
+        // Y[m] = Y_ref[m] × (1 − L/100) / (1 − L_ref/100); annual = Σ months. ReferenceRequest keeps the PVGIS parameters actually used (L_ref).
+        var factor = (1m - systemLossPercent / 100m) / (1m - reference.SystemLossPercent / 100m);
+        var monthly = baseline.Monthly.Select(m => m with { SpecificYieldKwhPerKwp = m.SpecificYieldKwhPerKwp * factor }).ToList();
+        return new(baseline with { Monthly = monthly, AnnualSpecificYieldKwhPerKwp = monthly.Sum(m => m.SpecificYieldKwhPerKwp) }, null, baseline.Coverage)
+        {
+            FromReferenceConfiguration = true,
+            ReferenceLossFactor = factor,
+        };
+    }
+
     public async Task<RegionalPvResult> GetPvBaselineAsync(RegionalPvRequest request, CancellationToken cancellationToken)
     {
         if (runtime.Dataset is not { } dataset)
             return new(null, new ProviderFailure(RegionalFailureCodes.Disabled, "The regional solar baseline is disabled."), null);
 
-        var aspect = Math.Round((decimal)AzimuthConvention.ToPvgisAspect((double)request.CompassAzimuthDegree), 2);
-        var s = pvgis.Settings;
-        var key = string.Join(':', "solar", "regional-pv", Constants.AlgorithmVersions.RegionalBaseline, dataset.DatasetKey, dataset.ManifestSha256[..16],
-            s.ProviderVersion, s.Technology, s.UseHorizon ? "h1" : "h0", Inv(request.SystemLossPercent), Inv(request.TiltDegree), Inv(aspect), request.MountingPlace,
-            Inv(runtime.Options.MinCoveredWeightFraction));
+        var key = PvKey(dataset, request);
 
         bool IsComplete(RegionalPvBaseline b) => RegionalBaselineValidation.IsCompletePv(b, dataset, ReferenceKwp);
         var cached = await _datasets.GetCachedAsync<RegionalPvBaseline>(key, cancellationToken);
